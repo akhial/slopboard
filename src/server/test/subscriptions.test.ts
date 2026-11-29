@@ -8,13 +8,17 @@ import { ProxyClient } from "../proxy.ts";
 import {
   analyzeBillingCycles,
   attributeAccountEvents,
+  attributeAccountEventsWithState,
   billingCycleFor,
   fitModelWeights,
   isPlanTierChange,
   recomputeSubscriptionCosts,
+  SubscriptionSyncEngine,
   syncQuotaHistory,
   upsertSubscription,
+  weightsWithinTolerance,
   type AttrEvent,
+  type ModelWeights,
   type QuotaChunk,
   type QuotaPoint,
 } from "../subscriptions.ts";
@@ -889,5 +893,126 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const agModel = board.models.find((m) => m.model === "gemini-4-neon");
     expect(agModel?.listCostUsd).toBeCloseTo(27, 4);
     expect(agModel?.subsidyMultiplier).toBeCloseTo(50, 3);
+  });
+
+  test("incremental SubscriptionSyncEngine checkpoints closed ticks, avoids historical rescans, and matches full recompute", async () => {
+    await db.sql`truncate events, sessions, models, quota_samples, subscriptions, meta, model_prices, model_price_overrides restart identity cascade`;
+
+    await db.sql`
+      insert into model_prices (id, provider, mode, input_cost_per_token, output_cost_per_token, cache_read_input_token_cost, raw)
+      values ('claude-opus-5-5', 'anthropic', 'chat', 0.000004, 0.000020, 0.00000020, '{}'::jsonb)
+    `;
+    await upsertSubscription(db.sql, { provider: "claude", source: "inc@example.com", monthlyCostUsd: 200, billingDay: 1, plan: "max20" });
+    await upsertSubscription(db.sql, { provider: "claude", source: "idle@example.com", monthlyCostUsd: 200, billingDay: 1, plan: "max20" });
+
+    // Place settled ticks > 10 minutes in the past so checkpoints advance past them.
+    const now = Date.now();
+    const t0 = now - 30 * 60_000;
+    const reset = t0 + 5 * DAY;
+    const usage = { input: 500_000, cacheRead: 0, cacheWrite: 0, answer: 50_000, reasoning: 0 };
+    const hdr = (frac: number) => ({
+      "Anthropic-Ratelimit-Unified-7d-Utilization": [String(frac)],
+      "Anthropic-Ratelimit-Unified-7d-Reset": [String(Math.floor(reset / 1000))],
+    });
+
+    await insertEvents(db.sql, [
+      // Idle account events (should never be re-read on inc@example.com nudges)
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0), apiKey: KEY_BOB, model: "claude-opus-5-5", source: "idle@example.com", usage, responseHeaders: hdr(0.05) }))!,
+        event_id: "idle-1",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 60_000), apiKey: KEY_BOB, model: "claude-opus-5-5", source: "idle@example.com", usage, responseHeaders: hdr(0.10) }))!,
+        event_id: "idle-2",
+      },
+      // Active account: 3 settled ticks (0% -> 10% -> 20%)
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.0) }))!,
+        event_id: "inc-0",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 60_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.10) }))!,
+        event_id: "inc-1",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 120_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.20) }))!,
+        event_id: "inc-2",
+      },
+    ]);
+
+    const engine = new SubscriptionSyncEngine(db.sql);
+    const first = await engine.syncFull({ nowMs: now });
+    expect(first.accounts).toBe(2);
+    expect(first.eventsChecked).toBe(5);
+    expect(first.eventsUpdated).toBe(5);
+
+    // Persisted applied weights must store cleanly in Postgres jsonb (no NUL bytes).
+    const [weightsMeta] = await db.sql<{ value: unknown }[]>`select value from meta where key = 'subscriptions.applied_weights_v1'`;
+    expect(Array.isArray(weightsMeta?.value)).toBe(true);
+
+    // Now insert 2 new events for inc@example.com forming a new 20% -> 35% tick.
+    await insertEvents(db.sql, [
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(now - 20_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.20) }))!,
+        event_id: "inc-3",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(now - 10_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.35) }))!,
+        event_id: "inc-4",
+      },
+    ]);
+
+    const inc = await engine.syncDirtyAccounts([{ provider: "claude", source: "inc@example.com" }], { nowMs: now });
+    // Only checked the boundary + 2 new events (3 rows total), NOT all 7 historical events!
+    expect(inc.accounts).toBe(1);
+    expect(inc.eventsChecked).toBeLessThanOrEqual(3);
+    expect(inc.eventsUpdated).toBe(2);
+
+    // Verify incremental attribution matches a full recompute bit-for-bit (0 further updates).
+    const fullCheck = await recomputeSubscriptionCosts(db.sql);
+    expect(fullCheck.eventsUpdated).toBe(0);
+
+    // Verify changing subscription cost triggers automatic full refresh on next incremental tick.
+    await upsertSubscription(db.sql, { provider: "claude", source: "inc@example.com", monthlyCostUsd: 400, billingDay: 1, plan: "max20" });
+    const afterConfigChange = await engine.syncDirtyAccounts([], { nowMs: now });
+    expect(afterConfigChange.accounts).toBe(2);
+    expect(afterConfigChange.eventsUpdated).toBeGreaterThanOrEqual(4);
+  });
+
+  test("attributeAccountEventsWithState checkpointing and weightsWithinTolerance", () => {
+    const t0 = Date.UTC(2026, 10, 20, 10, 0, 0);
+    const reset = t0 + 5 * DAY;
+    const weights: ModelWeights = { baselineRate: 0.0005, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.2]]) };
+    const evs: AttrEvent[] = [
+      { eventId: "e1", tsMs: t0, model: "m1", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 10, quotaResetAtMs: reset },
+      { eventId: "e2", tsMs: t0 + 10_000, model: "m1", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 20, quotaResetAtMs: reset },
+      { eventId: "e3", tsMs: t0 + 20_000, model: "m1", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 20, quotaResetAtMs: reset },
+      { eventId: "e4", tsMs: t0 + 30_000, model: "m1", apiCostUsd: 30, totalTokens: 3000, failed: false, quotaUsedPct: 30, quotaResetAtMs: reset },
+    ];
+    const full = attributeAccountEvents(evs, [], { weights, costPerWeekAt: () => 50, ignored: false });
+    const part1 = attributeAccountEventsWithState(evs.slice(0, 2), [], {
+      weights,
+      costPerWeekAt: () => 50,
+      ignored: false,
+      nowMs: t0 + 600_000,
+    });
+    expect(part1.checkpoint).not.toBeNull();
+    const part2 = attributeAccountEventsWithState(evs, [], {
+      weights,
+      costPerWeekAt: () => 50,
+      ignored: false,
+      initial: part1.checkpoint,
+      nowMs: t0 + 600_000,
+    });
+    for (const id of ["e3", "e4"]) {
+      expect(part2.results.get(id)?.quotaWeeks).toBeCloseTo(full.get(id)!.quotaWeeks!, 12);
+      expect(part2.results.get(id)?.subCostUsd).toBeCloseTo(full.get(id)!.subCostUsd!, 12);
+    }
+
+    const wA = new Map([["claude\0max20", weights]]);
+    const wSmallDrift = new Map([["claude\0max20", { baselineRate: 0.000505, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.21]]) }]]);
+    const wLargeDrift = new Map([["claude\0max20", { baselineRate: 0.0006, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.2]]) }]]);
+    expect(weightsWithinTolerance(wA, wSmallDrift, 0.02)).toBe(true);
+    expect(weightsWithinTolerance(wA, wLargeDrift, 0.02)).toBe(false);
   });
 });

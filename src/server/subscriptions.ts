@@ -33,8 +33,22 @@ const STALE_POST_RESET_MS = 60_000;
 const GLITCH_REVERT_WINDOW_MS = 45 * 60_000;
 /** Maximum pull range accepted by CLIProxyAPI /v8/management/quota/history. */
 const PROXY_HISTORY_MAX_DAYS = 45;
+/** Overlap window on incremental quota history syncs (avoids re-upserting 48h of unchanged rows every 5m). */
+const PROXY_HISTORY_OVERLAP_MS = 2 * HOUR_MS;
 const LAST_SYNC_KEY = "subscriptions.quota_synced_at";
+const APPLIED_WEIGHTS_KEY = "subscriptions.applied_weights_v1";
 const SEVEN_DAY_WINDOW = "seven_day";
+/** Debounce window for collector-triggered incremental subscription updates. */
+const NUDGE_DEBOUNCE_MS = 60_000;
+/** Keep checkpoints at least this far behind now so transient drops / late headers never cross them. */
+const CHECKPOINT_SAFETY_MS = 2 * 60_000;
+/** How often the background daemon checks whether newly fitted model weights drifted materially. */
+const WEIGHT_REFIT_INTERVAL_MS = 6 * HOUR_MS;
+/** Minimum relative drift in fitted weights before triggering a full-history rewrite in the daemon. */
+const WEIGHT_DRIFT_THRESHOLD = 0.02;
+/** Anti-churn thresholds for events still inside an open (un-ticked) trailing batch. */
+const TRAILING_QUOTA_EPSILON = 1e-4;
+const TRAILING_COST_EPSILON = 0.005;
 
 /** Default monthly USD price for known OAuth subscription plans when not explicitly overridden. */
 const DEFAULT_PLAN_PRICES: Record<string, Record<string, number>> = {
@@ -565,12 +579,39 @@ export interface AttrResult {
   subCostUsd: number | null;
 }
 
+/**
+ * Exact state of the attribution state machine immediately after a closed quota
+ * tick, allowing subsequent incremental runs to resume from `boundaryTsMs`
+ * instead of rescanning the entire account history.
+ */
+export interface AttributionCheckpoint {
+  boundaryTsMs: number;
+  settledAtBoundaryIds: Set<string>;
+  hw: number | null;
+  curResetAtMs: number | null;
+  lastMidResetAtMs: number;
+  lastPreResetHw: number;
+  hasEventHeaders: boolean;
+}
+
+export interface StatefulAttributionResult {
+  results: Map<string, AttrResult>;
+  /** Event IDs whose attribution came from the still-open trailing batch (`flushTrailing`). */
+  trailingIds: Set<string>;
+  /** Latest safe checkpoint at a completed quota tick, or `initial` if no newer safe tick closed. */
+  checkpoint: AttributionCheckpoint | null;
+}
+
 type StreamItem =
   | { kind: "event"; tsMs: number; usedPct: number | null; resetAtMs: number | null; ev: AttrEvent }
   | { kind: "sample"; tsMs: number; usedPct: number; resetAtMs: number | null };
 
-function mergeStream(events: readonly AttrEvent[], samples: readonly QuotaPoint[]): StreamItem[] {
-  const cleanSamples = filterGlitchSamples(samples);
+function mergeStream(
+  events: readonly AttrEvent[],
+  samples: readonly QuotaPoint[],
+  samplesAlreadyCleaned = false,
+): StreamItem[] {
+  const cleanSamples = samplesAlreadyCleaned ? samples : filterGlitchSamples(samples);
   const items: StreamItem[] = [];
   for (const ev of events) {
     items.push({ kind: "event", tsMs: ev.tsMs, usedPct: ev.quotaUsedPct, resetAtMs: ev.quotaResetAtMs, ev });
@@ -734,30 +775,84 @@ export function collectQuotaChunks(
 
 /**
  * Attributes weekly quota (`quotaWeeks`) and real subscription spend (`subCostUsd`)
- * to every event of one `(provider, source)` account.
+ * to every event of one `(provider, source)` account, optionally resuming from a
+ * prior settled `checkpoint` and returning the latest safe checkpoint.
  *
  * Guarantees exact conservation: across any completed tick with jump `Δq`,
  * the attributed `quotaWeeks` of the events in that tick sum to `Δq` identically.
  */
-export function attributeAccountEvents(
+export function attributeAccountEventsWithState(
   events: readonly AttrEvent[],
   samples: readonly QuotaPoint[],
   opts: {
     weights: ModelWeights;
     costPerWeekAt: (tsMs: number) => number | null;
     ignored: boolean;
+    initial?: AttributionCheckpoint | null;
+    samplesAlreadyCleaned?: boolean;
+    /** Current wall-clock ms used to keep checkpoints behind `CHECKPOINT_SAFETY_MS`. */
+    nowMs?: number;
   },
-): Map<string, AttrResult> {
+): StatefulAttributionResult {
   const out = new Map<string, AttrResult>();
-  if (events.length === 0) return out;
+  const trailingIds = new Set<string>();
+  const initial = opts.initial ?? null;
+  if (events.length === 0) {
+    return { results: out, trailingIds, checkpoint: initial };
+  }
 
-  const hasEventHeaders = events.some((e) => e.quotaUsedPct !== null);
-  const items = mergeStream(events, samples);
-  let hw: number | null = null;
-  let curResetAtMs: number | null = null;
-  let lastMidResetAtMs = -Infinity;
-  let lastPreResetHw = 0;
+  const cleanAllSamples = opts.samplesAlreadyCleaned ? samples : filterGlitchSamples(samples);
+  const tailEvents = initial
+    ? events.filter(
+        (ev) => ev.tsMs > initial.boundaryTsMs || (ev.tsMs === initial.boundaryTsMs && !initial.settledAtBoundaryIds.has(ev.eventId)),
+      )
+    : events;
+  if (tailEvents.length === 0) {
+    return { results: out, trailingIds, checkpoint: initial };
+  }
+  const tailSamples = initial ? cleanAllSamples.filter((s) => s.tsMs > initial.boundaryTsMs) : cleanAllSamples;
+
+  const hasEventHeaders = (initial?.hasEventHeaders ?? false) || tailEvents.some((e) => e.quotaUsedPct !== null);
+  const items = mergeStream(tailEvents, tailSamples, true);
+  let hw: number | null = initial ? initial.hw : null;
+  let curResetAtMs: number | null = initial ? initial.curResetAtMs : null;
+  let lastMidResetAtMs = initial ? initial.lastMidResetAtMs : -Infinity;
+  let lastPreResetHw = initial ? initial.lastPreResetHw : 0;
   let batch: AttrEvent[] = [];
+
+  let latestEventTsMs = -Infinity;
+  for (const ev of tailEvents) {
+    if (ev.tsMs > latestEventTsMs) latestEventTsMs = ev.tsMs;
+  }
+  const referenceNowMs = opts.nowMs ?? Math.max(Date.now(), latestEventTsMs);
+  const checkpointCutoffMs = referenceNowMs - CHECKPOINT_SAFETY_MS;
+  let checkpoint: AttributionCheckpoint | null = initial;
+  const settledIdsByTs = new Map<number, Set<string>>();
+  if (initial) {
+    settledIdsByTs.set(initial.boundaryTsMs, new Set(initial.settledAtBoundaryIds));
+  }
+
+  const recordSettledBatch = (evs: readonly AttrEvent[]) => {
+    for (const ev of evs) {
+      let set = settledIdsByTs.get(ev.tsMs);
+      if (!set) settledIdsByTs.set(ev.tsMs, (set = new Set()));
+      set.add(ev.eventId);
+    }
+  };
+
+  const maybeAdvanceCheckpoint = (atTsMs: number) => {
+    if (batch.length !== 0 || atTsMs > checkpointCutoffMs) return;
+    const idsAtBoundary = settledIdsByTs.get(atTsMs);
+    checkpoint = {
+      boundaryTsMs: atTsMs,
+      settledAtBoundaryIds: idsAtBoundary ? new Set(idsAtBoundary) : new Set(),
+      hw,
+      curResetAtMs,
+      lastMidResetAtMs,
+      lastPreResetHw,
+      hasEventHeaders,
+    };
+  };
 
   const priceOf = (tsMs: number, quotaWeeks: number | null): number | null => {
     if (opts.ignored) return 0;
@@ -789,8 +884,9 @@ export function attributeAccountEvents(
     return anyPriced;
   };
 
-  const distribute = (dqWeeks: number) => {
+  const distribute = (dqWeeks: number, finalized = true) => {
     if (batch.length === 0) return;
+    if (finalized) recordSettledBatch(batch);
     if (!(dqWeeks > 0)) {
       for (const ev of batch) out.set(ev.eventId, { quotaWeeks: 0, subCostUsd: priceOf(ev.tsMs, 0) });
       batch = [];
@@ -837,14 +933,18 @@ export function attributeAccountEvents(
     return 0;
   };
 
-  const flushTrailing = () => {
+  const flushTrailing = (isOpenTail = false) => {
     if (batch.length === 0) return;
+    if (isOpenTail) {
+      for (const ev of batch) trailingIds.add(ev.eventId);
+    }
     if (hw === null) {
       // No quota observations exist for this account yet; fall back to calibrated plan rate if available.
       const est = estimateBatchQuota(batch);
       if (est > 0) {
-        distribute(est);
+        distribute(est, !isOpenTail);
       } else {
+        if (!isOpenTail) recordSettledBatch(batch);
         for (const ev of batch) {
           out.set(ev.eventId, { quotaWeeks: null, subCostUsd: opts.ignored ? 0 : null });
         }
@@ -854,16 +954,16 @@ export function attributeAccountEvents(
     }
     if (hw >= 100) {
       // Account is already at 100% weekly utilization (e.g. overage credits); no weekly quota left to attribute.
-      distribute(0);
+      distribute(0, !isOpenTail);
       return;
     }
     const estDq = estimateBatchQuota(batch);
     if (estDq > 0) {
       const maxUnseen = hasEventHeaders ? 0.0099 : 0.05;
       const cap = Math.min(maxUnseen, Math.max(0, (100 - hw) / 100));
-      distribute(Math.min(estDq, cap));
+      distribute(Math.min(estDq, cap), !isOpenTail);
     } else {
-      distribute(0);
+      distribute(0, !isOpenTail);
     }
   };
 
@@ -894,27 +994,29 @@ export function attributeAccountEvents(
       const preReset = batch.filter((ev) => ev.tsMs < boundaryMs);
       const postReset = batch.filter((ev) => ev.tsMs >= boundaryMs);
       batch = preReset;
-      flushTrailing();
+      flushTrailing(false);
       batch = postReset;
       hw = 0;
       curResetAtMs = it.resetAtMs;
       if (it.kind === "event") batch.push(it.ev);
       if (it.usedPct !== null && it.usedPct > 0) {
-        if (batch.length > 0) distribute(it.usedPct / 100);
+        if (batch.length > 0) distribute(it.usedPct / 100, true);
         hw = it.usedPct;
       }
+      maybeAdvanceCheckpoint(it.tsMs);
       continue;
     }
 
     if (hw !== null && drop >= RESET_DROP_THRESHOLD && !isTransientStreamDrop(items, i, hw)) {
       // Mid-window reset (e.g. full reset or partial Fable giveback): the new floor
       // is the post-reset utilization, not 0%, so remaining non-reset usage is not re-billed.
-      flushTrailing();
+      flushTrailing(false);
       lastMidResetAtMs = it.tsMs;
       lastPreResetHw = hw;
       hw = it.usedPct;
       if (it.resetAtMs !== null) curResetAtMs = it.resetAtMs;
       if (it.kind === "event") batch.push(it.ev);
+      else maybeAdvanceCheckpoint(it.tsMs);
       continue;
     }
 
@@ -925,17 +1027,38 @@ export function attributeAccountEvents(
       if (hw === null) {
         // Flush events that predated the very first poll sample so they use the
         // calibrated baseline rate instead of distorting the first observed interval.
-        if (it.kind === "sample" && batch.length > 0) flushTrailing();
+        if (it.kind === "sample" && batch.length > 0) flushTrailing(false);
         hw = it.usedPct;
+        maybeAdvanceCheckpoint(it.tsMs);
       } else if (it.usedPct > hw) {
         const dq = (it.usedPct - hw) / 100;
-        distribute(dq);
+        distribute(dq, true);
         hw = it.usedPct;
+        maybeAdvanceCheckpoint(it.tsMs);
       }
     }
   }
-  flushTrailing();
-  return out;
+  flushTrailing(true);
+  return { results: out, trailingIds, checkpoint };
+}
+
+/**
+ * Attributes weekly quota (`quotaWeeks`) and real subscription spend (`subCostUsd`)
+ * to every event of one `(provider, source)` account.
+ *
+ * Guarantees exact conservation: across any completed tick with jump `Δq`,
+ * the attributed `quotaWeeks` of the events in that tick sum to `Δq` identically.
+ */
+export function attributeAccountEvents(
+  events: readonly AttrEvent[],
+  samples: readonly QuotaPoint[],
+  opts: {
+    weights: ModelWeights;
+    costPerWeekAt: (tsMs: number) => number | null;
+    ignored: boolean;
+  },
+): Map<string, AttrResult> {
+  return attributeAccountEventsWithState(events, samples, opts).results;
 }
 
 // ------------------------------------------------------------ database sync & recomputation
@@ -944,25 +1067,26 @@ export interface QuotaSyncResult {
   enabled: boolean;
   accounts: number;
   samplesStored: number;
+  touchedAccounts?: { provider: string; source: string }[];
 }
 
 /**
  * Pulls quota history from CLIProxyAPI `/v8/management/quota/history` and
  * upserts it into `quota_samples`. On the first run it fetches the maximum
- * 45-day window; afterwards it fetches with a 2-day overlap so late samples
- * or plan updates are never missed.
+ * 45-day window; afterwards it fetches with a 2-hour overlap so late samples
+ * or plan updates are never missed without re-probing thousands of old rows.
  */
 export async function syncQuotaHistory(sql: Db, proxy: ProxyClient): Promise<QuotaSyncResult> {
   const lastSync = await getMeta<string>(sql, LAST_SYNC_KEY);
   const nowMs = Date.now();
   const lastMs = lastSync ? Date.parse(lastSync) : Number.NaN;
   const fromMs = Number.isFinite(lastMs)
-    ? Math.max(nowMs - PROXY_HISTORY_MAX_DAYS * DAY_MS, lastMs - 2 * DAY_MS)
+    ? Math.max(nowMs - PROXY_HISTORY_MAX_DAYS * DAY_MS, lastMs - PROXY_HISTORY_OVERLAP_MS)
     : nowMs - PROXY_HISTORY_MAX_DAYS * DAY_MS;
 
   const history: QuotaHistoryResponse = await proxy.getQuotaHistory(fromMs, nowMs);
   if (!history.enabled) {
-    return { enabled: false, accounts: 0, samplesStored: 0 };
+    return { enabled: false, accounts: 0, samplesStored: 0, touchedAccounts: [] };
   }
 
   interface SampleRow {
@@ -1025,11 +1149,12 @@ export async function syncQuotaHistory(sql: Db, proxy: ProxyClient): Promise<Quo
   const unique = [...deduped.values()];
 
   let stored = 0;
+  const touched = new Map<string, { provider: string; source: string }>();
   if (unique.length > 0) {
     await sql.begin(async (tx) => {
       for (let i = 0; i < unique.length; i += 500) {
         const chunk = unique.slice(i, i + 500);
-        const res = await tx`
+        const res = await tx<{ provider: string; source: string }[]>`
           insert into quota_samples ${tx(chunk)}
           on conflict (provider, source, window_id, ts) do update set
             used_pct = excluded.used_pct,
@@ -1038,14 +1163,20 @@ export async function syncQuotaHistory(sql: Db, proxy: ProxyClient): Promise<Quo
           where quota_samples.used_pct is distinct from excluded.used_pct
              or quota_samples.reset_at is distinct from excluded.reset_at
              or quota_samples.plan is distinct from excluded.plan
-          returning ts`;
+          returning provider, source`;
         stored += res.length;
+        for (const r of res) {
+          const p = String(r.provider).toLowerCase();
+          const s = String(r.source);
+          const k = accountKey(p, s);
+          if (!touched.has(k)) touched.set(k, { provider: p, source: s });
+        }
       }
     });
   }
 
   await setMeta(sql, LAST_SYNC_KEY, new Date(nowMs).toISOString());
-  return { enabled: true, accounts: history.accounts.length, samplesStored: stored };
+  return { enabled: true, accounts: history.accounts.length, samplesStored: stored, touchedAccounts: [...touched.values()] };
 }
 
 export interface SubscriptionRow {
@@ -1083,38 +1214,104 @@ function accountKey(provider: string, source: string): string {
   return `${provider.toLowerCase()}\0${source}`;
 }
 
-function approxEqual(a: number | null, b: number | null): boolean {
+function approxEqual(a: number | null, b: number | null, eps = 1e-9): boolean {
   if (a === null && b === null) return true;
   if (a === null || b === null) return false;
-  return Math.abs(a - b) <= 1e-9;
+  return Math.abs(a - b) <= eps;
 }
 
-/**
- * Recomputes `quota_weeks` and `sub_cost_usd` on `events` for all accounts
- * (or a single account when filtered), using stored `subscriptions`,
- * `quota_samples`, and per-event `quota_used_pct` / `quota_reset_at`.
- */
-export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResult> {
-  const [subRows, sampleRows, eventRows] = await Promise.all([
-    sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note
-      from subscriptions`,
-    sql<Record<string, unknown>[]>`
-      select provider, source, ts, used_pct, reset_at, plan
-      from quota_samples
-      where window_id = ${SEVEN_DAY_WINDOW}
-      order by provider, source, ts`,
-    sql<Record<string, unknown>[]>`
-      select event_id, provider, source, ts, model, api_cost_usd, total_tokens::float8 as total_tokens,
-             (input_tokens + 0.1 * cache_read_tokens + 1.25 * cache_write_tokens + 5.0 * output_tokens + unclassified_tokens)::float8 as eff_tokens,
-             failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
-      from events_v
-      where source is not null
-      order by provider, source, ts, event_id`,
-  ]);
+interface ModelRate {
+  inputCost: number;
+  outputCost: number;
+  cacheReadCost: number;
+  cacheWriteCost: number;
+  cacheWrite1hCost: number;
+  reasoningCost: number;
+  fastMultiplier: number;
+}
 
+interface StoredEvent extends AttrEvent {
+  provider: string;
+  rawProvider: string;
+  source: string;
+  prevQuotaWeeks: number | null;
+  prevSubCostUsd: number | null;
+}
+
+async function loadModelRates(sql: Db): Promise<Map<string, ModelRate>> {
+  const rows = await sql<Record<string, unknown>[]>`
+    select model, input_cost, output_cost, cache_read_cost,
+           cache_write_cost, cache_write_1h_cost, reasoning_cost, fast_multiplier
+    from model_pricing
+    where price_source is not null`;
+  const out = new Map<string, ModelRate>();
+  for (const r of rows) {
+    out.set(String(r.model), {
+      inputCost: num(r.input_cost),
+      outputCost: num(r.output_cost),
+      cacheReadCost: num(r.cache_read_cost),
+      cacheWriteCost: num(r.cache_write_cost),
+      cacheWrite1hCost: num(r.cache_write_1h_cost),
+      reasoningCost: num(r.reasoning_cost),
+      fastMultiplier: numOrNull(r.fast_multiplier) ?? 1,
+    });
+  }
+  return out;
+}
+
+function parseStoredEvent(r: Record<string, unknown>, rates: ReadonlyMap<string, ModelRate>): StoredEvent {
+  const rawProvider = String(r.provider);
+  const provider = rawProvider.toLowerCase();
+  const source = String(r.source);
+  const model = String(r.model);
+  const input = num(r.input_tokens);
+  const cacheRead = num(r.cache_read_tokens);
+  const cacheWrite = num(r.cache_write_tokens);
+  const cacheWrite1h = num(r.cache_write_1h_tokens);
+  const output = num(r.output_tokens);
+  const reasoning = num(r.reasoning_tokens);
+  const unclassified = num(r.unclassified_tokens);
+
+  let apiCostUsd: number | null = null;
+  if (unclassified === 0) {
+    const rate = rates.get(model);
+    if (rate) {
+      const base =
+        input * rate.inputCost +
+        cacheRead * rate.cacheReadCost +
+        (cacheWrite - cacheWrite1h) * rate.cacheWriteCost +
+        cacheWrite1h * rate.cacheWrite1hCost +
+        (output - reasoning) * rate.outputCost +
+        reasoning * rate.reasoningCost;
+      apiCostUsd = r.speed === "fast" ? base * rate.fastMultiplier : base;
+    }
+  }
+
+  return {
+    eventId: String(r.event_id),
+    provider,
+    rawProvider,
+    source,
+    tsMs: toMs(r.ts),
+    model,
+    apiCostUsd,
+    totalTokens: num(r.total_tokens),
+    effectiveTokens: input + 0.1 * cacheRead + 1.25 * cacheWrite + 5.0 * output + unclassified,
+    failed: r.failed === true,
+    quotaUsedPct: numOrNull(r.quota_used_pct),
+    quotaResetAtMs: toMsOrNull(r.quota_reset_at),
+    prevQuotaWeeks: numOrNull(r.quota_weeks),
+    prevSubCostUsd: numOrNull(r.sub_cost_usd),
+  };
+}
+
+function sortStoredEvents(events: StoredEvent[]): void {
+  events.sort((a, b) => a.tsMs - b.tsMs || a.eventId.localeCompare(b.eventId));
+}
+
+function parseSubscriptions(rows: readonly Record<string, unknown>[]): Map<string, SubscriptionRow> {
   const subs = new Map<string, SubscriptionRow>();
-  for (const r of subRows) {
+  for (const r of rows) {
     const provider = String(r.provider).toLowerCase();
     const source = String(r.source);
     subs.set(accountKey(provider, source), {
@@ -1127,10 +1324,16 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
       note: r.note ? String(r.note) : null,
     });
   }
+  return subs;
+}
 
+function parseQuotaSamples(rows: readonly Record<string, unknown>[]): {
+  samplesByAccount: Map<string, QuotaPoint[]>;
+  planByAccount: Map<string, string>;
+} {
   const samplesByAccount = new Map<string, QuotaPoint[]>();
   const planByAccount = new Map<string, string>();
-  for (const r of sampleRows) {
+  for (const r of rows) {
     const provider = String(r.provider).toLowerCase();
     const source = String(r.source);
     const key = accountKey(provider, source);
@@ -1145,37 +1348,174 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
       plan,
     });
   }
+  return { samplesByAccount, planByAccount };
+}
 
-  interface StoredEvent extends AttrEvent {
-    provider: string;
-    source: string;
-    prevQuotaWeeks: number | null;
-    prevSubCostUsd: number | null;
+/**
+ * Compacts per-event quota header observations down to state-change points
+ * (only keeping events where `usedPct` or `resetAtMs` changed vs the previous
+ * event, or when more than 10 minutes elapsed). Preserves all resets and
+ * high-water marks for `analyzeBillingCycles` at ~1% of the memory footprint.
+ */
+function compactEventQuotaPoints(events: readonly AttrEvent[], prevLast?: QuotaPoint | null): QuotaPoint[] {
+  const out: QuotaPoint[] = [];
+  let last: QuotaPoint | null = prevLast ?? null;
+  for (const ev of events) {
+    if (ev.quotaUsedPct === null) continue;
+    const resetChanged =
+      last === null ||
+      (ev.quotaResetAtMs === null) !== (last.resetAtMs === null) ||
+      (ev.quotaResetAtMs !== null && last.resetAtMs !== null && Math.abs(ev.quotaResetAtMs - last.resetAtMs) > RESET_MERGE_MS);
+    const pctChanged = last === null || Math.abs(ev.quotaUsedPct - last.usedPct) > 1e-6;
+    if (last === null || resetChanged || pctChanged || ev.tsMs - last.tsMs >= RESET_MERGE_MS) {
+      const pt: QuotaPoint = { tsMs: ev.tsMs, usedPct: ev.quotaUsedPct, resetAtMs: ev.quotaResetAtMs, plan: null };
+      out.push(pt);
+      last = pt;
+    }
   }
+  return out;
+}
+
+function buildAccountCostFn(
+  provider: string,
+  sub: SubscriptionRow | null,
+  samples: readonly QuotaPoint[],
+  eventQuotaPoints: readonly QuotaPoint[],
+  discoveredPlan: string | null,
+): {
+  cycles: Map<string, CyclePricing>;
+  costPerWeekAt: (tsMs: number) => number | null;
+  ignored: boolean;
+} {
+  const mergedPoints: QuotaPoint[] = [...samples, ...eventQuotaPoints];
+  const billingDay = sub?.billing_day ?? null;
+  const explicitPlan = sub?.plan ?? null;
+  const explicitMonthlyCost = sub ? sub.monthly_cost_usd : null;
+  const ignored = sub?.ignored ?? false;
+
+  const cycles = analyzeBillingCycles(mergedPoints, {
+    provider,
+    billingDay,
+    explicitMonthlyCost,
+    explicitPlan,
+    ignored,
+  });
+
+  const fallbackPlan = explicitPlan ?? discoveredPlan ?? null;
+  const fallbackMonthly = ignored
+    ? 0
+    : explicitMonthlyCost !== null
+      ? explicitMonthlyCost
+      : defaultPlanMonthlyCost(provider, fallbackPlan);
+
+  // Compact plan timeline from quota_samples so mid-cycle tier upgrades (e.g. Pro -> Max5)
+  // price historical events at the tier active when they ran instead of retroactively
+  // applying the newer tier's fee to earlier smaller quotas.
+  const planPoints: { tsMs: number; plan: string }[] = [];
+  for (const s of samples) {
+    const p = s.plan?.trim().toLowerCase();
+    if (!p) continue;
+    if (planPoints.length === 0 || planPoints[planPoints.length - 1]!.plan !== p) {
+      planPoints.push({ tsMs: s.tsMs, plan: p });
+    }
+  }
+  const planAtTs = (tsMs: number): string | null => {
+    if (planPoints.length === 0) return null;
+    let cur = planPoints[0]!.plan;
+    for (let i = 0; i < planPoints.length; i++) {
+      if (planPoints[i]!.tsMs <= tsMs) cur = planPoints[i]!.plan;
+      else break;
+    }
+    return cur;
+  };
+
+  const costPerWeekAt = (tsMs: number): number | null => {
+    if (ignored) return 0;
+    const cycle = billingCycleFor(tsMs, billingDay);
+    const found = cycles.get(cycle.key);
+    const effectiveWeeks = found ? found.effectiveWeeks : cycle.scheduledWeeks;
+    const activePlan = planAtTs(tsMs);
+    if (activePlan && fallbackPlan && isPlanTierChange(activePlan, fallbackPlan)) {
+      const historicalMonthly = defaultPlanMonthlyCost(provider, activePlan);
+      if (historicalMonthly !== null && effectiveWeeks > 0) {
+        return historicalMonthly / effectiveWeeks;
+      }
+    }
+    if (found) return found.costPerWeek;
+    return fallbackMonthly !== null && effectiveWeeks > 0 ? fallbackMonthly / effectiveWeeks : null;
+  };
+
+  return { cycles, costPerWeekAt, ignored };
+}
+
+async function applyEventCostUpdates(
+  sql: Db,
+  updateIds: readonly string[],
+  updateWeeks: readonly (number | null)[],
+  updateCosts: readonly (number | null)[],
+): Promise<void> {
+  if (updateIds.length === 0) return;
+  // Serialize concurrent recomputes (e.g. CLI + daemon) via a transaction-scoped
+  // advisory lock so bulk updates never contend on row-level transactionid locks.
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext('slopboard_subscriptions_recompute'))`;
+    for (let i = 0; i < updateIds.length; i += 5000) {
+      const ids = updateIds.slice(i, i + 5000);
+      const weeks = updateWeeks.slice(i, i + 5000);
+      const costs = updateCosts.slice(i, i + 5000);
+      await tx.unsafe(
+        `update events e
+         set quota_weeks = v.q,
+             sub_cost_usd = v.c
+         from unnest($1::text[], $2::double precision[], $3::double precision[]) as v(id, q, c)
+         where e.event_id = v.id`,
+        [ids, weeks, costs],
+      );
+    }
+  });
+}
+
+/**
+ * Recomputes `quota_weeks` and `sub_cost_usd` on `events` for all accounts,
+ * using stored `subscriptions`, `quota_samples`, and per-event
+ * `quota_used_pct` / `quota_reset_at`.
+ *
+ * Queries `events` directly (without `events_v` or a Postgres `ORDER BY`) and
+ * sorts per-account slices in memory so Postgres never spills external sort
+ * temp files to disk.
+ */
+export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResult> {
+  const [subRows, sampleRows, rates, eventRows] = await Promise.all([
+    sql<Record<string, unknown>[]>`
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note
+      from subscriptions`,
+    sql<Record<string, unknown>[]>`
+      select provider, source, ts, used_pct, reset_at, plan
+      from quota_samples
+      where window_id = ${SEVEN_DAY_WINDOW}
+      order by provider, source, ts`,
+    loadModelRates(sql),
+    sql<Record<string, unknown>[]>`
+      select event_id, provider, source, ts, model, speed,
+             input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+             output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
+             failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
+      from events
+      where source is not null`,
+  ]);
+
+  const subs = parseSubscriptions(subRows);
+  const { samplesByAccount, planByAccount } = parseQuotaSamples(sampleRows);
 
   const eventsByAccount = new Map<string, StoredEvent[]>();
   for (const r of eventRows) {
-    const provider = String(r.provider).toLowerCase();
-    const source = String(r.source);
-    const key = accountKey(provider, source);
+    const ev = parseStoredEvent(r, rates);
+    const key = accountKey(ev.provider, ev.source);
     let list = eventsByAccount.get(key);
     if (!list) eventsByAccount.set(key, (list = []));
-    list.push({
-      eventId: String(r.event_id),
-      provider,
-      source,
-      tsMs: toMs(r.ts),
-      model: String(r.model),
-      apiCostUsd: numOrNull(r.api_cost_usd),
-      totalTokens: num(r.total_tokens),
-      effectiveTokens: num(r.eff_tokens),
-      failed: r.failed === true,
-      quotaUsedPct: numOrNull(r.quota_used_pct),
-      quotaResetAtMs: toMsOrNull(r.quota_reset_at),
-      prevQuotaWeeks: numOrNull(r.quota_weeks),
-      prevSubCostUsd: numOrNull(r.sub_cost_usd),
-    });
+    list.push(ev);
   }
+  for (const list of eventsByAccount.values()) sortStoredEvents(list);
 
   // Identify every account that has events.
   const accountKeys = [...eventsByAccount.keys()];
@@ -1217,75 +1557,17 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
     const provider = evs[0]!.provider;
     const sub = subs.get(key) ?? null;
     const samples = samplesByAccount.get(key) ?? [];
-
-    // Merge quota_samples and event header points for complete billing-cycle reset analysis.
-    const mergedPoints: QuotaPoint[] = [...samples];
-    for (const ev of evs) {
-      if (ev.quotaUsedPct !== null) {
-        mergedPoints.push({ tsMs: ev.tsMs, usedPct: ev.quotaUsedPct, resetAtMs: ev.quotaResetAtMs, plan: null });
-      }
-    }
-
-    const billingDay = sub?.billing_day ?? null;
-    const explicitPlan = sub?.plan ?? null;
-    const explicitMonthlyCost = sub ? sub.monthly_cost_usd : null;
-    const ignored = sub?.ignored ?? false;
-
-    const cycles = analyzeBillingCycles(mergedPoints, {
+    const eventQuotaPoints = compactEventQuotaPoints(evs);
+    const { costPerWeekAt, ignored } = buildAccountCostFn(
       provider,
-      billingDay,
-      explicitMonthlyCost,
-      explicitPlan,
-      ignored,
-    });
-
-    const fallbackPlan = explicitPlan ?? planByAccount.get(key) ?? null;
-    const fallbackMonthly = ignored
-      ? 0
-      : explicitMonthlyCost !== null
-        ? explicitMonthlyCost
-        : defaultPlanMonthlyCost(provider, fallbackPlan);
-
-    // Compact plan timeline from quota_samples so mid-cycle tier upgrades (e.g. Pro -> Max5)
-    // price historical events at the tier active when they ran instead of retroactively
-    // applying the newer tier's fee to earlier smaller quotas.
-    const planPoints: { tsMs: number; plan: string }[] = [];
-    for (const s of samples) {
-      const p = s.plan?.trim().toLowerCase();
-      if (!p) continue;
-      if (planPoints.length === 0 || planPoints[planPoints.length - 1]!.plan !== p) {
-        planPoints.push({ tsMs: s.tsMs, plan: p });
-      }
-    }
-    const planAtTs = (tsMs: number): string | null => {
-      if (planPoints.length === 0) return null;
-      let cur = planPoints[0]!.plan;
-      for (let i = 0; i < planPoints.length; i++) {
-        if (planPoints[i]!.tsMs <= tsMs) cur = planPoints[i]!.plan;
-        else break;
-      }
-      return cur;
-    };
-
-    const costPerWeekAt = (tsMs: number): number | null => {
-      if (ignored) return 0;
-      const cycle = billingCycleFor(tsMs, billingDay);
-      const found = cycles.get(cycle.key);
-      const effectiveWeeks = found ? found.effectiveWeeks : cycle.scheduledWeeks;
-      const activePlan = planAtTs(tsMs);
-      if (activePlan && fallbackPlan && isPlanTierChange(activePlan, fallbackPlan)) {
-        const historicalMonthly = defaultPlanMonthlyCost(provider, activePlan);
-        if (historicalMonthly !== null && effectiveWeeks > 0) {
-          return historicalMonthly / effectiveWeeks;
-        }
-      }
-      if (found) return found.costPerWeek;
-      return fallbackMonthly !== null && effectiveWeeks > 0 ? fallbackMonthly / effectiveWeeks : null;
-    };
+      sub,
+      samples,
+      eventQuotaPoints,
+      planByAccount.get(key) ?? null,
+    );
 
     const group = planGroupOf(key, provider);
     const weights = weightsByGroup.get(group) ?? { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
-
     const attributed = attributeAccountEvents(evs, samples, { weights, costPerWeekAt, ignored });
 
     for (const ev of evs) {
@@ -1298,27 +1580,7 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
     }
   }
 
-  // Serialize concurrent recomputes (e.g. CLI + daemon) via a transaction-scoped
-  // advisory lock so bulk updates never contend on row-level transactionid locks.
-  if (updateIds.length > 0) {
-    await sql.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtext('slopboard_subscriptions_recompute'))`;
-      for (let i = 0; i < updateIds.length; i += 5000) {
-        const ids = updateIds.slice(i, i + 5000);
-        const weeks = updateWeeks.slice(i, i + 5000);
-        const costs = updateCosts.slice(i, i + 5000);
-        await tx.unsafe(
-          `update events e
-           set quota_weeks = v.q,
-               sub_cost_usd = v.c
-           from unnest($1::text[], $2::double precision[], $3::double precision[]) as v(id, q, c)
-           where e.event_id = v.id`,
-          [ids, weeks, costs],
-        );
-      }
-    });
-  }
-
+  await applyEventCostUpdates(sql, updateIds, updateWeeks, updateCosts);
   return { accounts: accountKeys.length, eventsChecked: eventRows.length, eventsUpdated: updateIds.length };
 }
 
@@ -1534,18 +1796,512 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
   return out.sort((a, b) => a.provider.localeCompare(b.provider) || a.source.localeCompare(b.source));
 }
 
-// ------------------------------------------------------------ background scheduler
+// ------------------------------------------------------------ background scheduler (incremental & cached)
+
+interface SerializedWeightsEntry {
+  provider: string;
+  plan: string;
+  baselineRate: number;
+  tokenBaselineRate: number;
+  multipliers: Record<string, number>;
+  tokenMultipliers?: Record<string, number>;
+}
+
+function serializeWeightsMap(map: ReadonlyMap<string, ModelWeights>): SerializedWeightsEntry[] {
+  const out: SerializedWeightsEntry[] = [];
+  for (const [k, w] of map) {
+    const sep = k.indexOf("\0");
+    const provider = sep === -1 ? k : k.slice(0, sep);
+    const plan = sep === -1 ? "" : k.slice(sep + 1);
+    out.push({
+      provider,
+      plan,
+      baselineRate: w.baselineRate,
+      tokenBaselineRate: w.tokenBaselineRate,
+      multipliers: Object.fromEntries(w.multipliers),
+      ...(w.tokenMultipliers && w.tokenMultipliers.size > 0
+        ? { tokenMultipliers: Object.fromEntries(w.tokenMultipliers) }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function deserializeWeightsMap(raw: unknown): Map<string, ModelWeights> | null {
+  if (!Array.isArray(raw)) return null;
+  const out = new Map<string, ModelWeights>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.provider !== "string") continue;
+    const plan = typeof obj.plan === "string" ? obj.plan : "";
+    const baselineRate = typeof obj.baselineRate === "number" && Number.isFinite(obj.baselineRate) ? obj.baselineRate : 0;
+    const tokenBaselineRate =
+      typeof obj.tokenBaselineRate === "number" && Number.isFinite(obj.tokenBaselineRate) ? obj.tokenBaselineRate : 0;
+    const multipliers = new Map<string, number>();
+    if (obj.multipliers && typeof obj.multipliers === "object" && !Array.isArray(obj.multipliers)) {
+      for (const [m, mv] of Object.entries(obj.multipliers as Record<string, unknown>)) {
+        if (typeof mv === "number" && Number.isFinite(mv)) multipliers.set(m, mv);
+      }
+    }
+    const tokenMultipliers = new Map<string, number>();
+    if (obj.tokenMultipliers && typeof obj.tokenMultipliers === "object" && !Array.isArray(obj.tokenMultipliers)) {
+      for (const [m, mv] of Object.entries(obj.tokenMultipliers as Record<string, unknown>)) {
+        if (typeof mv === "number" && Number.isFinite(mv)) tokenMultipliers.set(m, mv);
+      }
+    }
+    out.set(`${obj.provider}\0${plan}`, { baselineRate, tokenBaselineRate, multipliers, tokenMultipliers });
+  }
+  return out.size > 0 ? out : null;
+}
+
+function relDrift(a: number, b: number): number {
+  if (a === b) return 0;
+  const denom = Math.max(Math.abs(a), Math.abs(b), 1e-12);
+  return Math.abs(a - b) / denom;
+}
+
+/** True when two fitted weight maps agree within `maxRelDrift` on every group and model. */
+export function weightsWithinTolerance(
+  applied: ReadonlyMap<string, ModelWeights>,
+  candidate: ReadonlyMap<string, ModelWeights>,
+  maxRelDrift = WEIGHT_DRIFT_THRESHOLD,
+): boolean {
+  if (applied.size !== candidate.size) return false;
+  for (const [group, cw] of candidate) {
+    const aw = applied.get(group);
+    if (!aw) return false;
+    if (relDrift(aw.baselineRate, cw.baselineRate) > maxRelDrift) return false;
+    if (relDrift(aw.tokenBaselineRate, cw.tokenBaselineRate) > maxRelDrift) return false;
+    const models = new Set([...aw.multipliers.keys(), ...cw.multipliers.keys()]);
+    for (const m of models) {
+      if (relDrift(aw.multipliers.get(m) ?? 1, cw.multipliers.get(m) ?? 1) > maxRelDrift) return false;
+    }
+    const tokModels = new Set([...(aw.tokenMultipliers?.keys() ?? []), ...(cw.tokenMultipliers?.keys() ?? [])]);
+    for (const m of tokModels) {
+      if (relDrift(aw.tokenMultipliers?.get(m) ?? 1, cw.tokenMultipliers?.get(m) ?? 1) > maxRelDrift) return false;
+    }
+  }
+  return true;
+}
+
+function cycleRatesOf(cycles: ReadonlyMap<string, CyclePricing>): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  for (const [k, c] of cycles) out.set(k, c.costPerWeek);
+  return out;
+}
+
+function cycleRatesChanged(prev: ReadonlyMap<string, number | null>, next: ReadonlyMap<string, number | null>): boolean {
+  for (const [k, v] of next) {
+    if (!prev.has(k)) continue;
+    if (!approxEqual(prev.get(k) ?? null, v, 1e-6)) return true;
+  }
+  return false;
+}
+
+function shouldUpdateEvent(
+  ev: StoredEvent,
+  res: AttrResult,
+  isTrailing: boolean,
+): boolean {
+  if (!isTrailing) {
+    return !approxEqual(ev.prevQuotaWeeks, res.quotaWeeks) || !approxEqual(ev.prevSubCostUsd, res.subCostUsd);
+  }
+  // Open trailing batch: always populate newly arrived NULL rows immediately,
+  // but avoid rewriting hundreds of already-estimated rows on tiny cap-rescaling
+  // changes until the next real quota tick finalizes them with exact conservation.
+  if ((ev.prevQuotaWeeks === null) !== (res.quotaWeeks === null)) return true;
+  if ((ev.prevSubCostUsd === null) !== (res.subCostUsd === null)) return true;
+  return (
+    !approxEqual(ev.prevQuotaWeeks, res.quotaWeeks, TRAILING_QUOTA_EPSILON) ||
+    !approxEqual(ev.prevSubCostUsd, res.subCostUsd, TRAILING_COST_EPSILON)
+  );
+}
+
+interface AccountCacheState {
+  provider: string;
+  rawProviders: Set<string>;
+  source: string;
+  checkpoint: AttributionCheckpoint | null;
+  cycleRates: Map<string, number | null>;
+  eventQuotaPoints: QuotaPoint[];
+  lastEventQuotaTsMs: number;
+}
+
+/**
+ * Stateful, incremental subscription cost engine used by the long-running
+ * server daemon. Avoids rescanning or rewriting historical events on every
+ * collector tick by:
+ *   1. Caching fitted weights, billing-cycle rates, and per-account closed-tick
+ *      checkpoints in memory.
+ *   2. Querying only the un-settled tail of dirty accounts via
+ *      `events_provider_source_ts_idx` (`ts >= checkpoint.boundaryTsMs`).
+ *   3. Suppressing micro-churn on open trailing batches and only refitting
+ *      weights every 6 hours (rewriting history only on >2% relative drift or
+ *      explicit subscription/price changes).
+ */
+export class SubscriptionSyncEngine {
+  private initialized = false;
+  private configStamp = "";
+  private lastWeightFitAt = 0;
+  private subs = new Map<string, SubscriptionRow>();
+  private samplesByAccount = new Map<string, QuotaPoint[]>();
+  private cleanSamplesByAccount = new Map<string, QuotaPoint[]>();
+  private planByAccount = new Map<string, string>();
+  private rates = new Map<string, ModelRate>();
+  private weightsByGroup = new Map<string, ModelWeights>();
+  private accounts = new Map<string, AccountCacheState>();
+
+  constructor(private readonly sql: Db) {}
+
+  private async fetchConfigStamp(): Promise<string> {
+    const [row] = await this.sql<Record<string, unknown>[]>`
+      select
+        (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscriptions) as sub_at,
+        (select count(*) from subscriptions) as sub_n,
+        (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_prices) as price_at,
+        (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_price_overrides) as ovr_at,
+        (select count(*) from model_price_overrides) as ovr_n`;
+    return [row?.sub_at, row?.sub_n, row?.price_at, row?.ovr_at, row?.ovr_n].map((v) => String(v ?? "")).join("|");
+  }
+
+  private planGroupOf(key: string, provider: string): string {
+    const sub = this.subs.get(key);
+    const plan = (sub?.plan || this.planByAccount.get(key) || "").toLowerCase();
+    return `${provider}\0${plan}`;
+  }
+
+  /**
+   * Full initialization / weight-refit pass. Reads `events` once without SQL
+   * sorting (0 temp files), builds checkpoints for every account, and only
+   * adopts new fitted weights when none are cached or drift exceeds 2%.
+   */
+  async syncFull(opts: { forceWeights?: boolean; nowMs?: number } = {}): Promise<RecomputeResult> {
+    const nowMs = opts.nowMs ?? Date.now();
+    const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw] = await Promise.all([
+      this.fetchConfigStamp(),
+      this.sql<Record<string, unknown>[]>`
+        select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note
+        from subscriptions`,
+      this.sql<Record<string, unknown>[]>`
+        select provider, source, ts, used_pct, reset_at, plan
+        from quota_samples
+        where window_id = ${SEVEN_DAY_WINDOW}
+        order by provider, source, ts`,
+      loadModelRates(this.sql),
+      this.sql<Record<string, unknown>[]>`
+        select event_id, provider, source, ts, model, speed,
+               input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+               output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
+               failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
+        from events
+        where source is not null`,
+      !this.initialized && !opts.forceWeights ? getMeta<unknown>(this.sql, APPLIED_WEIGHTS_KEY).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    this.configStamp = stamp;
+    this.subs = parseSubscriptions(subRows);
+    const parsedSamples = parseQuotaSamples(sampleRows);
+    this.samplesByAccount = parsedSamples.samplesByAccount;
+    this.planByAccount = parsedSamples.planByAccount;
+    this.cleanSamplesByAccount = new Map();
+    for (const [k, pts] of this.samplesByAccount) {
+      this.cleanSamplesByAccount.set(k, filterGlitchSamples(pts));
+    }
+    this.rates = rates;
+
+    const eventsByAccount = new Map<string, StoredEvent[]>();
+    for (const r of eventRows) {
+      const ev = parseStoredEvent(r, rates);
+      const key = accountKey(ev.provider, ev.source);
+      let list = eventsByAccount.get(key);
+      if (!list) eventsByAccount.set(key, (list = []));
+      list.push(ev);
+    }
+    for (const list of eventsByAccount.values()) sortStoredEvents(list);
+
+    const accountKeys = [...eventsByAccount.keys()];
+    const chunksByGroup = new Map<string, QuotaChunk[]>();
+    for (const key of accountKeys) {
+      const evs = eventsByAccount.get(key)!;
+      const provider = evs[0]!.provider;
+      const samples = this.cleanSamplesByAccount.get(key) ?? [];
+      const group = this.planGroupOf(key, provider);
+      const chunks = collectQuotaChunks(evs, samples);
+      if (chunks.length > 0) {
+        let arr = chunksByGroup.get(group);
+        if (!arr) chunksByGroup.set(group, (arr = []));
+        arr.push(...chunks);
+      }
+    }
+
+    const candidateWeights = new Map<string, ModelWeights>();
+    for (const [group, chunks] of chunksByGroup) {
+      candidateWeights.set(group, fitModelWeights(chunks));
+    }
+
+    const existingWeights = this.initialized ? this.weightsByGroup : deserializeWeightsMap(persistedRaw);
+    const keepExisting =
+      !opts.forceWeights &&
+      existingWeights !== null &&
+      existingWeights.size > 0 &&
+      weightsWithinTolerance(existingWeights, candidateWeights, WEIGHT_DRIFT_THRESHOLD);
+
+    if (keepExisting) {
+      this.weightsByGroup = existingWeights;
+    } else {
+      this.weightsByGroup = candidateWeights;
+      if (candidateWeights.size > 0) {
+        await setMeta(this.sql, APPLIED_WEIGHTS_KEY, serializeWeightsMap(candidateWeights)).catch(() => {});
+      }
+    }
+    this.lastWeightFitAt = nowMs;
+
+    const updateIds: string[] = [];
+    const updateWeeks: (number | null)[] = [];
+    const updateCosts: (number | null)[] = [];
+    const nextAccounts = new Map<string, AccountCacheState>();
+
+    for (const key of accountKeys) {
+      const evs = eventsByAccount.get(key)!;
+      const provider = evs[0]!.provider;
+      const source = evs[0]!.source;
+      const rawProviders = new Set(evs.map((e) => e.rawProvider));
+      const sub = this.subs.get(key) ?? null;
+      const cleanSamples = this.cleanSamplesByAccount.get(key) ?? [];
+      const eventQuotaPoints = compactEventQuotaPoints(evs);
+      const { cycles, costPerWeekAt, ignored } = buildAccountCostFn(
+        provider,
+        sub,
+        cleanSamples,
+        eventQuotaPoints,
+        this.planByAccount.get(key) ?? null,
+      );
+
+      const group = this.planGroupOf(key, provider);
+      const weights = this.weightsByGroup.get(group) ?? { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
+      const { results, trailingIds, checkpoint } = attributeAccountEventsWithState(evs, cleanSamples, {
+        weights,
+        costPerWeekAt,
+        ignored,
+        samplesAlreadyCleaned: true,
+        nowMs,
+      });
+
+      nextAccounts.set(key, {
+        provider,
+        rawProviders,
+        source,
+        checkpoint,
+        cycleRates: cycleRatesOf(cycles),
+        eventQuotaPoints,
+        lastEventQuotaTsMs: evs[evs.length - 1]!.tsMs,
+      });
+
+      for (const ev of evs) {
+        const res = results.get(ev.eventId) ?? { quotaWeeks: null, subCostUsd: null };
+        if (shouldUpdateEvent(ev, res, trailingIds.has(ev.eventId))) {
+          updateIds.push(ev.eventId);
+          updateWeeks.push(res.quotaWeeks);
+          updateCosts.push(res.subCostUsd);
+        }
+      }
+    }
+
+    this.accounts = nextAccounts;
+    this.initialized = true;
+    await applyEventCostUpdates(this.sql, updateIds, updateWeeks, updateCosts);
+    return { accounts: accountKeys.length, eventsChecked: eventRows.length, eventsUpdated: updateIds.length };
+  }
+
+  /** Refreshes cached `quota_samples` for just the given accounts via indexed PK lookup. */
+  async refreshAccountSamples(touched: readonly { provider: string; source: string }[]): Promise<void> {
+    if (!this.initialized || touched.length === 0) return;
+    await Promise.all(
+      touched.map(async ({ provider, source }) => {
+        const p = provider.toLowerCase();
+        const key = accountKey(p, source);
+        const rows = await this.sql<Record<string, unknown>[]>`
+          select provider, source, ts, used_pct, reset_at, plan
+          from quota_samples
+          where provider = ${p} and source = ${source} and window_id = ${SEVEN_DAY_WINDOW}
+          order by ts`;
+        const parsed = parseQuotaSamples(rows);
+        const pts = parsed.samplesByAccount.get(key) ?? [];
+        this.samplesByAccount.set(key, pts);
+        this.cleanSamplesByAccount.set(key, filterGlitchSamples(pts));
+        const discovered = parsed.planByAccount.get(key);
+        if (discovered) this.planByAccount.set(key, discovered);
+      }),
+    );
+  }
+
+  /**
+   * Incremental tail-only sync for a set of dirty accounts. Only reads events
+   * since each account's last closed-tick checkpoint using
+   * `events_provider_source_ts_idx`, and automatically falls back to a full
+   * sync if `subscriptions` / `model_prices` / `model_price_overrides` changed.
+   */
+  async syncDirtyAccounts(
+    dirty: readonly { provider: string; source: string }[],
+    opts: { checkWeightRefit?: boolean; nowMs?: number } = {},
+  ): Promise<RecomputeResult> {
+    const nowMs = opts.nowMs ?? Date.now();
+    if (!this.initialized) {
+      return await this.syncFull({ nowMs });
+    }
+
+    const stamp = await this.fetchConfigStamp();
+    if (stamp !== this.configStamp) {
+      // Explicit subscription or price change (e.g. CLI command or daily price refresh).
+      return await this.syncFull({ forceWeights: true, nowMs });
+    }
+
+    if (opts.checkWeightRefit && nowMs - this.lastWeightFitAt >= WEIGHT_REFIT_INTERVAL_MS) {
+      return await this.syncFull({ forceWeights: false, nowMs });
+    }
+
+    if (dirty.length === 0) {
+      return { accounts: 0, eventsChecked: 0, eventsUpdated: 0 };
+    }
+
+    // Deduplicate dirty targets by canonical account key.
+    const targets = new Map<string, { provider: string; rawProvider: string; source: string }>();
+    for (const d of dirty) {
+      if (!d.source) continue;
+      const p = d.provider.toLowerCase();
+      const k = accountKey(p, d.source);
+      if (!targets.has(k)) targets.set(k, { provider: p, rawProvider: d.provider, source: d.source });
+    }
+    if (targets.size === 0) {
+      return { accounts: 0, eventsChecked: 0, eventsUpdated: 0 };
+    }
+
+    const updateIds: string[] = [];
+    const updateWeeks: (number | null)[] = [];
+    const updateCosts: (number | null)[] = [];
+    let eventsChecked = 0;
+
+    for (const [key, target] of targets) {
+      let state = this.accounts.get(key);
+      if (!state) {
+        state = {
+          provider: target.provider,
+          rawProviders: new Set([target.rawProvider]),
+          source: target.source,
+          checkpoint: null,
+          cycleRates: new Map(),
+          eventQuotaPoints: [],
+          lastEventQuotaTsMs: -Infinity,
+        };
+        this.accounts.set(key, state);
+      } else {
+        state.rawProviders.add(target.rawProvider);
+      }
+
+      const fetchEventsFrom = async (fromMs: number | null): Promise<StoredEvent[]> => {
+        const providerList = [...state!.rawProviders];
+        const rows =
+          fromMs !== null
+            ? await this.sql<Record<string, unknown>[]>`
+                select event_id, provider, source, ts, model, speed,
+                       input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+                       output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
+                       failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
+                from events
+                where provider = any(${providerList}::text[])
+                  and source = ${state!.source}
+                  and source is not null
+                  and ts >= ${new Date(fromMs).toISOString()}`
+            : await this.sql<Record<string, unknown>[]>`
+                select event_id, provider, source, ts, model, speed,
+                       input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+                       output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
+                       failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
+                from events
+                where provider = any(${providerList}::text[])
+                  and source = ${state!.source}
+                  and source is not null`;
+        const parsed = rows.map((r) => parseStoredEvent(r, this.rates));
+        sortStoredEvents(parsed);
+        return parsed;
+      };
+
+      let tailEvents = await fetchEventsFrom(state.checkpoint ? state.checkpoint.boundaryTsMs : null);
+      eventsChecked += tailEvents.length;
+      if (tailEvents.length === 0) continue;
+
+      // Append any newly arrived quota-header change points to the account's compacted timeline.
+      const newerEvents = tailEvents.filter((e) => e.tsMs > state.lastEventQuotaTsMs);
+      if (newerEvents.length > 0) {
+        const prevLast = state.eventQuotaPoints[state.eventQuotaPoints.length - 1] ?? null;
+        const addedPoints = compactEventQuotaPoints(newerEvents, prevLast);
+        if (addedPoints.length > 0) state.eventQuotaPoints.push(...addedPoints);
+        state.lastEventQuotaTsMs = newerEvents[newerEvents.length - 1]!.tsMs;
+      }
+
+      const sub = this.subs.get(key) ?? null;
+      const cleanSamples = this.cleanSamplesByAccount.get(key) ?? [];
+      const { cycles, costPerWeekAt, ignored } = buildAccountCostFn(
+        state.provider,
+        sub,
+        cleanSamples,
+        state.eventQuotaPoints,
+        this.planByAccount.get(key) ?? null,
+      );
+
+      const newCycleRates = cycleRatesOf(cycles);
+      let initialCheckpoint = state.checkpoint;
+      if (initialCheckpoint !== null && cycleRatesChanged(state.cycleRates, newCycleRates)) {
+        // A mid-window or early reset changed an existing billing cycle's $/week:
+        // reload this account's full stream so earlier events in that cycle reprice cleanly.
+        initialCheckpoint = null;
+        tailEvents = await fetchEventsFrom(null);
+        eventsChecked += tailEvents.length;
+        state.eventQuotaPoints = compactEventQuotaPoints(tailEvents);
+        state.lastEventQuotaTsMs = tailEvents[tailEvents.length - 1]!.tsMs;
+      }
+      state.cycleRates = newCycleRates;
+
+      const group = this.planGroupOf(key, state.provider);
+      const weights = this.weightsByGroup.get(group) ?? { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
+      const { results, trailingIds, checkpoint } = attributeAccountEventsWithState(tailEvents, cleanSamples, {
+        weights,
+        costPerWeekAt,
+        ignored,
+        initial: initialCheckpoint,
+        samplesAlreadyCleaned: true,
+        nowMs,
+      });
+
+      state.checkpoint = checkpoint;
+
+      for (const ev of tailEvents) {
+        const res = results.get(ev.eventId);
+        if (!res) continue;
+        if (shouldUpdateEvent(ev, res, trailingIds.has(ev.eventId))) {
+          updateIds.push(ev.eventId);
+          updateWeeks.push(res.quotaWeeks);
+          updateCosts.push(res.subCostUsd);
+        }
+      }
+    }
+
+    await applyEventCostUpdates(this.sql, updateIds, updateWeeks, updateCosts);
+    return { accounts: targets.size, eventsChecked, eventsUpdated: updateIds.length };
+  }
+}
 
 export interface SubscriptionSyncHandle {
-  /** Trigger a recomputation soon (debounced), e.g. after new events land. */
-  nudge: () => void;
+  /** Trigger an incremental recomputation soon (debounced) for the given accounts. */
+  nudge: (accounts?: readonly { provider: string; source: string }[]) => void;
   stop: () => void;
 }
 
 /**
  * Periodically pulls quota history from the proxy (when available) and
- * recomputes per-event subscription costs. Also supports debounced nudges
- * whenever the collector stores new events.
+ * incrementally updates per-event subscription costs. Also supports debounced
+ * nudges whenever the collector stores new events.
  */
 export function scheduleSubscriptionSync(
   sql: Db,
@@ -1553,10 +2309,21 @@ export function scheduleSubscriptionSync(
   everySeconds: number,
   log: (message: string) => void = (m) => console.log(`[subscriptions] ${m}`),
 ): SubscriptionSyncHandle {
+  const engine = new SubscriptionSyncEngine(sql);
   let busy = false;
   let pendingNudge = false;
   let stopped = false;
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
+  const dirtyAccounts = new Map<string, { provider: string; source: string }>();
+
+  const queueAccounts = (accounts?: readonly { provider: string; source: string }[]) => {
+    if (!accounts) return;
+    for (const acc of accounts) {
+      if (!acc.source) continue;
+      const k = accountKey(acc.provider, acc.source);
+      if (!dirtyAccounts.has(k)) dirtyAccounts.set(k, acc);
+    }
+  };
 
   const run = async (withProxySync: boolean) => {
     if (stopped) return;
@@ -1566,13 +2333,19 @@ export function scheduleSubscriptionSync(
     }
     busy = true;
     try {
+      let touchedByProxy: { provider: string; source: string }[] = [];
       if (withProxySync && proxy) {
         const synced = await syncQuotaHistory(sql, proxy);
         if (synced.enabled && synced.samplesStored > 0) {
           log(`synced ${synced.samplesStored} quota samples across ${synced.accounts} accounts`);
+          touchedByProxy = synced.touchedAccounts ?? [];
+          await engine.refreshAccountSamples(touchedByProxy);
+          queueAccounts(touchedByProxy);
         }
       }
-      const res = await recomputeSubscriptionCosts(sql);
+      const batch = [...dirtyAccounts.values()];
+      dirtyAccounts.clear();
+      const res = await engine.syncDirtyAccounts(batch, { checkWeightRefit: withProxySync });
       if (res.eventsUpdated > 0) {
         log(`updated subscription costs for ${res.eventsUpdated} / ${res.eventsChecked} events (${res.accounts} accounts)`);
       }
@@ -1591,12 +2364,14 @@ export function scheduleSubscriptionSync(
   const timer = setInterval(() => void run(true), Math.max(10, everySeconds) * 1000);
 
   return {
-    nudge: () => {
-      if (stopped || nudgeTimer) return;
+    nudge: (accounts) => {
+      if (stopped) return;
+      queueAccounts(accounts);
+      if (nudgeTimer) return;
       nudgeTimer = setTimeout(() => {
         nudgeTimer = null;
         void run(false);
-      }, 15_000);
+      }, NUDGE_DEBOUNCE_MS);
     },
     stop: () => {
       stopped = true;

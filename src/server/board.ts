@@ -145,19 +145,23 @@ interface SlowFacts {
   heatmap: HeatCell[];
 }
 
-const SLOW_TTL_MS = 30_000;
+const SLOW_TTL_MS = 300_000;
 const SLOW_MAX_ENTRIES = 32;
 const slowCache = new WeakMap<Db, Map<string, Promise<SlowFacts>>>();
 
+/** Lightweight `events` + `api_keys` join for queries that only need `person_id` (skips `model_pricing`). */
+const EVENTS_WITH_PERSON = `events e left join api_keys k on k.key_hash = e.key_hash`;
+const PERSON_ID = `coalesce(k.person_id, 'shared')`;
+
 async function loadSlowFacts(sql: Db, tz: string, providers: readonly string[] | null): Promise<SlowFacts> {
-  const dayWhere = providers ? `where lower(provider) = any($2::text[])` : "";
+  const dayWhere = providers ? `where lower(e.provider) = any($2::text[])` : "";
   const dayParams: unknown[] = providers ? [tz, providers] : [tz];
   const heatAnd = providers ? `and lower(provider) = any($2::text[])` : "";
   const [dayRows, heatRows, todayRows] = await Promise.all([
     query(
       sql,
-      `select person_id, to_char((ts at time zone $1)::date, 'YYYY-MM-DD') as day, max(ts) as last_seen
-       from events_v ${dayWhere} group by 1, 2`,
+      `select ${PERSON_ID} as person_id, to_char((e.ts at time zone $1)::date, 'YYYY-MM-DD') as day, max(e.ts) as last_seen
+       from ${EVENTS_WITH_PERSON} ${dayWhere} group by 1, 2`,
       dayParams,
     ),
     query(
@@ -166,7 +170,7 @@ async function loadSlowFacts(sql: Db, tz: string, providers: readonly string[] |
               extract(hour from ts at time zone $1)::int as hour,
               sum(total_tokens)::float8 as tokens,
               ${REQUESTS}::int as requests
-       from events_v
+       from events
        where ts >= (date_trunc('day', now() at time zone $1) - interval '27 days') at time zone $1
        ${heatAnd}
        group by 1, 2
@@ -281,8 +285,8 @@ export async function buildBoard(
   const since = rangeStart ?? new Date(0);
   const unit: Timeline["unit"] = range === "today" ? "hour" : "day";
 
-  const andP = (idx: number) => (providers ? `and lower(provider) = any($${idx}::text[])` : "");
-  const whereP = (idx: number) => (providers ? `where lower(provider) = any($${idx}::text[])` : "");
+  const andP = (idx: number, col = "provider") => (providers ? `and lower(${col}) = any($${idx}::text[])` : "");
+  const whereP = (idx: number, col = "provider") => (providers ? `where lower(${col}) = any($${idx}::text[])` : "");
   const withP = (base: unknown[]) => (providers ? [...base, providers] : base);
 
   const bucketSql =
@@ -366,23 +370,23 @@ export async function buildBoard(
     ),
     query(
       sql,
-      `select person_id, requested_model as model, sum(total_tokens)::float8 as tokens
-       from events_v where ts >= $1 ${andP(2)} group by 1, 2`,
+      `select ${PERSON_ID} as person_id, e.requested_model as model, sum(e.total_tokens)::float8 as tokens
+       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(2, "e.provider")} group by 1, 2`,
       withP([since]),
     ),
     query(
       sql,
-      `select person_id, extract(hour from ts at time zone $2)::int as hour, sum(total_tokens)::float8 as tokens
-       from events_v where ts >= $1 ${andP(3)} group by 1, 2`,
+      `select ${PERSON_ID} as person_id, extract(hour from e.ts at time zone $2)::int as hour, sum(e.total_tokens)::float8 as tokens
+       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")} group by 1, 2`,
       withP([since, tz]),
     ),
     query(sql, bucketSql, bucketParams),
     query(
       sql,
-      `select person_id,
-              date_trunc('${unit}', ts at time zone $2) at time zone $2 as bucket,
-              sum(total_tokens)::float8 as tokens
-       from events_v where ts >= $1 ${andP(3)} group by 1, 2`,
+      `select ${PERSON_ID} as person_id,
+              date_trunc('${unit}', e.ts at time zone $2) at time zone $2 as bucket,
+              sum(e.total_tokens)::float8 as tokens
+       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")} group by 1, 2`,
       withP([since, tz]),
     ),
     query(
@@ -431,7 +435,7 @@ export async function buildBoard(
                 mode() within group (order by lower(provider)) as provider,
                 count(*) filter (where not failed) as ok_reqs,
                 sum(sub_cost_usd)::float8 as sub_cost
-         from events_v
+         from events
          where ts >= $1 and thread_id is not null and provider is not null ${andP(2)}
          group by thread_id
        )
@@ -443,12 +447,19 @@ export async function buildBoard(
        group by provider`,
       withP([since]),
     ),
-    query(
-      sql,
-      `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, ${costCol} as cost_usd, is_subagent, failed
-       from events_v ${whereP(1)} order by ts desc limit 30`,
-      withP([]),
-    ),
+    costMode === "subscription"
+      ? query(
+          sql,
+          `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd, e.is_subagent, e.failed
+           from ${EVENTS_WITH_PERSON} ${whereP(1, "e.provider")} order by e.ts desc limit 30`,
+          withP([]),
+        )
+      : query(
+          sql,
+          `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, api_cost_usd as cost_usd, is_subagent, failed
+           from events_v ${whereP(1)} order by ts desc limit 30`,
+          withP([]),
+        ),
     query(
       sql,
       `select coalesce(sum(total_tokens), 0)::float8 / 10 as tpm from events where ts >= now() - interval '10 minutes' ${andP(1)}`,
@@ -457,8 +468,8 @@ export async function buildBoard(
     prevStart
       ? query(
           sql,
-          `select person_id, sum(total_tokens)::float8 as tokens
-           from events_v where ts >= $1 and ts < $2 ${andP(3)} group by 1`,
+          `select ${PERSON_ID} as person_id, sum(e.total_tokens)::float8 as tokens
+           from ${EVENTS_WITH_PERSON} where e.ts >= $1 and e.ts < $2 ${andP(3, "e.provider")} group by 1`,
           withP([prevStart, since]),
         )
       : Promise.resolve([] as Row[]),
@@ -466,19 +477,19 @@ export async function buildBoard(
     query(
       sql,
       `with t as (
-         select thread_id,
-                mode() within group (order by person_id) as person_id,
-                sum(total_tokens)::float8 as tokens,
-                ${REQUESTS}::int as requests,
-                count(distinct session_id) filter (where is_subagent)::int as subagents,
-                min(ts) as started_at,
-                extract(epoch from max(ts) - min(ts))::float8 * 1000 as duration_ms,
+         select e.thread_id,
+                mode() within group (order by ${PERSON_ID}) as person_id,
+                sum(e.total_tokens)::float8 as tokens,
+                (count(*) filter (where not e.failed) + (count(distinct e.trace_id) - count(distinct e.trace_id) filter (where not e.failed)))::int as requests,
+                count(distinct e.session_id) filter (where e.is_subagent)::int as subagents,
+                min(e.ts) as started_at,
+                extract(epoch from max(e.ts) - min(e.ts))::float8 * 1000 as duration_ms,
                 -- The model of the main conversation; subagents often run something cheaper.
-                coalesce(mode() within group (order by requested_model) filter (where not is_subagent),
-                         mode() within group (order by requested_model)) as model
-         from events_v
-         where ts >= $1 and thread_id is not null ${andP(2)}
-         group by thread_id
+                coalesce(mode() within group (order by e.requested_model) filter (where not e.is_subagent),
+                         mode() within group (order by e.requested_model)) as model
+         from ${EVENTS_WITH_PERSON}
+         where e.ts >= $1 and e.thread_id is not null ${andP(2, "e.provider")}
+         group by e.thread_id
        ), r as (
          select t.*,
                 row_number() over (partition by person_id order by tokens desc, thread_id) as rn_tokens,
@@ -491,44 +502,52 @@ export async function buildBoard(
     ),
     query(
       sql,
-      `select ts, person_id, requested_model as model, total_tokens::float8 as tokens,
-              cache_read_tokens::float8 as cache_read,
-              (input_tokens + cache_read_tokens + cache_write_tokens)::float8 as prompt
-       from events_v where ts >= $1 and total_tokens > 0 ${andP(2)}
-       order by total_tokens desc, ts limit 1`,
+      `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens,
+              e.cache_read_tokens::float8 as cache_read,
+              (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens)::float8 as prompt
+       from ${EVENTS_WITH_PERSON} where e.ts >= $1 and e.total_tokens > 0 ${andP(2, "e.provider")}
+       order by e.total_tokens desc, e.ts limit 1`,
+      withP([since]),
+    ),
+    costMode === "subscription"
+      ? query(
+          sql,
+          `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd
+           from ${EVENTS_WITH_PERSON} where e.ts >= $1 and e.sub_cost_usd > 0 ${andP(2, "e.provider")}
+           order by e.sub_cost_usd desc, e.ts limit 1`,
+          withP([since]),
+        )
+      : query(
+          sql,
+          `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, api_cost_usd as cost_usd
+           from events_v where ts >= $1 and api_cost_usd > 0 ${andP(2)}
+           order by api_cost_usd desc, ts limit 1`,
+          withP([since]),
+        ),
+    query(
+      sql,
+      `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens, e.latency_ms::float8 as latency_ms
+       from ${EVENTS_WITH_PERSON} where e.ts >= $1 and not e.failed and e.latency_ms > 0 ${andP(2, "e.provider")}
+       order by e.latency_ms desc, e.ts limit 1`,
       withP([since]),
     ),
     query(
       sql,
-      `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, ${costCol} as cost_usd
-       from events_v where ts >= $1 and ${costCol} > 0 ${andP(2)}
-       order by ${costCol} desc, ts limit 1`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, latency_ms::float8 as latency_ms
-       from events_v where ts >= $1 and not failed and latency_ms > 0 ${andP(2)}
-       order by latency_ms desc, ts limit 1`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `select person_id,
-              date_trunc('hour', ts at time zone $2) at time zone $2 as bucket,
-              sum(total_tokens)::float8 as tokens,
-              ${REQUESTS}::int as requests
-       from events_v where ts >= $1 ${andP(3)}
+      `select ${PERSON_ID} as person_id,
+              date_trunc('hour', e.ts at time zone $2) at time zone $2 as bucket,
+              sum(e.total_tokens)::float8 as tokens,
+              (count(*) filter (where not e.failed) + (count(distinct e.trace_id) - count(distinct e.trace_id) filter (where not e.failed)))::int as requests
+       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")}
        group by 1, 2 order by tokens desc, bucket limit 1`,
       withP([since, tz]),
     ),
     query(
       sql,
-      `select person_id,
-              date_trunc('day', ts at time zone $2) at time zone $2 as bucket,
-              sum(total_tokens)::float8 as tokens,
-              ${REQUESTS}::int as requests
-       from events_v where ts >= $1 ${andP(3)}
+      `select ${PERSON_ID} as person_id,
+              date_trunc('day', e.ts at time zone $2) at time zone $2 as bucket,
+              sum(e.total_tokens)::float8 as tokens,
+              (count(*) filter (where not e.failed) + (count(distinct e.trace_id) - count(distinct e.trace_id) filter (where not e.failed)))::int as requests
+       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")}
        group by 1, 2 order by tokens desc, bucket limit 1`,
       withP([since, tz]),
     ),

@@ -81,7 +81,7 @@ export function loadConfig(env: Env = process.env): Config {
     pollIntervalMs: int(env, "POLL_INTERVAL_MS", 2000, 100),
     pollBatch: int(env, "POLL_BATCH", 500, 1),
     maxPending: int(env, "MAX_PENDING", 50_000, 1),
-    boardCacheMs: int(env, "BOARD_CACHE_MS", 5000, 0),
+    boardCacheMs: int(env, "BOARD_CACHE_MS", 30_000, 0),
     pricesUrl: env.PRICES_URL?.trim() || DEFAULT_PRICES_URL,
     pricesRefreshHours: int(env, "PRICES_REFRESH_HOURS", 24, 1),
     subscriptionSyncSeconds: int(env, "SUBSCRIPTION_SYNC_SECONDS", 300, 10),

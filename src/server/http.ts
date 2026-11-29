@@ -67,7 +67,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
   async function health(): Promise<Response> {
     let db = true;
     try {
-      if (Date.now() - eventCount.at >= (deps.healthCacheMs ?? 5000)) {
+      if (Date.now() - eventCount.at >= (deps.healthCacheMs ?? 30_000)) {
         const rows = await deps.sql`select count(*) as n from events`;
         eventCount = { at: Date.now(), value: num(rows[0]?.n) };
       } else {

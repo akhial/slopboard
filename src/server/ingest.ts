@@ -399,23 +399,21 @@ export async function insertEvents(sql: Db, rows: EventRow[]): Promise<number> {
   const unique = [...new Map(rows.map((r) => [r.event_id, r])).values()];
 
   return await sql.begin(async (tx) => {
-    const insertedIds: string[] = [];
-    for (const chunk of chunks(unique, 400)) {
-      const res = await tx<{ event_id: string }[]>`
-        insert into events ${tx(chunk)} on conflict (event_id) do nothing returning event_id`;
-      for (const r of res) insertedIds.push(r.event_id);
+    // Filter out already-stored event_ids first so we only resolve sessions and
+    // insert `events` once (with `thread_id` already set, avoiding an immediate
+    // second-pass `UPDATE events` on every newly ingested row).
+    const existingIds = new Set<string>();
+    for (const chunk of chunks(unique.map((r) => r.event_id), 2000)) {
+      const found = await tx<{ event_id: string }[]>`
+        select event_id from events where event_id = any(${chunk}::text[])`;
+      for (const r of found) existingIds.add(r.event_id);
     }
-    if (insertedIds.length === 0) return 0;
-    const insertedSet = new Set(insertedIds);
-    const inserted = unique.filter((r) => insertedSet.has(r.event_id));
+    const fresh = unique.filter((r) => !existingIds.has(r.event_id));
+    if (fresh.length === 0) return 0;
 
-    const models = new Map<string, { model: string; provider: string }>();
-    for (const r of inserted) if (!models.has(r.model)) models.set(r.model, { model: r.model, provider: r.provider });
-    await tx`insert into models ${tx([...models.values()])} on conflict (model) do nothing`;
-
-    // One row per session; a known parent beats an unknown one.
+    // Resolve `sessions` and `thread_id` BEFORE inserting into `events`.
     const sessions = new Map<string, { session_id: string; parent_session_id: string | null; thread_id: string; first_seen: string }>();
-    for (const r of inserted) {
+    for (const r of fresh) {
       if (!r.session_id) continue;
       const seen = sessions.get(r.session_id);
       if (!seen) {
@@ -429,54 +427,79 @@ export async function insertEvents(sql: Db, rows: EventRow[]): Promise<number> {
         seen.parent_session_id = r.parent_session_id;
       }
     }
-    if (sessions.size === 0) return insertedIds.length;
-
-    // Returns sessions that are new or that just learned their parent.
-    const changed: string[] = [];
-    for (const chunk of chunks([...sessions.values()], 1000)) {
-      const res = await tx<{ session_id: string }[]>`
-        insert into sessions ${tx(chunk)}
-        on conflict (session_id) do update set parent_session_id = excluded.parent_session_id
-          where sessions.parent_session_id is null and excluded.parent_session_id is not null
-        returning session_id`;
-      for (const r of res) changed.push(r.session_id);
-    }
 
     let rethreaded: string[] = [];
-    if (changed.length > 0) {
-      // Everything under a changed session had that session as its root until
-      // now, so `thread_id = any(changed)` finds the whole affected subtree.
-      // Walk each affected session up to its root; a parent that never sent a
-      // request of its own still counts as the root. Depth is capped to
-      // survive a cycle.
-      const res = await tx<{ session_id: string }[]>`
-        with recursive up (session_id, cur, depth) as (
-          select s.session_id, s.session_id, 0
-          from sessions s
-          where s.session_id = any(${changed}::text[]) or s.thread_id = any(${changed}::text[])
-          union all
-          select u.session_id, p.parent_session_id, u.depth + 1
-          from up u
-          join sessions p on p.session_id = u.cur
-          where p.parent_session_id is not null and u.depth < 64
-        ), roots as (
-          select distinct on (session_id) session_id, cur as root
-          from up
-          order by session_id, depth desc
-        )
-        update sessions s set thread_id = r.root
-        from roots r
-        where s.session_id = r.session_id and s.thread_id is distinct from r.root
-        returning s.session_id`;
-      rethreaded = res.map((r) => r.session_id);
+    const threadBySession = new Map<string, string>();
+    if (sessions.size > 0) {
+      const changed: string[] = [];
+      for (const chunk of chunks([...sessions.values()], 1000)) {
+        const res = await tx<{ session_id: string }[]>`
+          insert into sessions ${tx(chunk)}
+          on conflict (session_id) do update set parent_session_id = excluded.parent_session_id
+            where sessions.parent_session_id is null and excluded.parent_session_id is not null
+          returning session_id`;
+        for (const r of res) changed.push(r.session_id);
+      }
+
+      if (changed.length > 0) {
+        // Everything under a changed session had that session as its root until
+        // now, so `thread_id = any(changed)` finds the whole affected subtree.
+        // Walk each affected session up to its root; a parent that never sent a
+        // request of its own still counts as the root. Depth is capped to
+        // survive a cycle.
+        const res = await tx<{ session_id: string }[]>`
+          with recursive up (session_id, cur, depth) as (
+            select s.session_id, s.session_id, 0
+            from sessions s
+            where s.session_id = any(${changed}::text[]) or s.thread_id = any(${changed}::text[])
+            union all
+            select u.session_id, p.parent_session_id, u.depth + 1
+            from up u
+            join sessions p on p.session_id = u.cur
+            where p.parent_session_id is not null and u.depth < 64
+          ), roots as (
+            select distinct on (session_id) session_id, cur as root
+            from up
+            order by session_id, depth desc
+          )
+          update sessions s set thread_id = r.root
+          from roots r
+          where s.session_id = r.session_id and s.thread_id is distinct from r.root
+          returning s.session_id`;
+        rethreaded = res.map((r) => r.session_id);
+      }
+
+      for (const chunk of chunks([...sessions.keys()], 2000)) {
+        const resolved = await tx<{ session_id: string; thread_id: string }[]>`
+          select session_id, thread_id from sessions where session_id = any(${chunk}::text[])`;
+        for (const r of resolved) threadBySession.set(r.session_id, r.thread_id);
+      }
     }
 
-    for (const chunk of chunks(insertedIds, 5000)) {
-      await tx`
-        update events e set thread_id = s.thread_id
-        from sessions s
-        where e.event_id = any(${chunk}::text[]) and s.session_id = e.session_id`;
+    const rowsToInsert = fresh.map((r) => ({
+      ...r,
+      thread_id: r.session_id ? (threadBySession.get(r.session_id) ?? r.session_id) : null,
+    }));
+
+    const insertedIds: string[] = [];
+    for (const chunk of chunks(rowsToInsert, 400)) {
+      const res = await tx<{ event_id: string }[]>`
+        insert into events ${tx(chunk)} on conflict (event_id) do nothing returning event_id`;
+      for (const r of res) insertedIds.push(r.event_id);
     }
+    if (insertedIds.length === 0) return 0;
+
+    const insertedSet = new Set(insertedIds);
+    const models = new Map<string, { model: string; provider: string }>();
+    for (const r of fresh) {
+      if (insertedSet.has(r.event_id) && !models.has(r.model)) {
+        models.set(r.model, { model: r.model, provider: r.provider });
+      }
+    }
+    if (models.size > 0) {
+      await tx`insert into models ${tx([...models.values()])} on conflict (model) do nothing`;
+    }
+
     if (rethreaded.length > 0) {
       await tx`
         update events e set thread_id = s.thread_id

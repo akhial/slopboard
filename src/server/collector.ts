@@ -18,8 +18,8 @@ export interface CollectorOptions {
   batch: number;
   /** Upper bound of records held in memory. */
   maxPending: number;
-  /** Called after new events are stored in Postgres. */
-  onStored?: (stored: number) => void;
+  /** Called after new events are stored in Postgres, with the affected (provider, source) accounts. */
+  onStored?: (stored: number, accounts?: readonly { provider: string; source: string }[]) => void;
   log?: (message: string) => void;
 }
 
@@ -36,7 +36,7 @@ export interface TickResult {
 
 const LAST_POLL_KEY = "collector.last_poll_ok";
 const FLUSH_SIZE = 2000;
-const PERSIST_EVERY_MS = 30_000;
+const PERSIST_EVERY_MS = 5 * 60_000;
 const AUTH_BACKOFF_MS = 10 * 60_000;
 const MAX_PROXY_BACKOFF_MS = 60_000;
 const MAX_DB_BACKOFF_MS = 30_000;
@@ -100,8 +100,9 @@ export class Collector {
     }
 
     try {
-      result.stored = await this.flush();
-      if (result.stored > 0) this.opts.onStored?.(result.stored);
+      const flushed = await this.flush();
+      result.stored = flushed.stored;
+      if (result.stored > 0) this.opts.onStored?.(result.stored, flushed.accounts);
       if (result.proxyOk && Date.now() - this.lastPersistAt > PERSIST_EVERY_MS && this.lastPollOkAt !== null) {
         await setMeta(this.opts.sql, LAST_POLL_KEY, new Date(this.lastPollOkAt).toISOString());
         this.lastPersistAt = Date.now();
@@ -124,29 +125,41 @@ export class Collector {
    * committed, or Postgres rejected that very row for its content. Any other
    * failure keeps everything and is retried with back-off.
    */
-  private async flush(): Promise<number> {
+  private async flush(): Promise<{ stored: number; accounts: { provider: string; source: string }[] }> {
     const before = this.totals.stored;
+    const touched = new Map<string, { provider: string; source: string }>();
+    const trackAccounts = (rows: readonly EventRow[]) => {
+      for (const r of rows) {
+        if (!r.source) continue;
+        const k = `${r.provider}\0${r.source}`;
+        if (!touched.has(k)) touched.set(k, { provider: r.provider, source: r.source });
+      }
+    };
     while (this.pending.length > 0) {
       const batch = this.pending.slice(0, FLUSH_SIZE);
       try {
-        this.totals.stored += await insertEvents(this.opts.sql, batch);
+        const added = await insertEvents(this.opts.sql, batch);
+        this.totals.stored += added;
+        if (added > 0) trackAccounts(batch);
       } catch (error) {
         if (!isRowError(error)) throw error;
         // Some row in the batch is unacceptable. Find it, so one bad record
         // cannot block everything behind it.
-        await this.flushOneByOne(batch);
+        await this.flushOneByOne(batch, trackAccounts);
         continue;
       }
       this.pending.splice(0, batch.length);
     }
-    return this.totals.stored - before;
+    return { stored: this.totals.stored - before, accounts: [...touched.values()] };
   }
 
   /** Stores the rows at the head of `pending` one at a time, removing each as it is settled. */
-  private async flushOneByOne(batch: EventRow[]): Promise<void> {
+  private async flushOneByOne(batch: EventRow[], trackAccounts: (rows: readonly EventRow[]) => void): Promise<void> {
     for (const row of batch) {
       try {
-        this.totals.stored += await insertEvents(this.opts.sql, [row]);
+        const added = await insertEvents(this.opts.sql, [row]);
+        this.totals.stored += added;
+        if (added > 0) trackAccounts([row]);
       } catch (error) {
         // Not this row's fault: stop here and keep it and everything after it.
         if (!isRowError(error)) throw error;

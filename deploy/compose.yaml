@@ -13,6 +13,32 @@ services:
   db:
     image: postgres:17
     restart: unless-stopped
+    shm_size: 1g
+    # Tune Postgres for an analytics/telemetry workload with a compact hot heap:
+    # keep the active events table in shared_buffers, avoid 4MB temp-file sort
+    # spills, compress WAL/TOAST with LZ4, and disable JIT overhead on 100k-row scans.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=2GB
+      - -c
+      - work_mem=64MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=lz4
+      - -c
+      - default_toast_compression=lz4
+      - -c
+      - jit=off
     # Takes POSTGRES_PASSWORD from the env file; user and database are fixed.
     # "required: false" only lets `docker compose config` run on a fresh
     # checkout: without the file Postgres refuses to start, and says why.

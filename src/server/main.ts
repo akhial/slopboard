@@ -65,7 +65,7 @@ if (!config.collectorEnabled) {
     pollIntervalMs: config.pollIntervalMs,
     batch: config.pollBatch,
     maxPending: config.maxPending,
-    onStored: () => subscriptions.nudge(),
+    onStored: (_stored, accounts) => subscriptions.nudge(accounts),
   });
   await collector.start();
   log(`collecting from ${config.proxyUrl} every ${config.pollIntervalMs} ms`);
