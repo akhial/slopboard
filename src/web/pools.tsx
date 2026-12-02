@@ -65,7 +65,7 @@ function PoolSparkline({ pool, nowMs, timezone }: { pool: PoolStatus; nowMs: num
   const spanT = Math.max(1, maxT - minT);
   const yMax = Math.max(1, pool.capacity);
 
-  const h = 56;
+  const h = 112;
   const padX = 2;
   const padTop = 6;
   const padBot = 4;
