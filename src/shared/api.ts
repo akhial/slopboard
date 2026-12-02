@@ -214,7 +214,7 @@ export interface PoolStatus {
   remaining: number;
   /** Full pool capacity in pool-percent units (e.g. 560 for 5x Max20 + 1x Max5 + 1x Pro). */
   capacity: number;
-  /** Pool percent burned per hour over the last 6 hours, or null if history is too short. */
+  /** Pool percent burned per hour over the last 1 hour, or null if history is too short. */
   burnPerHour: number | null;
   /** Next scheduled pool refill timestamp (ISO), or null if unknown. */
   nextResetAt: string | null;

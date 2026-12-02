@@ -96,31 +96,40 @@ describe("filterGlitchSamples", () => {
 });
 
 describe("buildPoolStatuses", () => {
-  test("weights Claude plans (Pro=0.1x, Max5=0.5x, Max20=1x) and computes 6h burn", () => {
+  test("weights Claude plans (Pro=0.1x, Max5=0.5x, Max20=1x) and computes 1h burn", () => {
     const now = Date.parse("2026-11-27T10:30:00.000Z");
     const resetSat = Date.parse("2026-11-28T07:00:00.000Z");
     const resetMon = Date.parse("2026-11-30T05:00:00.000Z");
-    const mk = (source: string, plan: string, used6hAgo: number, usedNow: number, resetAtMs: number) => ({
+    const mk = (
+      source: string,
+      plan: string,
+      used6hAgo: number,
+      used1hAgo: number,
+      usedNow: number,
+      resetAtMs: number,
+    ) => ({
       provider: "claude",
       source,
       explicitPlan: plan,
       ignored: false,
       samples: [
         { tsMs: now - 6 * HOUR, usedPct: used6hAgo, resetAtMs, plan },
+        { tsMs: now - 1 * HOUR, usedPct: used1hAgo, resetAtMs, plan },
         { tsMs: now - 5 * MIN, usedPct: usedNow, resetAtMs, plan },
       ],
     });
 
     const pools = buildPoolStatuses(
       [
-        mk("m1", "max20", 100, 100, resetSat),
-        mk("m2", "max20", 100, 100, resetMon),
-        mk("m3", "max20", 100, 100, resetMon),
-        mk("m4", "max20", 100, 100, resetMon),
-        mk("m5", "max20", 73, 91, resetMon), // burned 18% in ~6h -> ~3%/h
-        mk("mid", "max5", 0, 0, resetSat),   // 50% pool remaining
-        mk("pro", "pro", 100, 100, resetMon), // 0% pool remaining
-        { ...mk("ignored", "max20", 0, 0, resetMon), ignored: true },
+        mk("m1", "max20", 100, 100, 100, resetSat),
+        mk("m2", "max20", 100, 100, 100, resetMon),
+        mk("m3", "max20", 100, 100, 100, resetMon),
+        mk("m4", "max20", 100, 100, 100, resetMon),
+        // Burned 15% over the earlier 5h (3%/h), then 6% in the last ~55m (~6.5%/h).
+        mk("m5", "max20", 70, 85, 91, resetMon),
+        mk("mid", "max5", 0, 0, 0, resetSat),   // 50% pool remaining
+        mk("pro", "pro", 100, 100, 100, resetMon), // 0% pool remaining
+        { ...mk("ignored", "max20", 0, 0, 0, resetMon), ignored: true },
       ],
       now,
     );
@@ -132,8 +141,9 @@ describe("buildPoolStatuses", () => {
     expect(claude.capacity).toBe(560);
     // 9% from m5 + 50% from max5 = 59%
     expect(claude.remaining).toBeCloseTo(59, 1);
-    expect(claude.burnPerHour).toBeGreaterThan(2.8);
-    expect(claude.burnPerHour).toBeLessThan(3.2);
+    // Should reflect the 1h rate (~6 / (55/60) ≈ 6.55%/h), not the 6h average (~3.5%/h).
+    expect(claude.burnPerHour).toBeGreaterThan(6.3);
+    expect(claude.burnPerHour).toBeLessThan(6.8);
     expect(claude.nextResetAt).toBe(new Date(resetSat).toISOString());
     expect(claude.recorded.length).toBeGreaterThanOrEqual(2);
     expect(claude.recorded.length).toBeLessThanOrEqual(48);
@@ -153,8 +163,8 @@ describe("buildPoolStatuses", () => {
           explicitPlan: "ultra",
           ignored: false,
           samples: [
-            { tsMs: now - 6 * HOUR, usedPct: 34.0, resetAtMs: resetReal },
-            { tsMs: now - 22 * MIN, usedPct: 35.98, resetAtMs: resetReal },
+            { tsMs: now - 1 * HOUR, usedPct: 36.0, resetAtMs: resetReal },
+            { tsMs: now - 22 * MIN, usedPct: 36.25, resetAtMs: resetReal },
             { tsMs: now - 11 * MIN, usedPct: 0, resetAtMs: resetBogus }, // bogus cloudcode-pa fallback!
             { tsMs: now - 2 * MIN, usedPct: 36.4, resetAtMs: resetReal },
           ],
@@ -167,7 +177,7 @@ describe("buildPoolStatuses", () => {
     const ag = pools[0]!;
     expect(ag.capacity).toBe(100);
     expect(ag.remaining).toBeCloseTo(63.6, 1);
-    // True burn is ~2.4% over ~6h = ~0.4%/h, NOT ~6.5%/h!
+    // True burn over the last 1h is ~0.4% over 58m = ~0.41%/h, NOT ~38%/h!
     expect(ag.burnPerHour).toBeGreaterThan(0.3);
     expect(ag.burnPerHour).toBeLessThan(0.5);
     expect(ag.emptyAt).toBeNull();

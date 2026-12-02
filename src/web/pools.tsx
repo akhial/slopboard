@@ -179,7 +179,7 @@ function PoolCard({ pool, nowMs, timezone }: { pool: PoolStatus; nowMs: number; 
           </p>
         </div>
         <div className="pool-burn">
-          <span className="pool-label">Burn · 6h</span>
+          <span className="pool-label">Burn · 1h</span>
           <p className="pool-rate">
             {pool.burnPerHour !== null ? <Num value={pool.burnPerHour} format={formatBurn} /> : "–"}
           </p>

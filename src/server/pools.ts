@@ -1,4 +1,4 @@
-// Weekly quota pool availability, 6-hour burn rate, and short-horizon projection
+// Weekly quota pool availability, 1-hour burn rate, and short-horizon projection
 // built from stored `quota_samples` and `subscriptions`.
 //
 // Mirrors CLIProxyAPI Management Center's pool math (weighted by subscription tier
@@ -14,7 +14,7 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 
-const BURN_WINDOW_HOURS = 6;
+const BURN_WINDOW_HOURS = 1;
 const RECORDED_WINDOW_DAYS = 3;
 const PROJECTED_WINDOW_DAYS = 4;
 const HORIZON_DAYS = 7;
@@ -401,7 +401,7 @@ function resolvePlans(samples: readonly QuotaPoint[], explicitPlan: string | nul
 }
 
 /**
- * Computes compact weekly quota pool summaries (available %, 6h burn %/h,
+ * Computes compact weekly quota pool summaries (available %, 1h burn %/h,
  * next refill, projected empty time, and recorded + projected sparklines)
  * grouped by provider.
  */
