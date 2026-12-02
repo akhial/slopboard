@@ -220,11 +220,11 @@ export interface PoolStatus {
   nextResetAt: string | null;
   /** Pool percent returned at the next refill, or null. */
   nextResetAmount: number | null;
-  /** Projected timestamp (ISO) when the pool runs empty at current burn rate, or null if not within 7 days. */
+  /** Projected timestamp (ISO) when the pool runs empty at current burn rate, or null if not within 8 days. */
   emptyAt: string | null;
-  /** Compact recorded pool-available trajectory over the last 3 days, oldest first. */
+  /** Compact recorded pool-available trajectory over the last 6 days, oldest first. */
   recorded: PoolPoint[];
-  /** Compact projected pool-available trajectory over the next 4 days, starting at now. */
+  /** Compact projected pool-available trajectory over the next 8 days, starting at now. */
   projected: PoolPoint[];
 }
 

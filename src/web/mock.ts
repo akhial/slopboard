@@ -1182,17 +1182,17 @@ export function mockBoard(
     resetAmount: number,
   ): PoolStatus => {
     const recorded: PoolPoint[] = [];
-    for (let h = 72; h >= 0; h -= 6) {
+    for (let h = 144; h >= 0; h -= 12) {
       const t = now - h * HOUR;
-      const saw = h > 36 ? 0.55 : h > 12 ? 0.85 : 0.25;
-      const v = h === 0 ? remaining : Math.min(capacity, Math.max(0, remaining + (h / 72) * (capacity * 0.35 * saw)));
+      const saw = h > 72 ? 0.55 : h > 24 ? 0.85 : 0.25;
+      const v = h === 0 ? remaining : Math.min(capacity, Math.max(0, remaining + (h / 144) * (capacity * 0.35 * saw)));
       recorded.push({ at: new Date(t).toISOString(), remaining: Math.round(v * 100) / 100 });
     }
     const resetT = now + resetHoursAhead * HOUR;
     const beforeReset = Math.max(0, remaining - burnPerHour * resetHoursAhead);
     const afterReset = Math.min(capacity, beforeReset + resetAmount);
-    const endT = now + 96 * HOUR;
-    const afterEnd = Math.max(0, afterReset - burnPerHour * Math.max(0, 96 - resetHoursAhead));
+    const endT = now + 192 * HOUR;
+    const afterEnd = Math.max(0, afterReset - burnPerHour * Math.max(0, 192 - resetHoursAhead));
     const projected: PoolPoint[] = [
       { at: new Date(now).toISOString(), remaining },
       { at: new Date(resetT).toISOString(), remaining: Math.round(beforeReset * 100) / 100 },

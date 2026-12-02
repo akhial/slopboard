@@ -60,8 +60,8 @@ function PoolSparkline({ pool, nowMs, timezone }: { pool: PoolStatus; nowMs: num
   const all = [...rec, ...proj];
   if (all.length < 2) return null;
 
-  const minT = Math.min(...all.map((p) => p.t), nowMs - 3 * DAY_MS);
-  const maxT = Math.max(...all.map((p) => p.t), nowMs + 4 * DAY_MS);
+  const minT = Math.min(...all.map((p) => p.t), nowMs - 6 * DAY_MS);
+  const maxT = Math.max(...all.map((p) => p.t), nowMs + 8 * DAY_MS);
   const spanT = Math.max(1, maxT - minT);
   const yMax = Math.max(1, pool.capacity);
 
@@ -201,7 +201,7 @@ function PoolCard({ pool, nowMs, timezone }: { pool: PoolStatus; nowMs: number; 
             Next refill <b>+{Math.round(pool.nextResetAmount)}%</b> {clock.dayTime(pool.nextResetAt)}
           </span>
         ) : (
-          <span>Recorded 3d · projected 4d</span>
+          <span>Recorded 6d · projected 8d</span>
         )}
         <span className="pool-legend" aria-hidden="true">
           <i className="pool-swatch is-solid" /> past
