@@ -3630,8 +3630,9 @@ a {
   overflow: visible;
 }
 
+.pool-topline,
 .pool-baseline {
-  stroke: rgb(255 255 255 / 0.1);
+  stroke: rgb(255 255 255 / 0.12);
   stroke-width: 1;
 }
 

@@ -119,6 +119,7 @@ function PoolSparkline({ pool, nowMs, timezone }: { pool: PoolStatus; nowMs: num
     >
       {width > 0 ? (
         <svg width={width} height={h} role="img" aria-label={`${providerLabel(pool.provider)} quota trajectory: ${formatPct(pool.remaining)} of ${formatPct(pool.capacity)} available now.`}>
+          <line className="pool-topline" x1={padX} x2={width - padX} y1={padTop} y2={padTop} />
           <line className="pool-baseline" x1={padX} x2={width - padX} y1={padTop + innerH} y2={padTop + innerH} />
           <line className="pool-now-line" x1={nowX} x2={nowX} y1={padTop} y2={padTop + innerH} />
           {recArea ? <path d={recArea} className="pool-area" /> : null}
