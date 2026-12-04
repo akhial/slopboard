@@ -228,6 +228,159 @@ export interface PoolStatus {
   projected: PoolPoint[];
 }
 
+export interface MonthlyPersonSpend {
+  /** Person id, always present in Board.people. */
+  personId: string;
+  /** Primary cost in USD (real subscription spend when costMode === "subscription", else API list). 0 if no tokens, null if unpriced. */
+  costUsd: number | null;
+  /** Public API list value in USD, or null if unpriced. */
+  listCostUsd: number | null;
+  /** Total tokens in this month. */
+  tokens: number;
+  /** Requests in this month. */
+  requests: number;
+}
+
+export interface MonthlySpendMonth {
+  /** Calendar month in board timezone, "YYYY-MM" (e.g. "2026-12"). */
+  month: string;
+  /** Team total primary cost in USD for this month. */
+  costUsd: number | null;
+  /** Team total public API list value in USD for this month. */
+  listCostUsd: number | null;
+  /** Team total tokens in this month. */
+  tokens: number;
+  /** Team total requests in this month. */
+  requests: number;
+  /** Per-person breakdown for this month (only people with activity in this month), sorted by cost desc then tokens desc. */
+  people: MonthlyPersonSpend[];
+}
+
+export interface PersonRef {
+  id: string;
+  name: string;
+  unassigned: boolean;
+}
+
+export interface PersonMonthSummary {
+  /** Calendar month in board timezone, "YYYY-MM". */
+  month: string;
+  requests: number;
+  failedRequests: number;
+  tokens: TokenCounts;
+  costUsd: number | null;
+  listCostUsd: number | null;
+  quotaWeeks: number;
+  threads: number;
+  subagents: number;
+  activeDays: number;
+  /** Calendar days in this month (or elapsed days through today if this is the current month). */
+  daysInPeriod: number;
+  /** Primary cost per active day, or null when unpriced or zero active days. */
+  avgDailyCostUsd: number | null;
+  /** Total tokens per active day. */
+  avgDailyTokens: number;
+}
+
+export interface PersonDayPoint {
+  /** Local date in board timezone, "YYYY-MM-DD". */
+  day: string;
+  /** ISO start of that local day. */
+  at: string;
+  requests: number;
+  failedRequests: number;
+  tokens: TokenCounts;
+  costUsd: number | null;
+  listCostUsd: number | null;
+  threads: number;
+  subagents: number;
+}
+
+export interface PersonModelRow {
+  model: string;
+  displayName: string;
+  provider: string;
+  requests: number;
+  failedRequests: number;
+  tokens: TokenCounts;
+  effectiveTokens: number;
+  costUsd: number | null;
+  listCostUsd: number | null;
+  quotaWeeks: number;
+  subsidyMultiplier: number | null;
+  priced: boolean;
+  /** Share of this person's total tokens in the selected period, 0..1. */
+  tokenShare: number;
+  /** Share of this person's primary cost in the selected period, 0..1, or null when cost is unavailable. */
+  costShare: number | null;
+}
+
+export interface PersonProviderRow {
+  provider: string;
+  requests: number;
+  tokens: TokenCounts;
+  costUsd: number | null;
+  listCostUsd: number | null;
+  quotaWeeks: number;
+  subsidyMultiplier: number | null;
+}
+
+export interface PersonSummary {
+  requests: number;
+  failedRequests: number;
+  tokens: TokenCounts;
+  costUsd: number | null;
+  listCostUsd: number | null;
+  quotaWeeks: number;
+  subsidyMultiplier: number | null;
+  threads: number;
+  subagents: number;
+  subagentTokenShare: number;
+  cacheHitRate: number;
+  activeDays: number;
+  daysInPeriod: number;
+  avgDailyCostUsd: number | null;
+  avgDailyTokens: number;
+  peakHour: number | null;
+  /** Team total primary cost in the same period, for "% of team spend". */
+  teamCostUsd: number | null;
+  /** Team total tokens in the same period, for "% of team tokens". */
+  teamTokens: number;
+}
+
+export interface PersonDetail {
+  generatedAt: string;
+  timezone: string;
+  costMode: CostMode;
+  providers: string[] | null;
+  availableProviders: string[];
+  /** Selected calendar month ("YYYY-MM") or "all". */
+  month: string;
+  /** All recorded calendar months ("YYYY-MM") across the store (newest first). */
+  availableMonths: string[];
+  collectorLagSeconds: number | null;
+  person: PersonRef & {
+    firstSeenAt: string | null;
+    lastSeenAt: string | null;
+    streakDays: number;
+  };
+  /** All registered people (plus "shared" if it has ever had traffic), for switching between user pages. */
+  people: PersonRef[];
+  summary: PersonSummary;
+  /** Per-month history for this person across all recorded months (newest first). */
+  months: PersonMonthSummary[];
+  /** Daily breakdown for the selected period, oldest first. */
+  daily: PersonDayPoint[];
+  /** Per-model breakdown for the selected period, sorted by cost desc then tokens desc. */
+  models: PersonModelRow[];
+  /** Per-provider breakdown for the selected period, sorted by cost desc then tokens desc. */
+  byProvider: PersonProviderRow[];
+  /** Weekday x hour heatmap for this person in the selected period. */
+  heatmap: HeatCell[];
+  /** Newest first, at most 30, in the selected period. */
+  recent: LiveEvent[];
+}
+
 export interface Board {
   generatedAt: string;
   range: RangeKey;
@@ -261,6 +414,8 @@ export interface Board {
   models: ModelRow[];
   /** Per-provider subscription value & bang-for-buck breakdown in this range. */
   providerEconomics: ProviderEconomics[];
+  /** Per-user spend per calendar month across all recorded months (newest first), regardless of range. */
+  monthlySpend: MonthlySpendMonth[];
   timeline: Timeline;
   /** Always the last 28 days, regardless of range. Cells with no traffic are omitted. */
   heatmap: HeatCell[];
@@ -272,6 +427,9 @@ export interface Board {
 
 /** GET /api/board?range=<RangeKey>[&providers=claude,codex] -> Board */
 export const BOARD_PATH = "/api/board";
+
+/** GET /api/people/<personId>[?month=YYYY-MM|all][&providers=claude,codex] -> PersonDetail */
+export const PERSON_PATH = "/api/people";
 
 /** GET /api/health -> Health */
 export interface Health {

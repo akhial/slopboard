@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import type { Server } from "bun";
-import type { ApiError, Board, Health, SqlResult } from "../../shared/api.ts";
-import { BOARD_PATH } from "../../shared/api.ts";
+import type { ApiError, Board, Health, PersonDetail, SqlResult } from "../../shared/api.ts";
+import { BOARD_PATH, PERSON_PATH } from "../../shared/api.ts";
 import { RANGES } from "../board.ts";
 import { Collector } from "../collector.ts";
 import { ensureReadonlyRole } from "../db.ts";
@@ -9,7 +9,7 @@ import { startServer } from "../http.ts";
 import { hashApiKey } from "../ingest.ts";
 import { ProxyClient } from "../proxy.ts";
 import { usageRecord } from "../synthetic.ts";
-import { assertBoard } from "./contract.ts";
+import { assertBoard, assertPersonDetail } from "./contract.ts";
 import { FakeProxy } from "./fake-proxy.ts";
 import index from "./fixtures/index.html";
 import { createTestDb, SETUP_TIMEOUT, type TestDb } from "./pg.ts";
@@ -173,10 +173,37 @@ describe("http", () => {
     expect(((await off.json()) as ApiError).error).toContain("DATABASE_RO_URL");
   });
 
-  test("the UI is served at /", async () => {
+  test("the UI is served at / and /people/:id", async () => {
     const res = await get("/");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
     expect(await res.text()).toContain("Slopboard test page");
+
+    const personPage = await get("/people/ada");
+    expect(personPage.status).toBe(200);
+    expect(personPage.headers.get("content-type")).toContain("text/html");
+    expect(await personPage.text()).toContain("Slopboard test page");
+  });
+
+  test("GET /api/people/:id serves per-user usage and validates inputs", async () => {
+    const res = await get(`${PERSON_PATH}/ada`);
+    expect(res.status).toBe(200);
+    const detail: unknown = await res.json();
+    assertPersonDetail(detail);
+    expect(detail.person.id).toBe("ada");
+    expect(detail.summary.requests).toBe(4);
+
+    const allRes = await get(`${PERSON_PATH}/ada?month=all&providers=claude`);
+    expect(allRes.status).toBe(200);
+    const allDetail = (await allRes.json()) as PersonDetail;
+    assertPersonDetail(allDetail);
+    expect(allDetail.month).toBe("all");
+    expect(allDetail.providers).toEqual(["claude"]);
+
+    expect((await get(`${PERSON_PATH}/nobody`)).status).toBe(404);
+    expect((await get(`${PERSON_PATH}/ada?month=nope`)).status).toBe(400);
+    expect((await get(`${PERSON_PATH}/ada?month=0000-01`)).status).toBe(400);
+    expect((await get(`${PERSON_PATH}/bad!id`)).status).toBe(400);
+    expect((await fetch(new URL(`${PERSON_PATH}/ada`, server.url), { method: "POST" })).status).toBe(405);
   });
 });

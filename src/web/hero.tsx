@@ -6,7 +6,7 @@ import type { Board, RangeKey } from "../shared/api.ts";
 import { Burst, Cutout, Doodle, Icon, IconDisc, Ticket, TornNote } from "./art.tsx";
 import type { CutoutName, IconName } from "./art.tsx";
 import { colourOf, initials } from "./colors.ts";
-import { rangeInfo } from "./data.ts";
+import { go, personHref, rangeInfo } from "./data.ts";
 import { compact, full, pct, usd } from "./format.ts";
 import { taglineFor } from "./masthead.tsx";
 import { Num, TOKEN_KINDS, personStyle } from "./ui.tsx";
@@ -322,13 +322,15 @@ export function Guilt({ board }: { board: Board }) {
       <ul className="guilt-list">
         {shares.map(({ p, share }) => (
           <li key={p.id} style={personStyle(p.id)} className={p.unassigned ? "is-ghost" : ""}>
-            <span className="guilt-disc" aria-hidden="true">
-              {p.unassigned ? "?" : initials(p.name)}
-            </span>
-            <span className="guilt-name">{p.name}</span>
-            <b>{compact(p.tokens.total)}</b>
-            <small>{pct(share)}</small>
-            <Icon name="chevron" />
+            <a href={personHref(p.id)} onClick={go} className="guilt-link" title={`Open ${p.name}'s monthly spend & usage`}>
+              <span className="guilt-disc" aria-hidden="true">
+                {p.unassigned ? "?" : initials(p.name)}
+              </span>
+              <span className="guilt-name">{p.name}</span>
+              <b>{compact(p.tokens.total)}</b>
+              <small>{pct(share)}</small>
+              <Icon name="chevron" />
+            </a>
           </li>
         ))}
       </ul>

@@ -1,7 +1,7 @@
 // Runtime check that a value has exactly the shape of `Board` in src/shared/api.ts.
 // TypeScript checks the code that builds a board; this checks what is on the wire.
 
-import type { Board } from "../../shared/api.ts";
+import type { Board, PersonDetail } from "../../shared/api.ts";
 
 type Spec = string | readonly [Spec] | { readonly [key: string]: Spec };
 
@@ -101,6 +101,24 @@ const BOARD: Spec = {
       cacheHitRate: "fraction",
     },
   ],
+  monthlySpend: [
+    {
+      month: "month",
+      costUsd: "number?",
+      listCostUsd: "number?",
+      tokens: "int",
+      requests: "int",
+      people: [
+        {
+          personId: "slug",
+          costUsd: "number?",
+          listCostUsd: "number?",
+          tokens: "int",
+          requests: "int",
+        },
+      ],
+    },
+  ],
   timeline: { unit: "unit", buckets: ["iso"], series: "series" },
   heatmap: [{ weekday: "weekday", hour: "hour", tokens: "int", requests: "int" }],
   awards: [{ id: "slug", title: "string", emoji: "string", blurb: "string", winnerId: "string?", value: "string?", runnerUpId: "string?" }],
@@ -108,8 +126,111 @@ const BOARD: Spec = {
   recent: [{ at: "iso", personId: "string", model: "string", modelName: "string", totalTokens: "int", costUsd: "number?", subagent: "boolean", failed: "boolean" }],
 };
 
+const PERSON_DETAIL: Spec = {
+  generatedAt: "iso",
+  timezone: "string",
+  costMode: "costMode",
+  providers: "providerList?",
+  availableProviders: "providerList",
+  month: "monthOrAll",
+  availableMonths: ["month"],
+  collectorLagSeconds: "number?",
+  person: {
+    id: "slug",
+    name: "string",
+    unassigned: "boolean",
+    firstSeenAt: "iso?",
+    lastSeenAt: "iso?",
+    streakDays: "int",
+  },
+  people: [{ id: "slug", name: "string", unassigned: "boolean" }],
+  summary: {
+    requests: "int",
+    failedRequests: "int",
+    tokens: TOKENS,
+    costUsd: "number?",
+    listCostUsd: "number?",
+    quotaWeeks: "number",
+    subsidyMultiplier: "number?",
+    threads: "int",
+    subagents: "int",
+    subagentTokenShare: "fraction",
+    cacheHitRate: "fraction",
+    activeDays: "int",
+    daysInPeriod: "int",
+    avgDailyCostUsd: "number?",
+    avgDailyTokens: "number",
+    peakHour: "hour?",
+    teamCostUsd: "number?",
+    teamTokens: "int",
+  },
+  months: [
+    {
+      month: "month",
+      requests: "int",
+      failedRequests: "int",
+      tokens: TOKENS,
+      costUsd: "number?",
+      listCostUsd: "number?",
+      quotaWeeks: "number",
+      threads: "int",
+      subagents: "int",
+      activeDays: "int",
+      daysInPeriod: "int",
+      avgDailyCostUsd: "number?",
+      avgDailyTokens: "number",
+    },
+  ],
+  daily: [
+    {
+      day: "day",
+      at: "iso",
+      requests: "int",
+      failedRequests: "int",
+      tokens: TOKENS,
+      costUsd: "number?",
+      listCostUsd: "number?",
+      threads: "int",
+      subagents: "int",
+    },
+  ],
+  models: [
+    {
+      model: "string",
+      displayName: "string",
+      provider: "string",
+      requests: "int",
+      failedRequests: "int",
+      tokens: TOKENS,
+      effectiveTokens: "number",
+      costUsd: "number?",
+      listCostUsd: "number?",
+      quotaWeeks: "number",
+      subsidyMultiplier: "number?",
+      priced: "boolean",
+      tokenShare: "fraction",
+      costShare: "fraction?",
+    },
+  ],
+  byProvider: [
+    {
+      provider: "string",
+      requests: "int",
+      tokens: TOKENS,
+      costUsd: "number?",
+      listCostUsd: "number?",
+      quotaWeeks: "number",
+      subsidyMultiplier: "number?",
+    },
+  ],
+  heatmap: [{ weekday: "weekday", hour: "hour", tokens: "int", requests: "int" }],
+  recent: [{ at: "iso", personId: "string", model: "string", modelName: "string", totalTokens: "int", costUsd: "number?", subagent: "boolean", failed: "boolean" }],
+};
+
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
 const isIso = (v: unknown) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v);
+const isMonth = (v: unknown) => typeof v === "string" && /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(v);
+const isDay = (v: unknown) => typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v);
 
 const SCALARS: Record<string, (v: unknown) => boolean> = {
   string: (v) => typeof v === "string" && v.length > 0,
@@ -117,6 +238,9 @@ const SCALARS: Record<string, (v: unknown) => boolean> = {
   boolean: (v) => typeof v === "boolean",
   int: isInt,
   iso: isIso,
+  month: isMonth,
+  monthOrAll: (v) => v === "all" || isMonth(v),
+  day: isDay,
   slug: (v) => typeof v === "string" && /^[a-z0-9][a-z0-9-]*$/.test(v),
   fraction: (v) => typeof v === "number" && v >= 0 && v <= 1,
   hour: (v) => isInt(v) && v <= 23,
@@ -203,8 +327,14 @@ export function assertBoard(value: unknown): asserts value is Board {
       ...b.records.map((r) => r.personId),
       ...b.models.map((m) => m.topPersonId),
       ...b.awards.flatMap((a) => [a.winnerId, a.runnerUpId]),
+      ...b.monthlySpend.flatMap((m) => m.people.map((p) => p.personId)),
     ];
     for (const id of used) if (id !== null && !known.has(id)) problems.push(`person id ${id} is used but not listed in people`);
+    for (let i = 1; i < b.monthlySpend.length; i++) {
+      if (b.monthlySpend[i]!.month >= b.monthlySpend[i - 1]!.month) {
+        problems.push("monthlySpend is not sorted newest month first");
+      }
+    }
     if (Object.keys(b.timeline.series).length !== b.people.length) problems.push("timeline.series has other ids than people");
     b.models.forEach((m, i) => {
       if (i > 0 && m.tokens.total > b.models[i - 1]!.tokens.total) problems.push(`models are not sorted by tokens at ${m.model}`);
@@ -227,4 +357,39 @@ export function assertBoard(value: unknown): asserts value is Board {
     if (b.awards.length < 10) problems.push(`only ${b.awards.length} awards`);
   }
   if (problems.length > 0) throw new Error(`board does not match the contract:\n  ${problems.join("\n  ")}`);
+}
+
+export function assertPersonDetail(value: unknown): asserts value is PersonDetail {
+  const problems: string[] = [];
+  check(value, PERSON_DETAIL, "personDetail", problems);
+  if (problems.length === 0) {
+    const d = value as PersonDetail;
+    const sum = (t: PersonDetail["summary"]["tokens"]) => t.input + t.cacheRead + t.cacheWrite + t.output;
+    const tokenSets: [string, PersonDetail["summary"]["tokens"]][] = [
+      ["summary", d.summary.tokens],
+      ...d.months.map((m) => [`month ${m.month}`, m.tokens] as [string, PersonDetail["summary"]["tokens"]]),
+      ...d.daily.map((x) => [`day ${x.day}`, x.tokens] as [string, PersonDetail["summary"]["tokens"]]),
+      ...d.models.map((m) => [`model ${m.model}`, m.tokens] as [string, PersonDetail["summary"]["tokens"]]),
+      ...d.byProvider.map((p) => [`provider ${p.provider}`, p.tokens] as [string, PersonDetail["summary"]["tokens"]]),
+    ];
+    for (const [where, t] of tokenSets) {
+      if (t.total !== sum(t)) problems.push(`${where}: total ${t.total} is not the sum of its parts ${sum(t)}`);
+      if (t.reasoning > t.output) problems.push(`${where}: reasoning exceeds output`);
+    }
+    for (let i = 1; i < d.months.length; i++) {
+      if (d.months[i]!.month >= d.months[i - 1]!.month) problems.push("months is not sorted newest first");
+    }
+    for (let i = 1; i < d.daily.length; i++) {
+      if (d.daily[i]!.day <= d.daily[i - 1]!.day) problems.push("daily is not sorted oldest first");
+    }
+    if (d.summary.failedRequests > d.summary.requests) problems.push("summary: failedRequests > requests");
+    if (d.summary.requests === 0 && d.summary.tokens.total === 0 && d.summary.costUsd !== 0) {
+      problems.push("summary: no activity but has cost");
+    }
+    if (d.recent.length > 30) problems.push("more than 30 recent events");
+    for (const m of d.models) {
+      if (!m.priced && m.costUsd !== null) problems.push(`model ${m.model}: unpriced but has cost`);
+    }
+  }
+  if (problems.length > 0) throw new Error(`personDetail does not match the contract:\n  ${problems.join("\n  ")}`);
 }

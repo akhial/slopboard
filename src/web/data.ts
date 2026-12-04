@@ -1,10 +1,11 @@
 // URL state and the polling loop that keeps the board fresh.
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { BOARD_PATH } from "../shared/api.ts";
-import type { Board, RangeKey } from "../shared/api.ts";
+import type { MouseEvent } from "react";
+import { BOARD_PATH, PERSON_PATH } from "../shared/api.ts";
+import type { Board, PersonDetail, RangeKey } from "../shared/api.ts";
 import { registerPeople } from "./colors.ts";
-import { loadMockBoard, parseScenario } from "./mock.ts";
+import { loadMockBoard, loadMockPersonDetail, parseScenario } from "./mock.ts";
 import type { Scenario } from "./mock.ts";
 
 export const RANGES: readonly { key: RangeKey; label: string; short: string; phrase: string; previous: string }[] = [
@@ -24,6 +25,10 @@ export function rangeInfo(key: RangeKey) {
 }
 
 export interface UrlState {
+  /** Person id when viewing `/people/:id`, or null for the main board `/`. */
+  personId: string | null;
+  /** Selected calendar month ("YYYY-MM") or "all" on a user page, or null for server default. */
+  month: string | null;
   range: RangeKey;
   /** Active provider filter (sorted lowercase), or null for all providers. */
   providers: readonly string[] | null;
@@ -38,6 +43,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   gemini: "Gemini",
   openai: "OpenAI",
   anthropic: "Anthropic",
+  mixed: "Mixed",
 };
 
 export function providerLabel(id: string): string {
@@ -97,17 +103,53 @@ export function toggleProvider(
   return normalizeProviders([...set]);
 }
 
-function parse(search: string): UrlState {
+const PERSON_ROUTE_RE = /^\/people\/([^/]+)\/?$/;
+const MONTH_RE = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+
+function parsePersonId(pathname: string): string | null {
+  const m = PERSON_ROUTE_RE.exec(pathname);
+  if (!m?.[1]) return null;
+  try {
+    const id = decodeURIComponent(m[1]).trim().toLowerCase();
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+function parseMonth(raw: string | null): string | null {
+  if (!raw) return null;
+  const clean = raw.trim().toLowerCase();
+  if (clean === "all") return "all";
+  return MONTH_RE.test(clean) ? clean : null;
+}
+
+function parse(pathname: string, search: string): UrlState {
   const q = new URLSearchParams(search);
+  const personId = parsePersonId(pathname);
+  const month = personId ? parseMonth(q.get("month")) : null;
   const range = RANGES.find((r) => r.key === q.get("range"))?.key ?? DEFAULT_RANGE;
   const providers = normalizeProviders(q.getAll("providers"));
   const mock = q.has("mock") && q.get("mock") !== "0" && q.get("mock") !== "false";
-  return { range, providers, mock, scenario: mock ? parseScenario(q.get("scenario")) : "normal" };
+  return { personId, month, range, providers, mock, scenario: mock ? parseScenario(q.get("scenario")) : "normal" };
 }
 
-/** A link to the same page with some of the state changed. Unknown parameters are kept. */
+/** A link to the same page (or another route when `personId` is patched) with selected state changed. */
 export function hrefFor(patch: Partial<UrlState>): string {
   const q = new URLSearchParams(location.search);
+  let pathname = location.pathname;
+  if ("personId" in patch) {
+    if (patch.personId) {
+      pathname = `/people/${encodeURIComponent(patch.personId)}`;
+    } else {
+      pathname = "/";
+      q.delete("month");
+    }
+  }
+  if ("month" in patch) {
+    if (!patch.month) q.delete("month");
+    else q.set("month", patch.month);
+  }
   if (patch.range) {
     if (patch.range === DEFAULT_RANGE) q.delete("range");
     else q.set("range", patch.range);
@@ -122,7 +164,26 @@ export function hrefFor(patch: Partial<UrlState>): string {
     else q.set("scenario", patch.scenario);
   }
   const text = q.toString();
-  return location.pathname + (text ? "?" + text : "");
+  return pathname + (text ? "?" + text : "");
+}
+
+/** Link to a specific person's detail page, preserving providers and demo params. */
+export function personHref(personId: string, month?: string | null): string {
+  return hrefFor(month === undefined ? { personId } : { personId, month });
+}
+
+/** Link back to the main board, preserving providers and demo params. */
+export function boardHref(): string {
+  return hrefFor({ personId: null });
+}
+
+/** Client-side click handler for internal `<a>` navigation links. */
+export function go(event: MouseEvent<HTMLAnchorElement>): void {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const href = event.currentTarget.getAttribute("href");
+  if (!href) return;
+  event.preventDefault();
+  navigate(href);
 }
 
 const listeners = new Set<() => void>();
@@ -135,17 +196,21 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
-/** Client-side navigation for the range and demo links: no reload, back button still works. */
+/** Client-side navigation for routes, ranges, months and demo links: no reload, back button still works. */
 export function navigate(href: string): void {
   if (href === location.pathname + location.search) return;
+  const prevPath = location.pathname;
   history.pushState(null, "", href);
+  if (location.pathname !== prevPath) window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
   for (const fn of listeners) fn();
 }
 
 export function useUrlState(): UrlState {
-  const search = useSyncExternalStore(subscribe, () => location.search);
-  const cache = useRef<{ search: string; state: UrlState } | null>(null);
-  if (!cache.current || cache.current.search !== search) cache.current = { search, state: parse(search) };
+  const loc = useSyncExternalStore(subscribe, () => `${location.pathname}\0${location.search}`);
+  const cache = useRef<{ loc: string; state: UrlState } | null>(null);
+  if (!cache.current || cache.current.loc !== loc) {
+    cache.current = { loc, state: parse(location.pathname, location.search) };
+  }
   return cache.current.state;
 }
 
@@ -179,6 +244,52 @@ async function fetchBoard(range: RangeKey, providers: readonly string[] | null, 
   return body;
 }
 
+function looksLikePersonDetail(value: unknown): value is PersonDetail {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.person === "object" &&
+    v.person !== null &&
+    typeof v.summary === "object" &&
+    v.summary !== null &&
+    Array.isArray(v.months) &&
+    Array.isArray(v.daily) &&
+    Array.isArray(v.models)
+  );
+}
+
+async function fetchPersonDetail(
+  personId: string,
+  month: string | null,
+  providers: readonly string[] | null,
+  signal: AbortSignal,
+): Promise<PersonDetail> {
+  const params = new URLSearchParams();
+  if (month) params.set("month", month);
+  if (providers && providers.length > 0) params.set("providers", providers.join(","));
+  const qs = params.toString();
+  const url = `${PERSON_PATH}/${encodeURIComponent(personId)}${qs ? `?${qs}` : ""}`;
+  let res: Response;
+  try {
+    res = await fetch(url, { signal, headers: { accept: "application/json" }, cache: "no-store" });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new Error("No answer from the server. Check that it's running and you're on the right network.");
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    // Non-JSON body handled below.
+  }
+  if (!res.ok) {
+    const message = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : res.statusText || "no details";
+    throw new Error(`${res.status}: ${message}`);
+  }
+  if (!looksLikePersonDetail(body)) throw new Error("The server replied, just not with a user report.");
+  return body;
+}
+
 export interface BoardState {
   /** The latest board that loaded. It can be for another range while a switch is in flight. */
   board: Board | null;
@@ -188,6 +299,15 @@ export interface BoardState {
   /** Client clock when `board` arrived. */
   fetchedAt: number | null;
   /** Client clock of the next automatic attempt. */
+  nextAt: number | null;
+  refresh: () => void;
+}
+
+export interface PersonState {
+  detail: PersonDetail | null;
+  error: string | null;
+  loading: boolean;
+  fetchedAt: number | null;
   nextAt: number | null;
   refresh: () => void;
 }
@@ -205,7 +325,10 @@ export function useBoard(url: UrlState): BoardState {
   const source = `${url.mock ? "mock" : "live"}:${url.scenario}`;
   const lastSource = useRef(source);
 
+  const active = url.personId === null;
+
   useEffect(() => {
+    if (!active) return;
     if (lastSource.current !== source) {
       lastSource.current = source;
       setState({ board: null, error: null, loading: true, fetchedAt: null, nextAt: null });
@@ -265,7 +388,96 @@ export function useBoard(url: UrlState): BoardState {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [url.range, providersKey, url.mock, url.scenario, source, tick]);
+  }, [active, url.range, providersKey, url.mock, url.scenario, source, tick]);
+
+  return { ...state, refresh };
+}
+
+/**
+ * Loads a single person's monthly/daily detail report and refreshes it every 30 seconds.
+ * Keeps the previous view visible while switching months/providers; clears when switching people.
+ */
+export function usePersonDetail(url: UrlState): PersonState {
+  const [state, setState] = useState<Omit<PersonState, "refresh">>({
+    detail: null,
+    error: null,
+    loading: Boolean(url.personId),
+    fetchedAt: null,
+    nextAt: null,
+  });
+  const [tick, setTick] = useState(0);
+  const refresh = useCallback(() => setTick((n) => n + 1), []);
+  const providersKey = url.providers ? url.providers.join(",") : "";
+  const source = `${url.mock ? "mock" : "live"}:${url.scenario}`;
+  const identity = `${source}:${url.personId ?? ""}`;
+  const lastIdentity = useRef(identity);
+
+  useEffect(() => {
+    const personId = url.personId;
+    if (!personId) return;
+    if (lastIdentity.current !== identity) {
+      lastIdentity.current = identity;
+      setState({ detail: null, error: null, loading: true, fetchedAt: null, nextAt: null });
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let nextDue = 0;
+    let running = false;
+
+    const schedule = (ms: number) => {
+      clearTimeout(timer);
+      nextDue = Date.now() + ms;
+      timer = setTimeout(load, ms);
+      setState((s) => ({ ...s, nextAt: nextDue }));
+    };
+
+    async function load() {
+      if (running || controller.signal.aborted || !personId) return;
+      if (document.hidden) {
+        nextDue = 0;
+        return;
+      }
+      running = true;
+      setState((s) => ({ ...s, loading: true }));
+      const attempt = new AbortController();
+      const abort = () => attempt.abort();
+      controller.signal.addEventListener("abort", abort);
+      const timeout = setTimeout(abort, REQUEST_TIMEOUT_MS);
+      try {
+        const detail = url.mock
+          ? await loadMockPersonDetail(personId, url.month, url.scenario, url.providers, attempt.signal)
+          : await fetchPersonDetail(personId, url.month, url.providers, attempt.signal);
+        if (controller.signal.aborted) return;
+        registerPeople(detail.people);
+        setState((s) => ({ ...s, detail, error: null, loading: false, fetchedAt: Date.now() }));
+        schedule(REFRESH_MS);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const message = attempt.signal.aborted
+          ? "The server timed out before answering."
+          : err instanceof Error
+            ? err.message
+            : String(err);
+        setState((s) => ({ ...s, error: message, loading: false }));
+        schedule(RETRY_MS);
+      } finally {
+        running = false;
+        clearTimeout(timeout);
+        controller.signal.removeEventListener("abort", abort);
+      }
+    }
+
+    const onVisible = () => {
+      if (!document.hidden && Date.now() >= nextDue) void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [url.personId, url.month, providersKey, url.mock, url.scenario, identity, tick]);
 
   return { ...state, refresh };
 }

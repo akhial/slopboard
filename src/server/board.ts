@@ -7,6 +7,8 @@ import type {
   HeatCell,
   LiveEvent,
   ModelRow,
+  MonthlyPersonSpend,
+  MonthlySpendMonth,
   PersonRow,
   ProviderEconomics,
   RangeKey,
@@ -142,6 +144,7 @@ interface SlowFacts {
   days: Map<string, Set<string>>;
   lastSeen: Map<string, string>;
   today: string;
+  keysSig: string;
   heatmap: HeatCell[];
 }
 
@@ -153,7 +156,12 @@ const slowCache = new WeakMap<Db, Map<string, Promise<SlowFacts>>>();
 const EVENTS_WITH_PERSON = `events e left join api_keys k on k.key_hash = e.key_hash`;
 const PERSON_ID = `coalesce(k.person_id, 'shared')`;
 
-async function loadSlowFacts(sql: Db, tz: string, providers: readonly string[] | null): Promise<SlowFacts> {
+async function loadSlowFacts(
+  sql: Db,
+  tz: string,
+  providers: readonly string[] | null,
+  keysSig: string,
+): Promise<SlowFacts> {
   const dayWhere = providers ? `where lower(e.provider) = any($2::text[])` : "";
   const dayParams: unknown[] = providers ? [tz, providers] : [tz];
   const heatAnd = providers ? `and lower(provider) = any($2::text[])` : "";
@@ -195,6 +203,7 @@ async function loadSlowFacts(sql: Db, tz: string, providers: readonly string[] |
     days,
     lastSeen,
     today: String(todayRows[0]?.today),
+    keysSig,
     heatmap: heatRows.map((r) => ({
       weekday: num(r.weekday),
       hour: num(r.hour),
@@ -204,20 +213,27 @@ async function loadSlowFacts(sql: Db, tz: string, providers: readonly string[] |
   };
 }
 
-async function slowFacts(sql: Db, tz: string, providers: readonly string[] | null): Promise<SlowFacts> {
+async function slowFacts(
+  sql: Db,
+  tz: string,
+  providers: readonly string[] | null,
+  keysSig: string,
+): Promise<SlowFacts> {
   let byKey = slowCache.get(sql);
   if (!byKey) slowCache.set(sql, (byKey = new Map()));
   const key = `${tz}\0${providers ? providers.join(",") : ""}`;
   const cached = byKey.get(key);
   if (cached) {
     const facts = await cached.catch(() => null);
-    if (facts && Date.now() - facts.at < SLOW_TTL_MS) return facts;
+    if (facts && Date.now() - facts.at < SLOW_TTL_MS && facts.keysSig === keysSig) {
+      return facts;
+    }
   }
   if (byKey.size >= SLOW_MAX_ENTRIES) {
     const oldest = byKey.keys().next().value;
     if (oldest !== undefined) byKey.delete(oldest);
   }
-  const fresh = loadSlowFacts(sql, tz, providers);
+  const fresh = loadSlowFacts(sql, tz, providers, keysSig);
   byKey.set(key, fresh);
   return await fresh;
 }
@@ -266,6 +282,7 @@ export async function buildBoard(
       `select now() as now,
               (b.today - make_interval(days => $2::int)) at time zone $1 as since,
               (b.today - make_interval(days => 2 * $2::int + 1)) at time zone $1 as prev_since,
+              (select coalesce(string_agg(key_hash || ':' || person_id, ',' order by key_hash), '') from api_keys) as keys_sig,
               (select max(ts) from events) as last_event_at,
               (exists (select 1 from subscriptions where not ignored and monthly_cost_usd is not null)
                or exists (select 1 from events where sub_cost_usd is not null)) as has_sub
@@ -279,6 +296,7 @@ export async function buildBoard(
   const now = date(bounds?.now) ?? new Date();
   const rangeStart = range === "all" ? null : date(bounds?.since);
   const prevStart = range === "all" ? null : date(bounds?.prev_since);
+  const keysSig = String(bounds?.keys_sig ?? "");
   const costMode: CostMode = bounds?.has_sub === true ? "subscription" : "list";
   const costCol = costMode === "subscription" ? "sub_cost_usd" : "api_cost_usd";
   // "all" is spelled as "since the epoch" so every query has the same shape.
@@ -326,6 +344,7 @@ export async function buildBoard(
     busiestHour,
     biggestDay,
     slow,
+    monthlyRows,
     poolSampleRows,
     poolSubRows,
   ] = await Promise.all([
@@ -551,7 +570,20 @@ export async function buildBoard(
        group by 1, 2 order by tokens desc, bucket limit 1`,
       withP([since, tz]),
     ),
-    slowFacts(sql, tz, providers),
+    slowFacts(sql, tz, providers, keysSig),
+    query(
+      sql,
+      `select to_char(date_trunc('month', ts at time zone $1), 'YYYY-MM') as month,
+              person_id,
+              ${REQUESTS}::int as requests,
+              coalesce(sum(total_tokens), 0)::float8 as tokens,
+              sum(sub_cost_usd)::float8 as sub_cost,
+              sum(api_cost_usd)::float8 as list_cost
+       from events_v
+       ${whereP(2)}
+       group by 1, 2`,
+      withP([tz]),
+    ),
     query(
       sql,
       `select lower(provider) as provider, source, ts, used_pct, reset_at, plan
@@ -614,7 +646,7 @@ export async function buildBoard(
   const statsById = new Map<string, Row>(personRows.map((r) => [String(r.person_id), r]));
   // Any id that is not a registered person is the shared row. The all-time
   // facts are a little stale, so also look at what this very board mentions.
-  const mentionsShared = [personRows, prevRows, recentRows].some((rows) => rows.some((r) => !names.has(String(r.person_id))));
+  const mentionsShared = [personRows, prevRows, recentRows, monthlyRows].some((rows) => rows.some((r) => !names.has(String(r.person_id))));
   const sharedEver = mentionsShared || [...slow.lastSeen.keys()].some((id) => !names.has(id));
   const ids = new Set<string>([...names.keys(), ...(sharedEver ? [SHARED_ID] : [])]);
 
@@ -852,6 +884,72 @@ export async function buildBoard(
   }
   const pools = buildPoolStatuses([...poolInputs.values()], now.getTime(), providers);
 
+  // ---- monthly spend (all recorded months, newest first; refreshed with BoardCache)
+  const byMonth = new Map<
+    string,
+    { month: string; personId: string; requests: number; tokens: number; subCost: number | null; listCost: number | null }[]
+  >();
+  for (const r of monthlyRows) {
+    const month = String(r.month);
+    let list = byMonth.get(month);
+    if (!list) byMonth.set(month, (list = []));
+    list.push({
+      month,
+      personId: String(r.person_id),
+      requests: num(r.requests),
+      tokens: num(r.tokens),
+      subCost: numOrNull(r.sub_cost),
+      listCost: numOrNull(r.list_cost),
+    });
+  }
+  const monthlySpend: MonthlySpendMonth[] = [...byMonth.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([month, rows]) => {
+      let tokens = 0;
+      let requests = 0;
+      let costSum = 0;
+      let hasCost = false;
+      let listSum = 0;
+      let hasList = false;
+      const monthPeople: MonthlyPersonSpend[] = rows
+        .map((r) => {
+          const primary = costMode === "subscription" ? r.subCost : r.listCost;
+          const costUsd = primary !== null ? primary : r.requests === 0 ? 0 : null;
+          const listCostUsd = r.listCost !== null ? r.listCost : r.requests === 0 ? 0 : null;
+          tokens += r.tokens;
+          requests += r.requests;
+          if (primary !== null) {
+            costSum += primary;
+            hasCost = true;
+          }
+          if (r.listCost !== null) {
+            listSum += r.listCost;
+            hasList = true;
+          }
+          return {
+            personId: names.has(r.personId) ? r.personId : SHARED_ID,
+            costUsd,
+            listCostUsd,
+            tokens: r.tokens,
+            requests: r.requests,
+          };
+        })
+        .sort(
+          (a, b) =>
+            (b.costUsd ?? -1) - (a.costUsd ?? -1) ||
+            b.tokens - a.tokens ||
+            a.personId.localeCompare(b.personId),
+        );
+      return {
+        month,
+        costUsd: hasCost ? costSum : requests === 0 ? 0 : null,
+        listCostUsd: hasList ? listSum : requests === 0 ? 0 : null,
+        tokens,
+        requests,
+        people: monthPeople,
+      };
+    });
+
   return {
     generatedAt: now.toISOString(),
     range,
@@ -867,6 +965,7 @@ export async function buildBoard(
     people,
     models,
     providerEconomics,
+    monthlySpend,
     timeline,
     heatmap: slow.heatmap,
     awards: buildAwards(stats, threadRows, costMode),

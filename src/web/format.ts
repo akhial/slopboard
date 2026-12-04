@@ -141,3 +141,25 @@ export function ago(ms: number): string {
   if (s < 5) return "just now";
   return duration(s) + " ago";
 }
+
+const fMonthShort = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", year: "numeric" });
+const fMonthLong = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" });
+const fDayShort = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+const fDayCompact = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
+
+/** "2026-12" -> "Dec 2026" (or "December 2026"). */
+export function monthLabel(ym: string, style: "short" | "long" = "short"): string {
+  if (ym === "all") return "All time";
+  const m = /^(\d{4})-(\d{2})$/.exec(ym);
+  if (!m) return ym;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
+  return (style === "long" ? fMonthLong : fMonthShort).format(d);
+}
+
+/** "2026-12-04" -> "Fri 4 Dec" (or "4 Dec"). */
+export function dayLabel(ymd: string, withWeekday = true): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) return ymd;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return (withWeekday ? fDayShort : fDayCompact).format(d).replace(",", "");
+}

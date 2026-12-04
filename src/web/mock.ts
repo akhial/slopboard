@@ -12,6 +12,14 @@ import type {
   HeatCell,
   LiveEvent,
   ModelRow,
+  MonthlyPersonSpend,
+  MonthlySpendMonth,
+  PersonDayPoint,
+  PersonDetail,
+  PersonModelRow,
+  PersonMonthSummary,
+  PersonProviderRow,
+  PersonRef,
   PersonRow,
   PoolPoint,
   PoolStatus,
@@ -274,6 +282,16 @@ const weekdayOf = (day: number) => (((day + 3) % 7) + 7) % 7;
 function dayStart(day: number): number {
   const guess = day * DAY - offsetAt(day * DAY);
   return day * DAY - offsetAt(guess);
+}
+function localDateString(day: number): string {
+  return new Date(day * DAY).toISOString().slice(0, 10);
+}
+function localMonthString(day: number): string {
+  return localDateString(day).slice(0, 7);
+}
+function daysInCalendarMonth(ym: string): number {
+  const [yStr, mStr] = ym.split("-");
+  return new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -753,6 +771,7 @@ function emptyBoard(range: RangeKey, now: number, registered: boolean, providers
     people,
     models: [],
     providerEconomics: [],
+    monthlySpend: [],
     timeline: { unit: win.unit, buckets: win.buckets, series },
     heatmap: [],
     awards: emptyAwards(),
@@ -885,17 +904,29 @@ export function mockBoard(
       .forEach((x, i) => previousRank.set(x.p, i + 1));
   }
 
-  // Streaks and the heatmap look at all time and the last 28 days, whatever the range.
+  // Streaks, heatmap, and monthly spend look across all time (or last 28d for heatmap), whatever the range.
   const activeDays = PEOPLE.map(() => new Set<number>());
   const lastSeen = new Array<number>(PEOPLE.length).fill(0);
   const heatFrom = dayStart(w.today - 27);
   const heat = new Map<number, HeatCell>();
+  const monthlyMap = new Map<string, Map<number, { requests: number; tokens: number; listCost: number; priced: boolean }>>();
   for (let i = 0; i < end; i++) {
     const e = events[i];
     if (!e) continue;
     const day = localDay(e.t);
     activeDays[e.p]?.add(day);
     lastSeen[e.p] = e.t;
+    const ym = localMonthString(day);
+    let perPerson = monthlyMap.get(ym);
+    if (!perPerson) monthlyMap.set(ym, (perPerson = new Map()));
+    let mp = perPerson.get(e.p);
+    if (!mp) perPerson.set(e.p, (mp = { requests: 0, tokens: 0, listCost: 0, priced: false }));
+    mp.requests++;
+    mp.tokens += e.total;
+    if (e.cost !== null) {
+      mp.listCost += e.cost;
+      mp.priced = true;
+    }
     if (e.t >= heatFrom) {
       const weekday = weekdayOf(day);
       const hour = localHour(e.t);
@@ -906,6 +937,36 @@ export function mockBoard(
       heat.set(key, cell);
     }
   }
+  const monthlySpend: MonthlySpendMonth[] = [...monthlyMap.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([month, perPerson]) => {
+      let tokens = 0;
+      let requests = 0;
+      let costSum = 0;
+      let hasCost = false;
+      const monthPeople: MonthlyPersonSpend[] = [...perPerson.entries()]
+        .map(([pIdx, v]) => {
+          const id = PEOPLE[pIdx]?.id ?? "shared";
+          const costUsd = v.priced ? v.listCost / 50 : v.requests === 0 ? 0 : null;
+          const listCostUsd = v.priced ? v.listCost : v.requests === 0 ? 0 : null;
+          tokens += v.tokens;
+          requests += v.requests;
+          if (v.priced) {
+            costSum += v.listCost;
+            hasCost = true;
+          }
+          return { personId: id, costUsd, listCostUsd, tokens: v.tokens, requests: v.requests };
+        })
+        .sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens - a.tokens || a.personId.localeCompare(b.personId));
+      return {
+        month,
+        costUsd: hasCost ? costSum / 50 : requests === 0 ? 0 : null,
+        listCostUsd: hasCost ? costSum : requests === 0 ? 0 : null,
+        tokens,
+        requests,
+        people: monthPeople,
+      };
+    });
   const streaks = PEOPLE.map((_, p) => {
     let n = 0;
     while (activeDays[p]?.has(w.today - n)) n++;
@@ -1245,10 +1306,373 @@ export function mockBoard(
     people,
     models,
     providerEconomics,
+    monthlySpend,
     timeline: { unit: win.unit, buckets: win.buckets, series },
     heatmap: [...heat.values()],
     awards,
     records,
+    recent,
+  };
+}
+
+/** Per-user detail view generated from the same deterministic simulated log. */
+export function mockPersonDetail(
+  personId: string,
+  requestedMonth: string | null = null,
+  scenario: Scenario = "normal",
+  providers: readonly string[] | null = null,
+  now: number = Date.now(),
+): PersonDetail | null {
+  const activeProviders =
+    providers && providers.length > 0 ? [...new Set(providers.map((p) => p.trim().toLowerCase()).filter(Boolean))].sort() : null;
+  const w = getWorld(now);
+  const todayStr = localDateString(w.today);
+  const currentMonth = todayStr.slice(0, 7);
+  const lag = scenario === "stale" ? STALE_LAG_SECONDS : scenario === "lagging" ? LAGGING_SECONDS : 0;
+  const cut = lag ? now - lag * 1000 : scenario === "quiet" ? dayStart(w.today) - 5 * HOUR : now;
+
+  const isEmpty = scenario === "empty" || scenario === "never";
+  if (scenario === "sharedonly") w.sharedOnly ??= w.events.filter((e) => PEOPLE[e.p]?.unassigned);
+  const baseEvents = isEmpty ? [] : scenario === "sharedonly" ? (w.sharedOnly ?? []) : w.events;
+  const availableProviders = isEmpty ? [] : [...new Set(MODELS.map((m) => m.provider.toLowerCase()))].sort();
+
+  const endAll = lowerBound(baseEvents, cut + 1);
+  const sharedExists = !isEmpty && baseEvents.slice(0, endAll).some((e) => PEOPLE[e.p]?.unassigned);
+
+  const registeredPeople =
+    scenario === "never"
+      ? []
+      : PEOPLE.filter((p) => !p.unassigned)
+          .slice()
+          .sort((a, b) => a.name.localeCompare(b.name));
+  const people: PersonRef[] = registeredPeople.map((p) => ({ id: p.id, name: p.name, unassigned: false }));
+  if (sharedExists) people.push({ id: "shared", name: "Shared key", unassigned: true });
+
+  const targetRef = people.find((p) => p.id === personId);
+  if (!targetRef) return null;
+  const targetIdx = PEOPLE.findIndex((p) => p.id === personId);
+
+  const events = activeProviders
+    ? baseEvents.filter((e) => {
+        const prov = MODELS[e.m]?.provider.toLowerCase();
+        return prov !== undefined && activeProviders.includes(prov);
+      })
+    : baseEvents;
+  const end = lowerBound(events, cut + 1);
+
+  const monthSet = new Set<string>();
+  for (let i = 0; i < endAll; i++) {
+    const e = baseEvents[i];
+    if (e) monthSet.add(localMonthString(localDay(e.t)));
+  }
+  const availableMonths = [...monthSet].sort((a, b) => b.localeCompare(a));
+  const selectedMonth = requestedMonth ?? availableMonths[0] ?? currentMonth;
+
+  const activeDaySet = new Set<number>();
+  let firstSeenMs = 0;
+  let lastSeenMs = 0;
+
+  interface MonthBucket {
+    requests: number;
+    failed: number;
+    inp: number;
+    cr: number;
+    cw: number;
+    out: number;
+    rs: number;
+    total: number;
+    cost: number;
+    priced: boolean;
+    threads: Set<number>;
+    subs: Set<number>;
+    days: Set<number>;
+  }
+  const newBucket = (): MonthBucket => ({
+    requests: 0,
+    failed: 0,
+    inp: 0,
+    cr: 0,
+    cw: 0,
+    out: 0,
+    rs: 0,
+    total: 0,
+    cost: 0,
+    priced: false,
+    threads: new Set(),
+    subs: new Set(),
+    days: new Set(),
+  });
+  const byMonth = new Map<string, MonthBucket>();
+  const byDay = new Map<string, MonthBucket>();
+  const byModel = new Map<
+    number,
+    MonthBucket & { eff: number }
+  >();
+  const byProv = new Map<string, MonthBucket>();
+  const byHour = new Array<number>(24).fill(0);
+  const heat = new Map<number, HeatCell>();
+  const periodSummary = newBucket();
+  let subTokens = 0;
+  let teamTokens = 0;
+  let teamListCost = 0;
+  let teamPriced = false;
+  const recent: LiveEvent[] = [];
+
+  const inSelected = (ym: string) => selectedMonth === "all" || ym === selectedMonth;
+
+  for (let i = 0; i < end; i++) {
+    const e = events[i];
+    if (!e) continue;
+    const day = localDay(e.t);
+    const dayStr = localDateString(day);
+    const ym = dayStr.slice(0, 7);
+
+    if (inSelected(ym)) {
+      teamTokens += e.total;
+      if (e.cost !== null) {
+        teamListCost += e.cost;
+        teamPriced = true;
+      }
+    }
+
+    if (e.p !== targetIdx) continue;
+    activeDaySet.add(day);
+    if (!firstSeenMs || e.t < firstSeenMs) firstSeenMs = e.t;
+    if (e.t > lastSeenMs) lastSeenMs = e.t;
+
+    const add = (b: MonthBucket) => {
+      b.requests++;
+      if (e.failed) b.failed++;
+      b.inp += e.inp;
+      b.cr += e.cr;
+      b.cw += e.cw;
+      b.out += e.out;
+      b.rs += e.rs;
+      b.total += e.total;
+      if (e.cost !== null) {
+        b.cost += e.cost;
+        b.priced = true;
+      }
+      b.threads.add(e.thread);
+      if (e.sub) b.subs.add(e.sub);
+      b.days.add(day);
+    };
+
+    let mb = byMonth.get(ym);
+    if (!mb) byMonth.set(ym, (mb = newBucket()));
+    add(mb);
+
+    if (!inSelected(ym)) continue;
+    add(periodSummary);
+    if (e.sub) subTokens += e.total;
+
+    let db = byDay.get(dayStr);
+    if (!db) byDay.set(dayStr, (db = newBucket()));
+    add(db);
+
+    let mod = byModel.get(e.m);
+    if (!mod) byModel.set(e.m, (mod = { ...newBucket(), eff: 0 }));
+    add(mod);
+    mod.eff += e.inp + 0.1 * e.cr + 1.25 * e.cw + 5 * e.out;
+
+    const prov = (MODELS[e.m]?.provider ?? "unknown").toLowerCase();
+    let pb = byProv.get(prov);
+    if (!pb) byProv.set(prov, (pb = newBucket()));
+    add(pb);
+
+    const hour = localHour(e.t);
+    byHour[hour] = (byHour[hour] ?? 0) + e.total;
+    const wd = weekdayOf(day);
+    const hk = wd * 24 + hour;
+    const hc = heat.get(hk) ?? { weekday: wd, hour, tokens: 0, requests: 0 };
+    hc.tokens += e.total;
+    hc.requests++;
+    heat.set(hk, hc);
+  }
+
+  for (let i = end - 1; i >= 0 && recent.length < 30; i--) {
+    const e = events[i];
+    if (!e || e.p !== targetIdx) continue;
+    const ym = localMonthString(localDay(e.t));
+    if (!inSelected(ym)) continue;
+    recent.push({
+      at: new Date(e.t).toISOString(),
+      personId,
+      model: MODELS[e.m]?.id ?? "unknown",
+      modelName: MODELS[e.m]?.name ?? "Unknown",
+      totalTokens: e.total,
+      costUsd: e.cost === null ? null : e.cost / 50,
+      subagent: e.sub !== 0,
+      failed: e.failed,
+    });
+  }
+
+  let streak = 0;
+  let dCheck = activeDaySet.has(w.today) ? w.today : w.today - 1;
+  while (activeDaySet.has(dCheck)) {
+    streak++;
+    dCheck--;
+  }
+
+  const daysInPeriodFor = (ym: string): number => {
+    if (ym > currentMonth) return 0;
+    if (ym === currentMonth) return Number(todayStr.slice(8, 10));
+    return daysInCalendarMonth(ym);
+  };
+
+  const months: PersonMonthSummary[] = [...byMonth.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([month, b]) => {
+      const costUsd = b.priced ? b.cost / 50 : b.requests === 0 ? 0 : null;
+      const listCostUsd = b.priced ? b.cost : b.requests === 0 ? 0 : null;
+      const active = b.days.size;
+      const dip = Math.max(active, daysInPeriodFor(month));
+      return {
+        month,
+        requests: b.requests,
+        failedRequests: b.failed,
+        tokens: tokensOf(b),
+        costUsd,
+        listCostUsd,
+        quotaWeeks: costUsd !== null ? costUsd / 45 : 0,
+        threads: b.threads.size,
+        subagents: b.subs.size,
+        activeDays: active,
+        daysInPeriod: dip,
+        avgDailyCostUsd: costUsd !== null && active > 0 ? costUsd / active : null,
+        avgDailyTokens: active > 0 ? b.total / active : 0,
+      };
+    });
+
+  const daily: PersonDayPoint[] = [];
+  if (selectedMonth === "all") {
+    const firstDayNum = activeDaySet.size > 0 ? Math.min(...activeDaySet) : null;
+    if (firstDayNum !== null) {
+      for (let d = firstDayNum; d <= w.today; d++) {
+        const ds = localDateString(d);
+        const b = byDay.get(ds);
+        daily.push({
+          day: ds,
+          at: new Date(dayStart(d)).toISOString(),
+          requests: b?.requests ?? 0,
+          failedRequests: b?.failed ?? 0,
+          tokens: b ? tokensOf(b) : { ...ZERO },
+          costUsd: !b || b.requests === 0 ? 0 : b.priced ? b.cost / 50 : null,
+          listCostUsd: !b || b.requests === 0 ? 0 : b.priced ? b.cost : null,
+          threads: b?.threads.size ?? 0,
+          subagents: b?.subs.size ?? 0,
+        });
+      }
+    }
+  } else {
+    const count = daysInPeriodFor(selectedMonth);
+    const [yStr, mStr] = selectedMonth.split("-");
+    const firstDayNum = Math.floor(Date.UTC(Number(yStr), Number(mStr) - 1, 1) / DAY);
+    for (let i = 0; i < count; i++) {
+      const d = firstDayNum + i;
+      const ds = localDateString(d);
+      const b = byDay.get(ds);
+      daily.push({
+        day: ds,
+        at: new Date(dayStart(d)).toISOString(),
+        requests: b?.requests ?? 0,
+        failedRequests: b?.failed ?? 0,
+        tokens: b ? tokensOf(b) : { ...ZERO },
+        costUsd: !b || b.requests === 0 ? 0 : b.priced ? b.cost / 50 : null,
+        listCostUsd: !b || b.requests === 0 ? 0 : b.priced ? b.cost : null,
+        threads: b?.threads.size ?? 0,
+        subagents: b?.subs.size ?? 0,
+      });
+    }
+  }
+
+  const sCost = periodSummary.priced ? periodSummary.cost / 50 : periodSummary.requests === 0 ? 0 : null;
+  const sList = periodSummary.priced ? periodSummary.cost : periodSummary.requests === 0 ? 0 : null;
+  const inputSide = periodSummary.inp + periodSummary.cr + periodSummary.cw;
+  const sActive = periodSummary.days.size;
+
+  const models: PersonModelRow[] = [...byModel.entries()]
+    .map(([mi, b]) => {
+      const def = MODELS[mi];
+      const priced = Boolean(def?.price);
+      const costUsd = priced ? (b.total === 0 ? 0 : b.cost / 50) : null;
+      const listCostUsd = priced ? (b.total === 0 ? 0 : b.cost) : null;
+      return {
+        model: def?.id ?? "unknown",
+        displayName: def?.name ?? "Unknown",
+        provider: def?.provider ?? "unknown",
+        requests: b.requests,
+        failedRequests: b.failed,
+        tokens: tokensOf(b),
+        effectiveTokens: b.eff,
+        costUsd,
+        listCostUsd,
+        quotaWeeks: costUsd !== null ? costUsd / 45 : 0,
+        subsidyMultiplier: priced && b.cost > 0 ? 50 : null,
+        priced,
+        tokenShare: periodSummary.total > 0 ? b.total / periodSummary.total : 0,
+        costShare: sCost !== null && sCost > 0 && costUsd !== null ? Math.min(1, Math.max(0, costUsd / sCost)) : null,
+      };
+    })
+    .sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens.total - a.tokens.total || a.model.localeCompare(b.model));
+
+  const byProvider: PersonProviderRow[] = [...byProv.entries()]
+    .map(([provider, b]) => {
+      const costUsd = b.priced ? b.cost / 50 : b.requests === 0 ? 0 : null;
+      const listCostUsd = b.priced ? b.cost : b.requests === 0 ? 0 : null;
+      return {
+        provider,
+        requests: b.requests,
+        tokens: tokensOf(b),
+        costUsd,
+        listCostUsd,
+        quotaWeeks: costUsd !== null ? costUsd / 45 : 0,
+        subsidyMultiplier: costUsd !== null && costUsd > 0 && listCostUsd !== null ? listCostUsd / costUsd : null,
+      };
+    })
+    .sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens.total - a.tokens.total || a.provider.localeCompare(b.provider));
+
+  return {
+    generatedAt: new Date(now).toISOString(),
+    timezone: TZ,
+    costMode: "subscription",
+    providers: activeProviders,
+    availableProviders,
+    month: selectedMonth,
+    availableMonths,
+    collectorLagSeconds: scenario === "never" ? null : lag || 2 + (Math.floor(now / 1000) % 5),
+    person: {
+      ...targetRef,
+      firstSeenAt: firstSeenMs ? new Date(firstSeenMs).toISOString() : null,
+      lastSeenAt: lastSeenMs ? new Date(lastSeenMs).toISOString() : null,
+      streakDays: streak,
+    },
+    people,
+    summary: {
+      requests: periodSummary.requests,
+      failedRequests: periodSummary.failed,
+      tokens: tokensOf(periodSummary),
+      costUsd: sCost,
+      listCostUsd: sList,
+      quotaWeeks: sCost !== null ? sCost / 45 : 0,
+      subsidyMultiplier: sCost !== null && sCost > 0 && sList !== null ? sList / sCost : null,
+      threads: periodSummary.threads.size,
+      subagents: periodSummary.subs.size,
+      subagentTokenShare: periodSummary.total > 0 ? subTokens / periodSummary.total : 0,
+      cacheHitRate: inputSide > 0 ? periodSummary.cr / inputSide : 0,
+      activeDays: sActive,
+      daysInPeriod: daily.length > 0 ? daily.length : sActive,
+      avgDailyCostUsd: sCost !== null && sActive > 0 ? sCost / sActive : null,
+      avgDailyTokens: sActive > 0 ? periodSummary.total / sActive : 0,
+      peakHour: argMax(byHour),
+      teamCostUsd: teamTokens === 0 ? 0 : teamPriced ? teamListCost / 50 : null,
+      teamTokens,
+    },
+    months,
+    daily,
+    models,
+    byProvider,
+    heatmap: [...heat.values()],
     recent,
   };
 }
@@ -1271,6 +1695,35 @@ export function loadMockBoard(
       }
       try {
         resolve(mockBoard(range, scenario, providers));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }, 180);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    });
+  });
+}
+
+export function loadMockPersonDetail(
+  personId: string,
+  month: string | null,
+  scenario: Scenario,
+  providers: readonly string[] | null = null,
+  signal?: AbortSignal,
+): Promise<PersonDetail> {
+  return new Promise((resolve, reject) => {
+    if (scenario !== "flaky") flakyLoads = 0;
+    const timer = setTimeout(() => {
+      if (scenario === "error" || (scenario === "flaky" && flakyLoads++ > 0)) {
+        reject(new Error(MOCK_ERROR));
+        return;
+      }
+      try {
+        const detail = mockPersonDetail(personId, month, scenario, providers);
+        if (!detail) reject(new Error(`404: person "${personId}" not found`));
+        else resolve(detail);
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));
       }

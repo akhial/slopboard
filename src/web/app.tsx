@@ -3,11 +3,15 @@ import type { ErrorInfo, ReactNode } from "react";
 import type { Board } from "../shared/api.ts";
 import { Awards, Records } from "./cabinet.tsx";
 import { Heatmap, Timeline } from "./charts.tsx";
-import { providerLabel, rangeInfo, sameProviders, useBoard, useUrlState } from "./data.ts";
+import { providerLabel, rangeInfo, sameProviders, useBoard, usePersonDetail, useUrlState } from "./data.ts";
 import { Economics } from "./economics.tsx";
+import { monthLabel } from "./format.ts";
 import { Guilt, HeroMain, Tiles } from "./hero.tsx";
 import { Feed, Models } from "./lists.tsx";
 import { Alerts, DemoBar, Footer, Masthead, PretendBill, Ticker } from "./masthead.tsx";
+import type { PageStatus } from "./masthead.tsx";
+import { MonthlySpend } from "./monthly.tsx";
+import { PersonNotFound, PersonPage } from "./person-page.tsx";
 import { PoolStrip } from "./pools.tsx";
 import { Bench, Podium, Standings } from "./ranking.tsx";
 import { DayOne, Down, Loading, QuietRange } from "./states.tsx";
@@ -91,6 +95,9 @@ function BoardView({ board, switching }: { board: Board; switching: boolean }) {
             </Guard>
           )}
           <Guard>
+            <MonthlySpend board={board} />
+          </Guard>
+          <Guard>
             <Awards board={board} />
           </Guard>
           <Guard>
@@ -129,24 +136,95 @@ function BoardView({ board, switching }: { board: Board; switching: boolean }) {
 
 export function App() {
   const url = useUrlState();
-  const state = useBoard(url);
-  const { board, error, loading } = state;
-  // The tab title carries the headline, for whoever keeps the board pinned.
+  const boardState = useBoard(url);
+  const personState = usePersonDetail(url);
+  const onPersonPage = url.personId !== null;
+
+  const { board, error: boardError, loading: boardLoading } = boardState;
+  const { detail, error: personError, loading: personLoading } = personState;
+
   const leader = board ? contenders(board)[0]?.name : undefined;
   const providerTitle = url.providers ? url.providers.map(providerLabel).join(" + ") : null;
+
   useEffect(() => {
+    if (onPersonPage) {
+      const parts = [
+        detail ? detail.person.name : url.personId,
+        detail ? monthLabel(detail.month) : null,
+        providerTitle,
+        "Slopboard",
+      ].filter(Boolean);
+      document.title = parts.join(" · ");
+      return;
+    }
     const parts = [leader ? `#1 ${leader}` : null, providerTitle, "Slopboard"].filter(Boolean);
     document.title = parts.join(" · ");
-  }, [leader, providerTitle]);
-  const switching = board ? board.range !== url.range || !sameProviders(board.providers, url.providers) : false;
+  }, [onPersonPage, detail, url.personId, leader, providerTitle]);
+
+  const status: PageStatus = onPersonPage
+    ? {
+        meta: detail
+          ? {
+              generatedAt: detail.generatedAt,
+              timezone: detail.timezone,
+              collectorLagSeconds: detail.collectorLagSeconds,
+              providers: detail.providers,
+              availableProviders: detail.availableProviders,
+            }
+          : null,
+        error: personError,
+        loading: personLoading,
+        fetchedAt: personState.fetchedAt,
+      }
+    : {
+        meta: board
+          ? {
+              generatedAt: board.generatedAt,
+              timezone: board.timezone,
+              collectorLagSeconds: board.collectorLagSeconds,
+              providers: board.providers,
+              availableProviders: board.availableProviders,
+            }
+          : null,
+        error: boardError,
+        loading: boardLoading,
+        fetchedAt: boardState.fetchedAt,
+      };
+
+  const boardSwitching = board ? board.range !== url.range || !sameProviders(board.providers, url.providers) : false;
+  const personSwitching = detail
+    ? detail.person.id !== url.personId ||
+      (url.month !== null && detail.month !== url.month) ||
+      !sameProviders(detail.providers, url.providers)
+    : false;
+  const isNotFound = onPersonPage && !detail && personError !== null && personError.startsWith("404:");
+
   return (
     <div className="page">
       {url.mock ? <DemoBar url={url} /> : null}
-      <Masthead url={url} state={state} />
-      <Ticker board={board} down={!board && error !== null} />
-      <Alerts state={state} />
-      {board ? <BoardView board={board} switching={switching} /> : error ? <Down error={error} onRetry={state.refresh} loading={loading} /> : <Loading />}
-      <Footer board={board} mock={url.mock} />
+      <Masthead url={url} status={status} boardRange={board?.range ?? null} />
+      {!onPersonPage ? <Ticker board={board} down={!board && boardError !== null} /> : null}
+      <Alerts status={status} />
+      {onPersonPage ? (
+        detail ? (
+          <Guard>
+            <PersonPage detail={detail} requestedMonth={url.month} switching={personSwitching} />
+          </Guard>
+        ) : isNotFound ? (
+          <PersonNotFound personId={url.personId!} error={personError!} />
+        ) : personError ? (
+          <Down error={personError} onRetry={personState.refresh} loading={personLoading} />
+        ) : (
+          <Loading />
+        )
+      ) : board ? (
+        <BoardView board={board} switching={boardSwitching} />
+      ) : boardError ? (
+        <Down error={boardError} onRetry={boardState.refresh} loading={boardLoading} />
+      ) : (
+        <Loading />
+      )}
+      <Footer meta={status.meta} mock={url.mock} />
     </div>
   );
 }

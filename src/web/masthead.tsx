@@ -1,10 +1,9 @@
 // Everything around the board: demo bar, masthead with range switcher and theme toggle, ticker,
 // warnings, footer.
 
-import type { MouseEvent } from "react";
 import type { Board } from "../shared/api.ts";
-import { hrefFor, navigate, providerLabel, RANGES, REFRESH_MS, sameProviders, toggleProvider, useNow } from "./data.ts";
-import type { BoardState, UrlState } from "./data.ts";
+import { boardHref, go, hrefFor, providerLabel, RANGES, REFRESH_MS, sameProviders, toggleProvider, useNow } from "./data.ts";
+import type { UrlState } from "./data.ts";
 import { ago, clockFor, duration, usd } from "./format.ts";
 import { SCENARIOS } from "./mock.ts";
 import { useTheme } from "./theme.ts";
@@ -13,12 +12,20 @@ import { Cutout, Doodle, Icon } from "./art.tsx";
 import type { IconName } from "./art.tsx";
 import { castOf } from "./ui.tsx";
 
-function go(event: MouseEvent<HTMLAnchorElement>) {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const href = event.currentTarget.getAttribute("href");
-  if (!href) return;
-  event.preventDefault();
-  navigate(href);
+/** Common snapshot metadata shared by both the main board and per-user pages. */
+export interface PageMeta {
+  generatedAt: string;
+  timezone: string;
+  collectorLagSeconds: number | null;
+  providers: readonly string[] | null;
+  availableProviders: readonly string[];
+}
+
+export interface PageStatus {
+  meta: PageMeta | null;
+  error: string | null;
+  loading: boolean;
+  fetchedAt: number | null;
 }
 
 export function DemoBar({ url }: { url: UrlState }) {
@@ -51,16 +58,16 @@ export interface Health {
   lag: number | null;
 }
 
-export function healthOf(state: BoardState, now: number): Health {
-  const { board, error, fetchedAt } = state;
-  if (!board || fetchedAt === null) return { level: error ? "offline" : "loading", label: error ? "Offline" : "Loading", warning: null, lag: null };
+export function healthOf(status: PageStatus, now: number): Health {
+  const { meta, error, fetchedAt } = status;
+  if (!meta || fetchedAt === null) return { level: error ? "offline" : "loading", label: error ? "Offline" : "Loading", warning: null, lag: null };
   const sinceFetch = Math.max(0, (now - fetchedAt) / 1000);
-  const lag = board.collectorLagSeconds === null ? null : board.collectorLagSeconds + sinceFetch;
+  const lag = meta.collectorLagSeconds === null ? null : meta.collectorLagSeconds + sinceFetch;
   if (error) {
     return {
       level: "offline",
       label: "Offline",
-      warning: `Lost the server. Showing the last snapshot from ${clockFor(board.timezone).time(board.generatedAt)} (${ago(now - fetchedAt)}); still trying to reconnect.`,
+      warning: `Lost the server. Showing the last snapshot from ${clockFor(meta.timezone).time(meta.generatedAt)} (${ago(now - fetchedAt)}); still trying to reconnect.`,
       lag,
     };
   }
@@ -125,16 +132,16 @@ export function taglineFor(board: Board | null): string {
   return TAGLINES[Math.floor(Date.now() / 86_400_000) % TAGLINES.length]?.(board) ?? "";
 }
 
-function ProviderFilter({ url, state }: { url: UrlState; state: BoardState }) {
-  const board = state.board;
-  const available = board?.availableProviders ?? [];
+function ProviderFilter({ url, status }: { url: UrlState; status: PageStatus }) {
+  const meta = status.meta;
+  const available = meta?.availableProviders ?? [];
   // Keep any provider named in the URL visible even if it has zero events yet.
   const extras = (url.providers ?? []).filter((p) => !available.includes(p));
   const list = [...available, ...extras];
   if (list.length < 2 && url.providers === null) return null;
 
   const isAll = url.providers === null;
-  const pending = state.loading && !sameProviders(board?.providers ?? null, url.providers);
+  const pending = status.loading && !sameProviders(meta?.providers ?? null, url.providers);
 
   return (
     <nav className="providers" aria-label="Providers">
@@ -183,33 +190,56 @@ function ProviderFilter({ url, state }: { url: UrlState; state: BoardState }) {
   );
 }
 
-export function Masthead({ url, state }: { url: UrlState; state: BoardState }) {
-  const board = state.board;
+export function Masthead({
+  url,
+  status,
+  boardRange,
+}: {
+  url: UrlState;
+  status: PageStatus;
+  boardRange?: string | null;
+}) {
+  const onPersonPage = url.personId !== null;
   return (
     <header className="masthead">
       <h1 className="wordmark" aria-label="Slopboard">
-        <span aria-hidden="true">
-          SL<span className="wordmark-o emoji">🫠</span>PBOARD
-        </span>
+        <a href={boardHref()} onClick={go} className="wordmark-link" title="Back to Slopboard">
+          <span aria-hidden="true">
+            SL<span className="wordmark-o emoji">🫠</span>PBOARD
+          </span>
+        </a>
       </h1>
       <div className="controls">
-        <ProviderFilter url={url} state={state} />
-        <nav className="ranges" aria-label="Time range">
-          {RANGES.map((r) => (
-            <a key={r.key} href={hrefFor({ range: r.key })} onClick={go} aria-current={url.range === r.key ? "page" : undefined} className={state.loading && url.range === r.key && board?.range !== r.key ? "is-pending" : undefined}>
-              {r.label}
-            </a>
-          ))}
-        </nav>
+        {onPersonPage ? (
+          <a href={boardHref()} onClick={go} className="back-pill">
+            ← All suspects
+          </a>
+        ) : null}
+        <ProviderFilter url={url} status={status} />
+        {!onPersonPage ? (
+          <nav className="ranges" aria-label="Time range">
+            {RANGES.map((r) => (
+              <a
+                key={r.key}
+                href={hrefFor({ range: r.key })}
+                onClick={go}
+                aria-current={url.range === r.key ? "page" : undefined}
+                className={status.loading && url.range === r.key && boardRange !== r.key ? "is-pending" : undefined}
+              >
+                {r.label}
+              </a>
+            ))}
+          </nav>
+        ) : null}
         <ThemeToggle />
       </div>
     </header>
   );
 }
 
-export function Alerts({ state }: { state: BoardState }) {
+export function Alerts({ status }: { status: PageStatus }) {
   const now = useNow(5000);
-  const health = healthOf(state, now);
+  const health = healthOf(status, now);
   if (!health.warning) return null;
   return (
     <div className={`alert alert-${health.level}`} role="status">
@@ -218,7 +248,7 @@ export function Alerts({ state }: { state: BoardState }) {
       </span>
       <p>
         {health.warning}
-        {health.level === "offline" && state.error ? <code>{state.error}</code> : null}
+        {health.level === "offline" && status.error ? <code>{status.error}</code> : null}
       </p>
     </div>
   );
@@ -323,8 +353,8 @@ export function PretendBill({ board }: { board: Board }) {
   );
 }
 
-export function Footer({ board, mock }: { board: Board | null; mock: boolean }) {
-  const clock = board ? clockFor(board.timezone) : null;
+export function Footer({ meta, mock }: { meta: Pick<PageMeta, "timezone" | "generatedAt"> | null; mock: boolean }) {
+  const clock = meta ? clockFor(meta.timezone) : null;
   return (
     <footer className="footer">
       <p className="footer-sign">
@@ -332,9 +362,9 @@ export function Footer({ board, mock }: { board: Board | null; mock: boolean }) 
         <Doodle name="arrow" />
       </p>
       <p className="footer-small">
-        {board && clock ? (
+        {meta && clock ? (
           <>
-            All timestamps in {board.timezone} ({clock.offsetName}). Printed {clock.stamp(board.generatedAt)}. Re-checked every {REFRESH_MS / 1000}s.
+            All timestamps in {meta.timezone} ({clock.offsetName}). Printed {clock.stamp(meta.generatedAt)}. Re-checked every {REFRESH_MS / 1000}s.
           </>
         ) : (
           <>Re-checked every {REFRESH_MS / 1000}s.</>

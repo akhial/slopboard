@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import type { Board, CostMode, PersonRow } from "../shared/api.ts";
 import { dealOut } from "./colors.ts";
-import { rangeInfo } from "./data.ts";
+import { go, personHref, rangeInfo } from "./data.ts";
 import { clockFor, compact, full, hourLabel, pct, usd } from "./format.ts";
 import { Cutout, Doodle, StickyNote } from "./art.tsx";
 import { Avatar, contenders, Move, movementOf, Num, personStyle, SectionHead, Spark, SplitBar, TOKEN_KINDS } from "./ui.tsx";
@@ -61,7 +61,11 @@ function LeaderCard({ person, board }: { person: PersonRow; board: Board }) {
       <Cutout name="melting-smiley" className="leader-smiley" />
       <Doodle name="ticks" className="leader-ticks" />
       <Chip />
-      <h3 className="leader-name">{person.name}</h3>
+      <h3 className="leader-name">
+        <a href={personHref(person.id)} onClick={go} className="person-link" title={`View ${person.name}'s monthly spend & daily usage`}>
+          {person.name}
+        </a>
+      </h3>
       <p className="leader-meta">
         <span>
           <Num value={person.tokens.total} /> tokens
@@ -86,7 +90,11 @@ function RunnerCard({ person, place, board }: { person: PersonRow; place: number
         {place}
       </span>
       <div className="runner-who">
-        <h3>{person.name}</h3>
+        <h3>
+          <a href={personHref(person.id)} onClick={go} className="person-link" title={`View ${person.name}'s monthly spend & daily usage`}>
+            {person.name}
+          </a>
+        </h3>
         <p>{PODIUM_TITLES[place - 1]}</p>
       </div>
       <p className="runner-tokens">
@@ -170,7 +178,9 @@ function Row({ person, place, board }: { person: PersonRow; place: number | null
         <Avatar id={person.id} name={person.name} ghost={ghost} />
         <div className="who-text">
           <h3>
-            {person.name}
+            <a href={personHref(person.id)} onClick={go} className="person-link" title={`View ${person.name}'s monthly spend & daily usage`}>
+              {person.name}
+            </a>
             {ghost ? (
               <span className="tag tag-ghost" title="Traffic on keys that belong to nobody — the old shared key or unknown keys. Shown on the sheet, ineligible for medals.">
                 unclaimed
@@ -304,7 +314,9 @@ export function Bench({ board, title, note }: { board: Board; title: string; not
             <Avatar id={p.id} name={p.name} ghost={p.unassigned} />
             <div className="benched-text">
               <h4>
-                {p.name}
+                <a href={personHref(p.id)} onClick={go} className="person-link" title={`View ${p.name}'s usage report`}>
+                  {p.name}
+                </a>
                 <span className="tag tag-ghost">{p.unassigned ? "unclaimed" : "0 tokens"}</span>
               </h4>
               <p className="benched-quip">{p.unassigned ? "Nobody used the shared key. A rare moment of accountability." : quips.get(p.id)}</p>

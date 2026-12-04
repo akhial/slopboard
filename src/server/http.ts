@@ -1,10 +1,19 @@
 // The HTTP surface: the three endpoints of src/shared/api.ts plus the UI.
 
 import type { Server } from "bun";
-import { BOARD_PATH, type ApiError, type Board, type Health, type RangeKey } from "../shared/api.ts";
+import {
+  BOARD_PATH,
+  PERSON_PATH,
+  type ApiError,
+  type Board,
+  type Health,
+  type PersonDetail,
+  type RangeKey,
+} from "../shared/api.ts";
 import { BoardCache, buildBoard, isRangeKey, parseProvidersParam, RANGES } from "./board.ts";
 import type { Collector } from "./collector.ts";
 import { num, type Db } from "./db.ts";
+import { buildPersonDetail, isPersonId, parseMonthParam, PersonCache } from "./person.ts";
 import { runReadOnly, SqlGate, SqlRequestError } from "./sqlapi.ts";
 
 export interface ServerDeps {
@@ -44,6 +53,11 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     (range: RangeKey, providers: string[] | null) => buildBoard(deps.sql, deps.boardTz, range, lag(), providers),
     deps.boardCacheMs,
   );
+  const peopleCache = new PersonCache(
+    (personId: string, month: string | null, providers: string[] | null) =>
+      buildPersonDetail(deps.sql, deps.boardTz, personId, month, lag(), providers),
+    deps.boardCacheMs,
+  );
 
   const sqlGate = new SqlGate();
   let eventCount = { at: 0, value: 0 };
@@ -61,6 +75,30 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     } catch (error) {
       console.error(`[http] board ${range} failed: ${(error as Error).stack ?? error}`);
       return fail("the board could not be built, see the server log", 503);
+    }
+  }
+
+  async function personEndpoint(req: Request & { params: { id: string } }): Promise<Response> {
+    let rawId = "";
+    try {
+      rawId = decodeURIComponent(req.params.id ?? "");
+    } catch {
+      return fail("invalid person id encoding", 400);
+    }
+    const id = rawId.trim().toLowerCase();
+    if (!isPersonId(id)) return fail(`invalid person id "${id}"`, 400);
+    const params = new URL(req.url).searchParams;
+    const parsedMonth = parseMonthParam(params.get("month"));
+    if (!parsedMonth.ok) return fail(parsedMonth.error, 400);
+    const parsedProviders = parseProvidersParam(params.getAll("providers"));
+    if (!parsedProviders.ok) return fail(parsedProviders.error, 400);
+    try {
+      const detail = await peopleCache.get(id, parsedMonth.month, parsedProviders.providers);
+      if (!detail) return fail(`person "${id}" not found`, 404);
+      return json({ ...detail, collectorLagSeconds: lag() } satisfies PersonDetail);
+    } catch (error) {
+      console.error(`[http] person ${id} failed: ${(error as Error).stack ?? error}`);
+      return fail("the user report could not be built, see the server log", 503);
     }
   }
 
@@ -114,7 +152,10 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     development: deps.development ?? false,
     routes: {
       "/": deps.index,
+      "/people/:id": deps.index,
+      "/people/:id/": deps.index,
       [BOARD_PATH]: { GET: board, POST: methodNotAllowed },
+      [`${PERSON_PATH}/:id`]: { GET: personEndpoint, POST: methodNotAllowed },
       "/api/health": { GET: health },
       "/api/sql": { POST: sqlEndpoint, GET: methodNotAllowed },
       "/api/*": () => fail("not found", 404),
