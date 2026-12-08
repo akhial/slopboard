@@ -168,11 +168,27 @@ export interface QuotaPoint {
 
 export interface DetectedReset {
   tsMs: number;
-  kind: "mid-window" | "early";
+  kind: "mid-window" | "early" | "upgrade";
   fromPct: number;
   toPct: number;
   bonusWeeks: number;
   cycleKey: string;
+}
+
+export interface TierSegment {
+  plan: string;
+  /** Timestamp when this tier started (first sample on this tier, or upgrade transition timestamp). */
+  startMs: number;
+  /** Timestamp when a later tier replaced this one, or null for the latest/active tier. */
+  endMs: number | null;
+  /** Next weekly reset timestamp observed when this tier began. */
+  startResetAtMs: number | null;
+  /** Weekly utilization observed at the first point of this tier. */
+  startUsedPct: number;
+  /** True when this segment began via an upgrade to a higher monthly-cost tier. */
+  isUpgrade: boolean;
+  /** True when weekly utilization reset upon entering this tier. */
+  resetOnStart: boolean;
 }
 
 export interface CyclePricing {
@@ -267,6 +283,170 @@ function nextKnownPlan(points: readonly QuotaPoint[], index: number, maxLookahea
 }
 
 /**
+ * Extracts chronological tier segments (e.g. `pro -> max5 -> max20`) from
+ * glitch-filtered quota observations, ignoring label refinements like
+ * `max -> max20` and using plan lookahead for plan-less event headers that
+ * precede a tier-upgrade poll.
+ */
+export function extractTierSegments(points: readonly QuotaPoint[], provider: string): TierSegment[] {
+  const sorted = filterGlitchSamples(points);
+  const segments: TierSegment[] = [];
+  let hw: number | null = null;
+  let curResetAtMs: number | null = null;
+  let lastPlan = "";
+  let lastMidResetAtMs = -Infinity;
+  let lastPreResetHw = 0;
+
+  for (let i = 0; i < sorted.length; i++) {
+    const p = sorted[i]!;
+    const pPlan = p.plan?.trim().toLowerCase() || "";
+
+    if (curResetAtMs !== null && p.resetAtMs !== null && p.resetAtMs < curResetAtMs - RESET_MERGE_MS) {
+      if (pPlan) lastPlan = pPlan;
+      continue;
+    }
+    if (p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS && hw !== null && p.usedPct >= lastPreResetHw - 2 && p.usedPct > hw + 10) {
+      if (pPlan) lastPlan = pPlan;
+      continue;
+    }
+
+    const raAdvanced = curResetAtMs !== null && p.resetAtMs !== null && p.resetAtMs > curResetAtMs + RESET_MERGE_MS;
+    const drop = hw !== null ? hw - p.usedPct : 0;
+    const inferredPlan =
+      pPlan || (drop >= RESET_DROP_THRESHOLD && lastPlan ? nextKnownPlan(sorted, i, TIER_CHANGE_LOOKAHEAD_MS) : "");
+    const nonTransientDrop = hw !== null && drop >= RESET_DROP_THRESHOLD && !isTransientDrop(sorted, i, hw);
+
+    if (inferredPlan) {
+      if (segments.length === 0) {
+        segments.push({
+          plan: inferredPlan,
+          startMs: p.tsMs,
+          endMs: null,
+          startResetAtMs: p.resetAtMs,
+          startUsedPct: p.usedPct,
+          isUpgrade: false,
+          resetOnStart: false,
+        });
+      } else {
+        const cur = segments[segments.length - 1]!;
+        if (isPlanTierChange(cur.plan, inferredPlan)) {
+          // Only trigger a tier transition on a plan-less point if the drop is genuine (not transient).
+          if (pPlan || raAdvanced || nonTransientDrop) {
+            cur.endMs = p.tsMs;
+            const prevCost = defaultPlanMonthlyCost(provider, cur.plan);
+            const nextCost = defaultPlanMonthlyCost(provider, inferredPlan);
+            const isUpgrade = prevCost !== null && nextCost !== null && nextCost > prevCost;
+            const resetOnStart = drop >= RESET_DROP_THRESHOLD || p.usedPct <= 10;
+            segments.push({
+              plan: inferredPlan,
+              startMs: p.tsMs,
+              endMs: null,
+              startResetAtMs: p.resetAtMs,
+              startUsedPct: p.usedPct,
+              isUpgrade,
+              resetOnStart,
+            });
+          }
+        } else if (cur.plan === "max" && inferredPlan !== "max") {
+          cur.plan = inferredPlan;
+        }
+      }
+    }
+
+    if (raAdvanced) {
+      hw = p.usedPct;
+      curResetAtMs = p.resetAtMs;
+      if (inferredPlan) lastPlan = inferredPlan;
+    } else if (nonTransientDrop) {
+      lastMidResetAtMs = p.tsMs;
+      lastPreResetHw = hw!;
+      hw = p.usedPct;
+      if (inferredPlan) lastPlan = inferredPlan;
+    } else {
+      hw = hw === null ? p.usedPct : Math.max(hw, p.usedPct);
+      if (curResetAtMs === null && p.resetAtMs !== null) curResetAtMs = p.resetAtMs;
+      if (pPlan) lastPlan = pPlan;
+    }
+  }
+  return segments;
+}
+
+/**
+ * Resolves the effective billing day for an account. When a subscription tier
+ * upgrade occurred (e.g. Claude Pro -> Max5 -> Max20), Stripe/Anthropic resets
+ * the billing anchor to the upgrade date; we adopt that date automatically
+ * unless an explicit `billing_day` was saved *after* the upgrade.
+ */
+export function resolveEffectiveBillingDay(
+  explicitBillingDay: number | null,
+  subUpdatedAtMs: number | null,
+  segments: readonly TierSegment[],
+): { billingDay: number | null; inferredFromUpgrade: boolean } {
+  let latestUpgradeTsMs: number | null = null;
+  for (const seg of segments) {
+    if (seg.isUpgrade) latestUpgradeTsMs = seg.startMs;
+  }
+  if (latestUpgradeTsMs !== null) {
+    const explicitlySetAfterUpgrade =
+      explicitBillingDay !== null && subUpdatedAtMs !== null && subUpdatedAtMs > latestUpgradeTsMs;
+    if (!explicitlySetAfterUpgrade) {
+      return { billingDay: new Date(latestUpgradeTsMs).getUTCDate(), inferredFromUpgrade: true };
+    }
+  }
+  return { billingDay: explicitBillingDay, inferredFromUpgrade: false };
+}
+
+/** Computes total weekly quota burned (sum of positive utilization deltas / 100) within `[startMs, endMs)`. */
+function computeBurnedWeeksInRange(
+  sorted: readonly QuotaPoint[],
+  startMs: number,
+  endMs: number,
+  resetAtStart: boolean,
+): number {
+  let hw: number | null = resetAtStart ? 0 : null;
+  let curResetAtMs: number | null = null;
+  let lastMidResetAtMs = -Infinity;
+  let lastPreResetHw = 0;
+  let burned = 0;
+
+  for (let i = 0; i < sorted.length; i++) {
+    const p = sorted[i]!;
+    if (p.tsMs >= endMs) break;
+    if (p.tsMs < startMs) {
+      if (!resetAtStart) {
+        hw = p.usedPct;
+        if (p.resetAtMs !== null) curResetAtMs = p.resetAtMs;
+      }
+      continue;
+    }
+    if (curResetAtMs !== null && p.resetAtMs !== null && p.resetAtMs < curResetAtMs - RESET_MERGE_MS) continue;
+    if (p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS && hw !== null && p.usedPct >= lastPreResetHw - 2 && p.usedPct > hw + 10) continue;
+
+    const raAdvanced = curResetAtMs !== null && p.resetAtMs !== null && p.resetAtMs > curResetAtMs + RESET_MERGE_MS;
+    const drop = hw !== null ? hw - p.usedPct : 0;
+
+    if (raAdvanced) {
+      if (p.usedPct > 0) burned += p.usedPct / 100;
+      hw = p.usedPct;
+      curResetAtMs = p.resetAtMs;
+    } else if (hw !== null && drop >= RESET_DROP_THRESHOLD && !isTransientDrop(sorted, i, hw)) {
+      lastMidResetAtMs = p.tsMs;
+      lastPreResetHw = hw;
+      hw = p.usedPct;
+    } else {
+      if (hw === null) {
+        hw = p.usedPct;
+      } else if (p.usedPct > hw) {
+        burned += (p.usedPct - hw) / 100;
+        hw = p.usedPct;
+      }
+      if (curResetAtMs === null && p.resetAtMs !== null) curResetAtMs = p.resetAtMs;
+    }
+  }
+  return burned;
+}
+
+/**
  * Resolves the effective plan for a point, preferring specific tiers (`max20`,
  * `max5`) over the legacy generic `"max"` label when later samples clarified it.
  */
@@ -296,6 +476,7 @@ export function analyzeBillingCycles(
   },
 ): Map<string, CyclePricing> {
   const sorted = filterGlitchSamples(points);
+  const segments = extractTierSegments(sorted, opts.provider);
   const resolvedFallback = resolvePlanTimeline(sorted, opts.explicitPlan);
 
   const cycleBonuses = new Map<string, { cycle: BillingCycle; resets: DetectedReset[]; plan: string | null }>();
@@ -385,6 +566,33 @@ export function analyzeBillingCycles(
       if (curResetAtMs === null && p.resetAtMs !== null) curResetAtMs = p.resetAtMs;
     }
     if (pPlan) lastPlan = pPlan;
+  }
+
+  // Credit short first-week quota gained when a tier upgrade resets utilization
+  // while preserving an existing soon-expiring `reset_at` (e.g. upgrading to
+  // Max20 with 10h left before the weekly reset yields +0.94 extra Max20 week
+  // inside the new billing cycle). Only applied to segments not cut short by a
+  // subsequent upgrade inside the same cycle (those are time-prorated instead).
+  for (const seg of segments) {
+    if (!seg.isUpgrade || !seg.resetOnStart || seg.startResetAtMs === null) continue;
+    const remainingMs = seg.startResetAtMs - seg.startMs;
+    if (!(remainingMs > 0 && remainingMs < WEEK_MS - EARLY_RESET_MARGIN_MS)) continue;
+    const startCycle = billingCycleFor(seg.startMs, opts.billingDay);
+    const targetCycleTs = startCycle.endMs - seg.startMs <= DAY_MS ? startCycle.endMs : seg.startMs;
+    const targetCycle = billingCycleFor(targetCycleTs, opts.billingDay);
+    if (seg.endMs !== null && seg.endMs < targetCycle.endMs) continue;
+    const bonusWeeks = Math.max(0, 1 - remainingMs / WEEK_MS);
+    if (bonusWeeks >= 0.03) {
+      const entry = touchCycle(targetCycleTs, seg.plan);
+      entry.resets.push({
+        tsMs: seg.startMs,
+        kind: "upgrade",
+        fromPct: 100,
+        toPct: seg.startUsedPct,
+        bonusWeeks,
+        cycleKey: entry.cycle.key,
+      });
+    }
   }
 
   const out = new Map<string, CyclePricing>();
@@ -1205,6 +1413,7 @@ export interface SubscriptionRow {
   billing_day: number | null;
   ignored: boolean;
   note: string | null;
+  updated_at_ms?: number | null;
 }
 
 export interface RecomputeResult {
@@ -1221,6 +1430,7 @@ export interface AccountSummary {
   ignored: boolean;
   monthlyCostUsd: number | null;
   billingDay: number | null;
+  billingDayInferred?: boolean;
   currentCycle: CyclePricing | null;
   events: number;
   quotaWeeks: number;
@@ -1340,6 +1550,7 @@ function parseSubscriptions(rows: readonly Record<string, unknown>[]): Map<strin
       billing_day: r.billing_day === null || r.billing_day === undefined ? null : num(r.billing_day),
       ignored: r.ignored === true,
       note: r.note ? String(r.note) : null,
+      updated_at_ms: toMsOrNull(r.updated_at),
     });
   }
   return subs;
@@ -1394,6 +1605,15 @@ function compactEventQuotaPoints(events: readonly AttrEvent[], prevLast?: QuotaP
   return out;
 }
 
+interface ProratedSegment {
+  startMs: number;
+  endMs: number;
+  partialStartMs: number;
+  anchorDay: number;
+  tierMonthlyUsd: number;
+  proratedCostPerWeek: number;
+}
+
 function buildAccountCostFn(
   provider: string,
   sub: SubscriptionRow | null,
@@ -1404,14 +1624,17 @@ function buildAccountCostFn(
   cycles: Map<string, CyclePricing>;
   costPerWeekAt: (tsMs: number) => number | null;
   ignored: boolean;
+  upgradeSig: string;
 } {
   const mergedPoints: QuotaPoint[] = [...samples, ...eventQuotaPoints];
-  const billingDay = sub?.billing_day ?? null;
+  const sortedMerged = filterGlitchSamples(mergedPoints);
+  const segments = extractTierSegments(sortedMerged, provider);
+  const { billingDay } = resolveEffectiveBillingDay(sub?.billing_day ?? null, sub?.updated_at_ms ?? null, segments);
   const explicitPlan = sub?.plan ?? null;
   const explicitMonthlyCost = sub ? sub.monthly_cost_usd : null;
   const ignored = sub?.ignored ?? false;
 
-  const cycles = analyzeBillingCycles(mergedPoints, {
+  const cycles = analyzeBillingCycles(sortedMerged, {
     provider,
     billingDay,
     explicitMonthlyCost,
@@ -1426,9 +1649,42 @@ function buildAccountCostFn(
       ? explicitMonthlyCost
       : defaultPlanMonthlyCost(provider, fallbackPlan);
 
-  // Compact plan timeline from quota_samples so mid-cycle tier upgrades (e.g. Pro -> Max5)
-  // price historical events at the tier active when they ran instead of retroactively
-  // applying the newer tier's fee to earlier smaller quotas.
+  // Build time-prorated pricing for any pre-upgrade tier segments cut short by
+  // a higher-tier upgrade (matches Stripe/Anthropic linear proration).
+  const proratedSegments: ProratedSegment[] = [];
+  for (let i = 0; i < segments.length - 1; i++) {
+    const seg = segments[i]!;
+    const nextSeg = segments[i + 1]!;
+    if (seg.endMs === null || !nextSeg.isUpgrade) continue;
+    const tierMonthly = defaultPlanMonthlyCost(provider, seg.plan);
+    if (tierMonthly === null) continue;
+    const anchorDay = new Date(seg.startMs).getUTCDate();
+    const partialStartMs =
+      seg.endMs - seg.startMs < 28 * DAY_MS ? seg.startMs : billingCycleFor(seg.endMs - 1, anchorDay).startMs;
+    const partialCycleDays = billingCycleFor(partialStartMs, new Date(partialStartMs).getUTCDate()).days;
+    const elapsedDays = Math.max(0, (seg.endMs - partialStartMs) / DAY_MS);
+    const proratedUsd = tierMonthly * Math.min(1, elapsedDays / partialCycleDays);
+    const partialBurnedWeeks = computeBurnedWeeksInRange(
+      sortedMerged,
+      partialStartMs,
+      seg.endMs,
+      seg.resetOnStart && partialStartMs === seg.startMs,
+    );
+    const suppliedWeeks = Math.max(elapsedDays / 7, partialBurnedWeeks);
+    const proratedCostPerWeek = suppliedWeeks > 0 ? proratedUsd / suppliedWeeks : tierMonthly / (partialCycleDays / 7);
+    proratedSegments.push({
+      startMs: seg.startMs,
+      endMs: seg.endMs,
+      partialStartMs,
+      anchorDay,
+      tierMonthlyUsd: tierMonthly,
+      proratedCostPerWeek,
+    });
+  }
+
+  const latestSeg = segments.length > 0 ? segments[segments.length - 1]! : null;
+
+  // Compact plan timeline from quota_samples as a fallback for non-upgrade tier changes (e.g. downgrades).
   const planPoints: { tsMs: number; plan: string }[] = [];
   for (const s of samples) {
     const p = s.plan?.trim().toLowerCase();
@@ -1449,7 +1705,24 @@ function buildAccountCostFn(
 
   const costPerWeekAt = (tsMs: number): number | null => {
     if (ignored) return 0;
-    const cycle = billingCycleFor(tsMs, billingDay);
+    if (proratedSegments.length > 0 && tsMs < proratedSegments[proratedSegments.length - 1]!.endMs) {
+      let matched = proratedSegments[0]!;
+      for (const pseg of proratedSegments) {
+        if (tsMs < pseg.endMs) {
+          matched = pseg;
+          break;
+        }
+      }
+      if (tsMs >= matched.partialStartMs || tsMs < matched.startMs) {
+        return matched.proratedCostPerWeek;
+      }
+      const fullCycle = billingCycleFor(tsMs, matched.anchorDay);
+      return matched.tierMonthlyUsd / fullCycle.scheduledWeeks;
+    }
+    let cycle = billingCycleFor(tsMs, billingDay);
+    if (latestSeg?.isUpgrade && tsMs >= latestSeg.startMs && cycle.endMs - latestSeg.startMs <= DAY_MS && tsMs < cycle.endMs) {
+      cycle = billingCycleFor(cycle.endMs, billingDay);
+    }
     const found = cycles.get(cycle.key);
     const effectiveWeeks = found ? found.effectiveWeeks : cycle.scheduledWeeks;
     const activePlan = planAtTs(tsMs);
@@ -1463,7 +1736,8 @@ function buildAccountCostFn(
     return fallbackMonthly !== null && effectiveWeeks > 0 ? fallbackMonthly / effectiveWeeks : null;
   };
 
-  return { cycles, costPerWeekAt, ignored };
+  const upgradeSig = `${billingDay ?? ""}|${segments.map((s) => `${s.plan}:${s.startMs}:${s.endMs ?? ""}`).join(",")}`;
+  return { cycles, costPerWeekAt, ignored, upgradeSig };
 }
 
 async function applyEventCostUpdates(
@@ -1505,7 +1779,7 @@ async function applyEventCostUpdates(
 export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResult> {
   const [subRows, sampleRows, rates, eventRows] = await Promise.all([
     sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note, updated_at
       from subscriptions`,
     sql<Record<string, unknown>[]>`
       select provider, source, ts, used_pct, reset_at, plan
@@ -1696,7 +1970,7 @@ export async function deleteSubscription(sql: Db, provider: string, source: stri
 export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<AccountSummary[]> {
   const [subRows, sampleRows, eventAggRows] = await Promise.all([
     sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, updated_at
       from subscriptions`,
     sql<Record<string, unknown>[]>`
       select provider, source, ts, used_pct, reset_at, plan
@@ -1714,7 +1988,10 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       group by 1, 2`,
   ]);
 
-  const subs = new Map<string, { provider: string; source: string; plan: string | null; cost: number | null; billingDay: number | null; ignored: boolean }>();
+  const subs = new Map<
+    string,
+    { provider: string; source: string; plan: string | null; cost: number | null; billingDay: number | null; ignored: boolean; updatedAtMs: number | null }
+  >();
   const allKeys = new Map<string, { provider: string; source: string }>();
 
   for (const r of subRows) {
@@ -1728,6 +2005,7 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       cost: numOrNull(r.monthly_cost_usd),
       billingDay: r.billing_day === null ? null : num(r.billing_day),
       ignored: r.ignored === true,
+      updatedAtMs: toMsOrNull(r.updated_at),
     });
     allKeys.set(key, { provider, source });
   }
@@ -1767,7 +2045,12 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
     const sub = subs.get(key);
     const samples = samplesByAccount.get(key) ?? [];
     const agg = aggByAccount.get(key);
-    const billingDay = sub?.billingDay ?? null;
+    const segments = extractTierSegments(samples, provider);
+    const { billingDay, inferredFromUpgrade } = resolveEffectiveBillingDay(
+      sub?.billingDay ?? null,
+      sub?.updatedAtMs ?? null,
+      segments,
+    );
     const cycles = analyzeBillingCycles(samples, {
       provider,
       billingDay,
@@ -1803,6 +2086,7 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       ignored: sub?.ignored ?? false,
       monthlyCostUsd: currentCycle.monthlyCostUsd,
       billingDay,
+      billingDayInferred: inferredFromUpgrade,
       currentCycle,
       events: agg?.events ?? 0,
       quotaWeeks: agg?.quotaWeeks ?? 0,
@@ -1942,6 +2226,7 @@ interface AccountCacheState {
   source: string;
   checkpoint: AttributionCheckpoint | null;
   cycleRates: Map<string, number | null>;
+  upgradeSig: string;
   eventQuotaPoints: QuotaPoint[];
   lastEventQuotaTsMs: number;
 }
@@ -1999,7 +2284,7 @@ export class SubscriptionSyncEngine {
     const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw] = await Promise.all([
       this.fetchConfigStamp(),
       this.sql<Record<string, unknown>[]>`
-        select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note
+        select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note, updated_at
         from subscriptions`,
       this.sql<Record<string, unknown>[]>`
         select provider, source, ts, used_pct, reset_at, plan
@@ -2088,7 +2373,7 @@ export class SubscriptionSyncEngine {
       const sub = this.subs.get(key) ?? null;
       const cleanSamples = this.cleanSamplesByAccount.get(key) ?? [];
       const eventQuotaPoints = compactEventQuotaPoints(evs);
-      const { cycles, costPerWeekAt, ignored } = buildAccountCostFn(
+      const { cycles, costPerWeekAt, ignored, upgradeSig } = buildAccountCostFn(
         provider,
         sub,
         cleanSamples,
@@ -2112,6 +2397,7 @@ export class SubscriptionSyncEngine {
         source,
         checkpoint,
         cycleRates: cycleRatesOf(cycles),
+        upgradeSig,
         eventQuotaPoints,
         lastEventQuotaTsMs: evs[evs.length - 1]!.tsMs,
       });
@@ -2209,6 +2495,7 @@ export class SubscriptionSyncEngine {
           source: target.source,
           checkpoint: null,
           cycleRates: new Map(),
+          upgradeSig: "",
           eventQuotaPoints: [],
           lastEventQuotaTsMs: -Infinity,
         };
@@ -2260,7 +2547,7 @@ export class SubscriptionSyncEngine {
 
       const sub = this.subs.get(key) ?? null;
       const cleanSamples = this.cleanSamplesByAccount.get(key) ?? [];
-      const { cycles, costPerWeekAt, ignored } = buildAccountCostFn(
+      let costFn = buildAccountCostFn(
         state.provider,
         sub,
         cleanSamples,
@@ -2268,25 +2555,37 @@ export class SubscriptionSyncEngine {
         this.planByAccount.get(key) ?? null,
       );
 
-      const newCycleRates = cycleRatesOf(cycles);
+      let newCycleRates = cycleRatesOf(costFn.cycles);
       let initialCheckpoint = state.checkpoint;
-      if (initialCheckpoint !== null && cycleRatesChanged(state.cycleRates, newCycleRates)) {
-        // A mid-window or early reset changed an existing billing cycle's $/week:
-        // reload this account's full stream so earlier events in that cycle reprice cleanly.
+      if (
+        initialCheckpoint !== null &&
+        (cycleRatesChanged(state.cycleRates, newCycleRates) || state.upgradeSig !== costFn.upgradeSig)
+      ) {
+        // A mid-window reset, early reset, or tier upgrade changed cycle rates or billing anchor:
+        // reload this account's full stream so earlier events reprice cleanly.
         initialCheckpoint = null;
         tailEvents = await fetchEventsFrom(null);
         eventsChecked += tailEvents.length;
         state.eventQuotaPoints = compactEventQuotaPoints(tailEvents);
         state.lastEventQuotaTsMs = tailEvents[tailEvents.length - 1]!.tsMs;
+        costFn = buildAccountCostFn(
+          state.provider,
+          sub,
+          cleanSamples,
+          state.eventQuotaPoints,
+          this.planByAccount.get(key) ?? null,
+        );
+        newCycleRates = cycleRatesOf(costFn.cycles);
       }
       state.cycleRates = newCycleRates;
+      state.upgradeSig = costFn.upgradeSig;
 
       const group = this.planGroupOf(key, state.provider);
       const weights = this.weightsByGroup.get(group) ?? { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
       const { results, trailingIds, checkpoint } = attributeAccountEventsWithState(tailEvents, cleanSamples, {
         weights,
-        costPerWeekAt,
-        ignored,
+        costPerWeekAt: costFn.costPerWeekAt,
+        ignored: costFn.ignored,
         initial: initialCheckpoint,
         samplesAlreadyCleaned: true,
         nowMs,

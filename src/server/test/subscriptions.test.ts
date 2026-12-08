@@ -10,9 +10,12 @@ import {
   attributeAccountEvents,
   attributeAccountEventsWithState,
   billingCycleFor,
+  extractTierSegments,
   fitModelWeights,
   isPlanTierChange,
+  listSubscriptions,
   recomputeSubscriptionCosts,
+  resolveEffectiveBillingDay,
   SubscriptionSyncEngine,
   syncQuotaHistory,
   upsertSubscription,
@@ -105,11 +108,13 @@ describe("billing cycles and reset detection", () => {
     expect(upgraded.get("2026-10-15")!.bonusWeeks).toBe(0);
 
     // Plan-less event header arriving just before the quota poll after a tier upgrade (max5 -> max20)
-    // must still be recognized as a tier upgrade, while a same-tier header drop still counts as a reset.
+    // must still be recognized as a tier upgrade (no fake mid-window reset), while crediting the
+    // short first-week upgrade bonus (1 - remaining/7d) and counting real same-tier resets.
+    const upgradeTs = Date.UTC(2026, 10, 30, 23, 31, 57);
     const upgradeBeforePoll = analyzeBillingCycles(
       [
         { tsMs: Date.UTC(2026, 10, 30, 23, 28, 51), usedPct: 99, resetAtMs: reset2, plan: "max5" },
-        { tsMs: Date.UTC(2026, 10, 30, 23, 31, 57), usedPct: 0, resetAtMs: reset2, plan: null },
+        { tsMs: upgradeTs, usedPct: 0, resetAtMs: reset2, plan: null },
         { tsMs: Date.UTC(2026, 10, 30, 23, 32, 12), usedPct: 0, resetAtMs: reset2, plan: null },
         { tsMs: Date.UTC(2026, 10, 30, 23, 33, 2), usedPct: 0, resetAtMs: reset2, plan: "max20" },
         { tsMs: Date.UTC(2026, 11, 2, 10, 0, 0), usedPct: 100, resetAtMs: reset2, plan: "max20" },
@@ -117,12 +122,76 @@ describe("billing cycles and reset detection", () => {
         { tsMs: Date.UTC(2026, 11, 2, 10, 2, 0), usedPct: 0, resetAtMs: reset2, plan: null },
         { tsMs: Date.UTC(2026, 11, 2, 10, 5, 0), usedPct: 0, resetAtMs: reset2, plan: "max20" },
       ],
-      { provider: "claude", billingDay: 19, explicitMonthlyCost: null, explicitPlan: null, ignored: false },
+      { provider: "claude", billingDay: 30, explicitMonthlyCost: null, explicitPlan: null, ignored: false },
     );
-    const upCycle = upgradeBeforePoll.get("2026-11-19")!;
-    expect(upCycle.resets).toHaveLength(1);
-    expect(upCycle.bonusWeeks).toBeCloseTo(1.0, 6);
-    expect(upCycle.costPerWeek).toBeCloseTo(200 / (30 / 7 + 1.0), 6);
+    const upCycle = upgradeBeforePoll.get("2026-11-30")!;
+    const expectedUpgradeBonus = 1 - (reset2 - upgradeTs) / (7 * DAY);
+    expect(upCycle.resets.filter((r) => r.kind === "mid-window")).toHaveLength(1);
+    expect(upCycle.resets.filter((r) => r.kind === "upgrade")).toHaveLength(1);
+    expect(upCycle.bonusWeeks).toBeCloseTo(1.0 + expectedUpgradeBonus, 6);
+    expect(upCycle.costPerWeek).toBeCloseTo(200 / (30 / 7 + 1.0 + expectedUpgradeBonus), 6);
+  });
+
+  test("infers post-upgrade billing day automatically and credits short first-week bonus across midnight boundary", () => {
+    const proStart = Date.UTC(2026, 11, 3, 7, 6);
+    const max5Start = Date.UTC(2026, 11, 5, 11, 16);
+    const max20Start = Date.UTC(2026, 11, 7, 10, 37);
+    const resetAt = Date.UTC(2026, 11, 7, 21, 0); // 10.38h after max20 upgrade
+
+    const pts: QuotaPoint[] = [
+      { tsMs: proStart, usedPct: 0, resetAtMs: resetAt, plan: "pro" },
+      { tsMs: max5Start - 60_000, usedPct: 91, resetAtMs: resetAt, plan: "pro" },
+      { tsMs: max5Start, usedPct: 0, resetAtMs: resetAt, plan: "max5" },
+      { tsMs: max20Start - 60_000, usedPct: 100, resetAtMs: resetAt, plan: "max5" },
+      { tsMs: max20Start, usedPct: 0, resetAtMs: resetAt, plan: "max20" },
+      { tsMs: resetAt - 30 * 60_000, usedPct: 100, resetAtMs: resetAt, plan: "max20" },
+    ];
+    const segs = extractTierSegments(pts, "claude");
+    expect(segs).toHaveLength(3);
+    expect(segs.map((s) => [s.plan, s.isUpgrade])).toEqual([
+      ["pro", false],
+      ["max5", true],
+      ["max20", true],
+    ]);
+
+    // Billing day set BEFORE the upgrade is automatically replaced by the upgrade date (7th).
+    const beforeOverride = resolveEffectiveBillingDay(3, Date.UTC(2026, 11, 4, 0, 0), segs);
+    expect(beforeOverride).toEqual({ billingDay: 7, inferredFromUpgrade: true });
+
+    // Billing day explicitly set AFTER the upgrade wins (e.g. UTC vs local midnight adjustment).
+    const afterOverride = resolveEffectiveBillingDay(8, Date.UTC(2026, 11, 8, 12, 0), segs);
+    expect(afterOverride).toEqual({ billingDay: 8, inferredFromUpgrade: false });
+
+    // Superseded Max5 segment must NOT add its upgrade bonus to Max20's Dec 7 cycle;
+    // only Max20's own short first week (+0.938 wk) is credited.
+    const cycles = analyzeBillingCycles(pts, {
+      provider: "claude",
+      billingDay: 7,
+      explicitMonthlyCost: null,
+      explicitPlan: null,
+      ignored: false,
+    });
+    const dec7 = cycles.get("2026-12-07")!;
+    const expectedBonus = 1 - (resetAt - max20Start) / (7 * DAY);
+    expect(dec7.resets).toHaveLength(1);
+    expect(dec7.resets[0]!.kind).toBe("upgrade");
+    expect(dec7.bonusWeeks).toBeCloseTo(expectedBonus, 6);
+    expect(dec7.costPerWeek).toBeCloseTo(200 / (31 / 7 + expectedBonus), 4);
+
+    // Upgrade just before midnight UTC (Nov 14 23:56Z) with local-time billing_day=15
+    // attaches its short-week bonus to the Nov 15 cycle, not the ending Oct 15 cycle.
+    const lateUpgrade = Date.UTC(2026, 10, 14, 23, 56);
+    const nov18Reset = Date.UTC(2026, 10, 18, 7, 0);
+    const midnightCycles = analyzeBillingCycles(
+      [
+        { tsMs: Date.UTC(2026, 10, 13, 12, 0), usedPct: 95, resetAtMs: nov18Reset, plan: "max5" },
+        { tsMs: lateUpgrade, usedPct: 0, resetAtMs: nov18Reset, plan: "max20" },
+        { tsMs: Date.UTC(2026, 10, 15, 12, 0), usedPct: 50, resetAtMs: nov18Reset, plan: "max20" },
+      ],
+      { provider: "claude", billingDay: 15, explicitMonthlyCost: 200, explicitPlan: "max20", ignored: false },
+    );
+    expect(midnightCycles.get("2026-10-15")?.bonusWeeks ?? 0).toBe(0);
+    expect(midnightCycles.get("2026-11-15")!.bonusWeeks).toBeCloseTo(1 - (nov18Reset - lateUpgrade) / (7 * DAY), 6);
   });
 
   test("counts Codex early resets before the 7-day deadline while ignoring idle reset_at drifts", () => {
@@ -695,11 +764,13 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(Number(agRows[1]!.sub_cost_usd)).toBeCloseTo(0.1 * (200 / cycle.scheduledWeeks), 5);
   });
 
-  test("mid-cycle Pro -> Max5 upgrade prices pre-upgrade events at Pro ($20) and post-upgrade events at Max5 ($100)", async () => {
+  test("mid-cycle Pro -> Max5 -> Max20 upgrade ladder prorates pre-upgrade tiers, infers billing day, and credits short first-week bonus", async () => {
     const now = Date.now();
-    const baseSec = Math.floor((now - HOUR) / 1000) * 1000;
-    const reset = baseSec + 5 * DAY;
-    const upgradeAt = baseSec + 30_000;
+    // 2 days on Pro -> 2 days on Max5 -> upgraded to Max20 with 12h remaining before weekly reset.
+    const max20At = Math.floor((now - 2 * HOUR) / 1000) * 1000;
+    const max5At = max20At - 2 * DAY;
+    const proAt = max5At - 2 * DAY;
+    const reset = max20At + 12 * HOUR;
 
     proxy.quotaHistory = {
       enabled: true,
@@ -713,20 +784,23 @@ describe("end-to-end subscription sync, board and CLI", () => {
           provider: "claude",
           label: "upgraded@example.com",
           email: "upgraded@example.com",
-          plan: "max5",
+          plan: "max20",
           plans: [
-            [baseSec - 60_000, "pro"],
-            [upgradeAt, "max5"],
+            [proAt, "pro"],
+            [max5At, "max5"],
+            [max20At, "max20"],
           ],
           windows: [
             {
               id: "seven_day",
               period_seconds: 604800,
               points: [
-                [baseSec - 60_000, 0, reset],
-                [baseSec + 10_000, 100, reset],
-                [upgradeAt, 0, reset],
-                [upgradeAt + 10_000, 50, reset],
+                [proAt, 0, reset],
+                [max5At - 60_000, 90, reset],
+                [max5At, 0, reset],
+                [max20At - 60_000, 100, reset],
+                [max20At, 0, reset],
+                [max20At + 30 * 60_000, 50, reset],
               ],
             },
           ],
@@ -741,39 +815,57 @@ describe("end-to-end subscription sync, board and CLI", () => {
     });
 
     await insertEvents(db.sql, [
-      // Pre-upgrade on Pro: burns 100% of a Pro week
+      // Pre-upgrade on Pro: burns 90% of a Pro week across 2 days
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(baseSec + 10_000), apiKey: KEY_ADA, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(1.0) }))!,
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(max5At - 60_000), apiKey: KEY_ADA, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(0.9) }))!,
         event_id: "pre-upgrade-pro",
       },
-      // Post-upgrade on Max5: burns 50% of a Max5 week
+      // Pre-upgrade on Max5: burns 100% of a Max5 week across 2 days
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(upgradeAt + 10_000), apiKey: KEY_BOB, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(0.5) }))!,
-        event_id: "post-upgrade-max5",
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(max20At - 60_000), apiKey: KEY_ADA, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(1.0) }))!,
+        event_id: "pre-upgrade-max5",
+      },
+      // Post-upgrade on Max20: burns 50% of a Max20 week with 12h left to reset
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(max20At + 30 * 60_000), apiKey: KEY_BOB, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(0.5) }))!,
+        event_id: "post-upgrade-max20",
       },
     ]);
 
+    // Simulate an older billing_day configured BEFORE the upgrades (e.g. when Pro was first bought).
+    const oldBillingDay = new Date(proAt).getUTCDate();
+    await db.sql`
+      insert into subscriptions (provider, source, billing_day, updated_at)
+      values ('claude', 'upgraded@example.com', ${oldBillingDay}, ${new Date(proAt + 60_000).toISOString()})`;
+
     const client = new ProxyClient(proxy.url, proxy.managementKey);
     await syncQuotaHistory(db.sql, client);
+    await recomputeSubscriptionCosts(db.sql);
 
-    // Setting --billing-day alone keeps automatic plan pricing across tiers.
-    const billingDay = new Date(baseSec).getUTCDate();
-    const setRes = await cli(["subscriptions", "set", "claude", "upgraded@example.com", "--billing-day", String(billingDay)]);
-    expect(setRes.code).toBe(0);
-    expect(setRes.stdout).toContain("auto plan default");
+    // Billing day should automatically infer the latest upgrade date (max20At).
+    const inferredDay = new Date(max20At).getUTCDate();
+    const list = await listSubscriptions(db.sql, now);
+    const acc = list.find((a) => a.source === "upgraded@example.com")!;
+    expect(acc.billingDay).toBe(inferredDay);
+    expect(acc.billingDayInferred).toBe(true);
 
-    const cycle = billingCycleFor(baseSec, billingDay);
+    const proCycleDays = billingCycleFor(proAt, new Date(proAt).getUTCDate()).days;
+    const max5CycleDays = billingCycleFor(max5At, new Date(max5At).getUTCDate()).days;
+    const max20Cycle = billingCycleFor(max20At, inferredDay);
+    const shortWeekBonus = 1 - (reset - max20At) / (7 * DAY);
+
     const rows = await db.sql<{ event_id: string; quota_weeks: string | null; sub_cost_usd: string | null }[]>`
       select event_id, quota_weeks, sub_cost_usd from events
       where provider = 'claude' and source = 'upgraded@example.com'
       order by ts asc`;
-    expect(rows).toHaveLength(2);
-    expect(rows[0]!.event_id).toBe("pre-upgrade-pro");
-    expect(rows[1]!.event_id).toBe("post-upgrade-max5");
-    // Pre-upgrade Pro event: 1.0 wk * ($20 / scheduledWeeks)
-    expect(Number(rows[0]!.sub_cost_usd)).toBeCloseTo(1.0 * (20 / cycle.scheduledWeeks), 5);
-    // Post-upgrade Max5 event: 0.5 wk * ($100 / scheduledWeeks)
-    expect(Number(rows[1]!.sub_cost_usd)).toBeCloseTo(0.5 * (100 / cycle.scheduledWeeks), 5);
+    expect(rows).toHaveLength(3);
+    expect(rows.map((r) => r.event_id)).toEqual(["pre-upgrade-pro", "pre-upgrade-max5", "post-upgrade-max20"]);
+    // Pro (2d prorated): exact cash = 2 / proCycleDays * $20
+    expect(Number(rows[0]!.sub_cost_usd)).toBeCloseTo((2 / proCycleDays) * 20, 4);
+    // Max5 (2d prorated): exact cash = 2 / max5CycleDays * $100
+    expect(Number(rows[1]!.sub_cost_usd)).toBeCloseTo((2 / max5CycleDays) * 100, 4);
+    // Max20 (50% of short first week): 0.5 * ($200 / (scheduledWeeks + shortWeekBonus))
+    expect(Number(rows[2]!.sub_cost_usd)).toBeCloseTo(0.5 * (200 / (max20Cycle.scheduledWeeks + shortWeekBonus)), 4);
   });
 
   test("ignores transient single-poll reset_at glitch that snaps back to prior window", () => {
