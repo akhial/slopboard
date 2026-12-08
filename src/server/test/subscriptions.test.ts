@@ -103,6 +103,26 @@ describe("billing cycles and reset detection", () => {
       { provider: "claude", billingDay: 15, explicitMonthlyCost: 200, explicitPlan: null, ignored: false },
     );
     expect(upgraded.get("2026-10-15")!.bonusWeeks).toBe(0);
+
+    // Plan-less event header arriving just before the quota poll after a tier upgrade (max5 -> max20)
+    // must still be recognized as a tier upgrade, while a same-tier header drop still counts as a reset.
+    const upgradeBeforePoll = analyzeBillingCycles(
+      [
+        { tsMs: Date.UTC(2026, 10, 30, 23, 28, 51), usedPct: 99, resetAtMs: reset2, plan: "max5" },
+        { tsMs: Date.UTC(2026, 10, 30, 23, 31, 57), usedPct: 0, resetAtMs: reset2, plan: null },
+        { tsMs: Date.UTC(2026, 10, 30, 23, 32, 12), usedPct: 0, resetAtMs: reset2, plan: null },
+        { tsMs: Date.UTC(2026, 10, 30, 23, 33, 2), usedPct: 0, resetAtMs: reset2, plan: "max20" },
+        { tsMs: Date.UTC(2026, 11, 2, 10, 0, 0), usedPct: 100, resetAtMs: reset2, plan: "max20" },
+        // Real mid-window reset observed first via plan-less event header, confirmed same-tier by poll.
+        { tsMs: Date.UTC(2026, 11, 2, 10, 2, 0), usedPct: 0, resetAtMs: reset2, plan: null },
+        { tsMs: Date.UTC(2026, 11, 2, 10, 5, 0), usedPct: 0, resetAtMs: reset2, plan: "max20" },
+      ],
+      { provider: "claude", billingDay: 19, explicitMonthlyCost: null, explicitPlan: null, ignored: false },
+    );
+    const upCycle = upgradeBeforePoll.get("2026-11-19")!;
+    expect(upCycle.resets).toHaveLength(1);
+    expect(upCycle.bonusWeeks).toBeCloseTo(1.0, 6);
+    expect(upCycle.costPerWeek).toBeCloseTo(200 / (30 / 7 + 1.0), 6);
   });
 
   test("counts Codex early resets before the 7-day deadline while ignoring idle reset_at drifts", () => {

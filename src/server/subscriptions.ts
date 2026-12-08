@@ -31,6 +31,8 @@ const EARLY_RESET_MARGIN_MS = HOUR_MS;
 const STALE_POST_RESET_MS = 60_000;
 /** Max span of a transient wrong-pool / phantom-reset glitch before the real window resumes. */
 const GLITCH_REVERT_WINDOW_MS = 45 * 60_000;
+/** Max lag between a plan-less event header showing a tier-upgrade drop and the next quota poll carrying the new plan. */
+const TIER_CHANGE_LOOKAHEAD_MS = 15 * 60_000;
 /** Maximum pull range accepted by CLIProxyAPI /v8/management/quota/history. */
 const PROXY_HISTORY_MAX_DAYS = 45;
 /** Overlap window on incremental quota history syncs (avoids re-upserting 48h of unchanged rows every 5m). */
@@ -253,6 +255,17 @@ export function filterGlitchSamples<T extends QuotaPoint>(points: readonly T[]):
   return out;
 }
 
+function nextKnownPlan(points: readonly QuotaPoint[], index: number, maxLookaheadMs: number): string {
+  const curTs = points[index]!.tsMs;
+  for (let j = index + 1; j < points.length; j++) {
+    const nxt = points[j]!;
+    if (nxt.tsMs - curTs > maxLookaheadMs) break;
+    const pl = nxt.plan?.trim().toLowerCase();
+    if (pl) return pl;
+  }
+  return "";
+}
+
 /**
  * Resolves the effective plan for a point, preferring specific tiers (`max20`,
  * `max5`) over the legacy generic `"max"` label when later samples clarified it.
@@ -325,7 +338,9 @@ export function analyzeBillingCycles(
 
     const raAdvanced = curResetAtMs !== null && p.resetAtMs !== null && p.resetAtMs > curResetAtMs + RESET_MERGE_MS;
     const drop = hw !== null ? hw - p.usedPct : 0;
-    const tierChanged = isPlanTierChange(lastPlan, pPlan);
+    const inferredPlan =
+      pPlan || (drop >= RESET_DROP_THRESHOLD && lastPlan ? nextKnownPlan(sorted, i, TIER_CHANGE_LOOKAHEAD_MS) : "");
+    const tierChanged = isPlanTierChange(lastPlan, inferredPlan);
 
     if (raAdvanced) {
       if (drop >= RESET_DROP_THRESHOLD && !tierChanged && curResetAtMs !== null && p.tsMs < curResetAtMs - EARLY_RESET_MARGIN_MS) {
@@ -345,6 +360,7 @@ export function analyzeBillingCycles(
       }
       hw = p.usedPct;
       curResetAtMs = p.resetAtMs;
+      if (tierChanged && !pPlan) lastPlan = inferredPlan;
     } else if (hw !== null && drop >= RESET_DROP_THRESHOLD) {
       if (!isTransientDrop(sorted, i, hw)) {
         if (!tierChanged) {
@@ -357,6 +373,8 @@ export function analyzeBillingCycles(
             bonusWeeks: drop / 100,
             cycleKey: entry.cycle.key,
           });
+        } else if (!pPlan) {
+          lastPlan = inferredPlan;
         }
         lastMidResetAtMs = p.tsMs;
         lastPreResetHw = hw;
