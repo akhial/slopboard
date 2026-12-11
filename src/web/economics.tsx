@@ -2,7 +2,6 @@
 // subscription spend), effective token pricing, output tokens per dollar, and typical thread cost.
 
 import type { Board, ModelRow, ProviderEconomics } from "../shared/api.ts";
-import { Cutout } from "./art.tsx";
 import { providerLabel, rangeInfo } from "./data.ts";
 import { compact, full, pct, usd } from "./format.ts";
 import { SectionHead } from "./ui.tsx";
@@ -21,24 +20,19 @@ function fmtPerMillion(n: number): string {
   return usd(n);
 }
 
-const CARD_FILLS = ["lime", "purple", "white"] as const;
-
 function ProviderCard({
   row,
-  index,
   maxMult,
   bestSubsidyProvider,
   bestOutputProvider,
   isSub,
 }: {
   row: ProviderEconomics;
-  index: number;
   maxMult: number;
   bestSubsidyProvider: string | null;
   bestOutputProvider: string | null;
   isSub: boolean;
 }) {
-  const fill = CARD_FILLS[index % CARD_FILLS.length]!;
   const label = providerLabel(row.provider);
   const barPct =
     row.subsidyMultiplier !== null && maxMult > 0
@@ -49,7 +43,7 @@ function ProviderCard({
 
   return (
     <article
-      className={`econ-card wonk fill-${fill}`}
+      className="econ-card"
       data-provider={row.provider}
       aria-label={`${label} bang-for-buck`}
     >
@@ -193,7 +187,9 @@ function ModelEconRow({ m }: { m: ModelRow }) {
 
 export function Economics({ board }: { board: Board }) {
   const providers = board.providerEconomics;
-  if (providers.length === 0) return null;
+  const { costUsd, listCostUsd } = board.totals;
+  const unpriced = board.models.filter((m) => !m.priced);
+  if (!providers.length && !board.totals.requests) return null;
 
   const isSub = board.costMode === "subscription";
   const info = rangeInfo(board.range);
@@ -229,25 +225,29 @@ export function Economics({ board }: { board: Board }) {
     .slice(0, 8);
 
   return (
-    <section className="economics panel has-art" aria-labelledby="economics-title">
-      <Cutout name="coin-stack" className="panel-art" />
+    <section className="economics panel" aria-labelledby="economics-title">
       <SectionHead
         id="economics-title"
-        title="Bang for"
-        mark="buck"
+        title={isSub ? "Subscription spend" : "API list value"}
         note={
-          isSub
-            ? `How much API list value each flat subscription delivered ${info.phrase}, plus effective token cost and typical thread spend.`
-            : `Public API list value by provider ${info.phrase}. Configure subscriptions to see subsidization multipliers.`
+          <>
+            <b>{costUsd === null ? "Unpriced" : usd(costUsd)}</b> {info.phrase}
+            {isSub && listCostUsd !== null && <> · {usd(listCostUsd)} at API list rates</>}
+            {unpriced.length > 0 && <> · Unpriced models excluded from totals ({unpriced.map((m) => m.displayName).join(", ")})</>}
+          </>
         }
       />
 
+      <p className="econ-note">
+        {isSub
+          ? "Spend is based on each account’s billing cycle and measured quota use. Multipliers compare API prices with spend where both are known."
+          : "These estimates use public rates. Your subscription bill may differ."}
+      </p>
       <div className="econ-cards">
-        {providers.map((row, i) => (
+        {providers.map((row) => (
           <ProviderCard
             key={row.provider}
             row={row}
-            index={i}
             maxMult={maxMult}
             bestSubsidyProvider={bestSubsidyProvider}
             bestOutputProvider={bestOutputProvider}

@@ -1,8 +1,8 @@
 // Per-user real spend per calendar month on the main board.
-// Every suspect row and month cell clicks through to that suspect's dedicated detail page.
+// Every developer row and month cell clicks through to that developer's dedicated detail page.
 
 import type { Board, MonthlyPersonSpend } from "../shared/api.ts";
-import { Cutout, Icon } from "./art.tsx";
+import { Icon } from "./art.tsx";
 import { go, personHref } from "./data.ts";
 import { compact, full, monthLabel, usd } from "./format.ts";
 import { Avatar, castOf, personStyle, SectionHead } from "./ui.tsx";
@@ -110,16 +110,14 @@ export function MonthlySpend({ board }: { board: Board }) {
   const showTotalCol = months.length >= 2;
 
   return (
-    <section className="monthly panel has-art" aria-labelledby="monthly-title">
-      <Cutout name="receipt" className="panel-art" />
+    <section className="monthly panel" aria-labelledby="monthly-title">
       <SectionHead
         id="monthly-title"
-        title="Monthly"
-        mark="tab"
+        title="Monthly spend"
         note={
           isSub
-            ? "Per-user real subscription spend by calendar month, regardless of the range above. Click any suspect or month cell to open their full usage page."
-            : "Per-user public API list value by calendar month, regardless of the range above. Click any suspect or month cell to open their full usage page."
+            ? "Subscription spend across all months. Select a developer or month to see their report."
+            : "API list value across all months. Select a developer or month to see their report."
         }
       />
 
@@ -153,7 +151,7 @@ export function MonthlySpend({ board }: { board: Board }) {
           <thead>
             <tr>
               <th scope="col" className="monthly-col-who">
-                Suspect
+                Developer
               </th>
               {months.map((m) => (
                 <th key={m.month} scope="col" className="monthly-col-num">
@@ -177,7 +175,7 @@ export function MonthlySpend({ board }: { board: Board }) {
                 <tr key={id} className={ghost ? "is-ghost" : undefined} style={personStyle(id)}>
                   <th scope="row" className="monthly-col-who">
                     <a href={personHref(id)} onClick={go} className="monthly-who-link" title={`Open ${name}'s full usage report`}>
-                      <Avatar id={id} name={name} ghost={ghost} className="monthly-avatar" />
+                      <Avatar id={id} ghost={ghost} className="monthly-avatar" />
                       <span className="monthly-who-text">
                         <b>{name}</b>
                         {ghost ? <small>unclaimed</small> : <small>view details</small>}

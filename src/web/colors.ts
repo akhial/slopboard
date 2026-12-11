@@ -1,20 +1,14 @@
 // One colour per person, the same in every chart.
 //
-// The colour is derived from the person's id: a hash picks a slot in a palette of flat, loud
-// accents (the board's lime and purple plus pink, orange, blue, teal and yellow) that stay
-// distinct next to each other and keep dark text readable, in light and dark mode alike. With a
-// handful of people two ids often hash to the same slot, so a clash moves the later id
-// (alphabetically) to the next free slot, and the outcome is remembered in localStorage so
-// nobody changes colour when the set of people differs between ranges.
-
+// Hash the id into a palette, resolve clashes and remember slots across ranges.
 const PALETTE = [
-  "#d8ff54", // lime
-  "#c575f8", // purple
-  "#ff5db1", // pink
-  "#ff9f43", // orange
-  "#7cc4ff", // blue
-  "#3ee0b5", // teal
-  "#ffe45c", // yellow
+  "#f4522b", // vermilion
+  "#4384ed", // blue
+  "#8761d9", // violet
+  "#12ac85", // jade
+  "#e6991d", // amber
+  "#df5982", // pink
+  "#36afc7", // cyan
 ] as const;
 
 /** The unassigned "shared" bucket is never a palette colour. */
@@ -113,12 +107,4 @@ export function dealOut<T>(ids: readonly string[], options: readonly T[]): Map<s
     if (option !== undefined) dealt.set(id, option);
   }
   return dealt;
-}
-
-export function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
-  const first = words[0] ?? "?";
-  const second = words[1];
-  if (second) return ((first[0] ?? "") + (second[0] ?? "")).toUpperCase();
-  return first.slice(0, 2).toUpperCase();
 }

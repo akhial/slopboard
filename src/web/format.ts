@@ -22,6 +22,11 @@ export function compact(n: number): string {
   return sign + v.toFixed(digits) + UNITS[unit];
 }
 
+/** Keep request counts exact until the thousands separators crowd the column. */
+export function count(n: number): string {
+  return n < 100_000 ? full(n) : compact(n);
+}
+
 /** Full number with thousands separators, for tooltips. */
 export function full(n: number): string {
   return Math.round(n).toLocaleString("en-US");

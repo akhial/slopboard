@@ -5,7 +5,6 @@ import type { KeyboardEvent } from "react";
 import type { Board, HeatCell } from "../shared/api.ts";
 import { colourOf } from "./colors.ts";
 import { clockFor, compact, full, hourLabel, WEEKDAYS } from "./format.ts";
-import { Cutout } from "./art.tsx";
 import { castOf, personStyle, SectionHead, useSize } from "./ui.tsx";
 
 /** Smallest "round" number at or above the value, so the axis ends on a readable label. */
@@ -86,11 +85,11 @@ export function Timeline({ board }: { board: Board }) {
   const tipRows = active === null ? [] : visible.map((id) => ({ id, value: at(id, active) })).filter((r) => r.value > 0).sort((a, b) => b.value - a.value);
   const tipX = active === null ? 0 : pad.left + step * (active + 0.5);
   const tipSide = tipX > width / 2 ? "left" : "right";
+  const dockTip = width < rem * 27;
 
   return (
-    <section className="timeline panel has-art" aria-labelledby="timeline-title">
-      <Cutout name="hand-coin" className="panel-art" />
-      <SectionHead id="timeline-title" title="Damage over" mark="time" note={`Tokens per ${unit}, stacked by suspect. ${unit === "hour" ? "The current hour is still unfolding." : "Today is still unfolding."}`} />
+    <section className="timeline panel" aria-labelledby="timeline-title">
+      <SectionHead id="timeline-title" title="Token traffic" note={`Tokens per ${unit}, stacked by developer. ${unit === "hour" ? "The current hour is still unfolding." : "Today is still unfolding."}`} />
       <div className="legend" role="group" aria-label="Show or hide people">
         {ids.map((id) => (
           <button key={id} type="button" className="legend-chip" style={personStyle(id)} aria-pressed={!hidden.has(id)} onClick={() => toggle(id)} title={hidden.has(id) ? "Put back on the chart" : "Hide from chart"}>
@@ -157,7 +156,8 @@ export function Timeline({ board }: { board: Board }) {
         )}
         {!anything && width > 0 ? <p className="chart-empty">Flatline. The bars will appear the second someone caves.</p> : null}
         {active !== null && activeIso ? (
-          <div className={`tip tip-${tipSide}`} style={tipSide === "right" ? { left: tipX } : { right: width - tipX }} role="status">
+          <div className={dockTip ? "tip tip-docked" : `tip tip-${tipSide}`}
+            style={dockTip ? undefined : tipSide === "right" ? { left: tipX } : { right: width - tipX }} role="status">
             <p className="tip-title">{long(activeIso)}</p>
             {tipRows.length > 0 ? (
               <ul>
@@ -221,9 +221,8 @@ export function Heatmap({ board }: { board: Board }) {
   const shown = picked ?? peakKey;
   const hoursRow = Array.from({ length: 24 }, (_, h) => h);
   return (
-    <section className="heat panel has-art" aria-labelledby="heat-title">
-      <Cutout name="alarm-clock" className="panel-art" />
-      <SectionHead id="heat-title" title="Hours of" mark="weakness" note={`Tokens by weekday and hour over the last 28 days, regardless of range. ${board.timezone} time.`} />
+    <section className="heat panel" aria-labelledby="heat-title">
+      <SectionHead id="heat-title" title="Activity by hour" note={`Tokens by weekday and hour over the last 28 days, regardless of range. ${board.timezone} time.`} />
       <div className="heat-grid" role="img" aria-label={peakKey !== null ? `Heatmap of tokens by weekday and hour. Busiest slot, ${describe(peakKey)}.` : "Heatmap of tokens by weekday and hour. No traffic in the last 28 days."} onPointerLeave={() => setPicked(null)}>
         <span className="heat-band band-night" aria-hidden="true">
           bad decisions

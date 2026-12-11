@@ -220,8 +220,7 @@ export function PoolStrip({ board }: { board: Board }) {
     <section className="pools" aria-labelledby="pools-title">
       <SectionHead
         id="pools-title"
-        title="Fuel in the"
-        mark="tanks"
+        title="Weekly quota"
         note="Live weekly quota left across the shared pool, and how fast we're burning through it right now."
       />
       <div className={`pool-grid count-${Math.min(3, board.pools.length)}`}>

@@ -1,8 +1,10 @@
-![Slopboard: the leader's card, the week's total and the team's numbers](docs/board.png)
+![Slopboard showing the race leader, team totals and sortable standings with sample data](docs/board.png)
 
 Slopboard is a usage leaderboard for a small team sharing AI coding subscriptions through one [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) proxy.
 
 It tracks who used the most tokens (the small chunks of text AI models read and write), on which model, in which conversation thread, with how many subagents (helper sessions started by a main session), and at what time of day.
+
+Expand a row for a quick breakdown, including columns hidden on [mobile](docs/mobile.png), or select a name for the full report. The **Compact leaderboard** button beside the filters hides the banner and shortens the rows. Your browser remembers this choice. **Usage**, **Spending** and **Awards** keep your date range and provider filters as you switch between reports.
 
 Every attempt sent to an AI provider is saved as its own database row, and you can query all of it with SQL (the standard language for searching databases).
 
@@ -246,6 +248,10 @@ count(distinct trace_id) - count(distinct trace_id) filter (where not failed)   
 - **API keys.** Slopboard stores only SHA-256 hashes of client API keys, never the plaintext keys, and strips plaintext keys out of `events.raw`. Keep in mind the proxy auth rules under [Important rules before changing keys](#important-rules-before-changing-keys): adding the first key turns auth on for everyone (`--first-key`), and removing the last key opens the proxy to anyone who can reach it (`--force`).
 
 ## Development
+
+To work on the UI with sample data, run `bun install` and `bun --hot src/web/dev-server.ts`, then open [localhost:4173](http://localhost:4173). This runs without Postgres or a proxy.
+
+For the full stack and test suite, use the following commands.
 
 ```bash
 bun install

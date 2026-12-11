@@ -1,292 +1,156 @@
-// Headline numbers for the whole team: the big total and what it is made of, the black slab of
-// team numbers, and the donut of who is to blame.
+import type { CSSProperties } from "react";
+import type { Board } from "../shared/api.ts";
+import { Icon } from "./art.tsx";
+import { colourOf } from "./colors.ts";
+import { go, hrefFor, personHref, rangeInfo } from "./data.ts";
+import { compact, count, full, pct, usd } from "./format.ts";
+import race from "./race.webp";
+import { Avatar, contenders, Num, personStyle, SplitBar, SplitLegend } from "./ui.tsx";
 
-import type { ReactNode } from "react";
-import type { Board, RangeKey } from "../shared/api.ts";
-import { Burst, Cutout, Doodle, Icon, IconDisc, Ticket, TornNote } from "./art.tsx";
-import type { CutoutName, IconName } from "./art.tsx";
-import { colourOf, initials } from "./colors.ts";
-import { go, personHref, rangeInfo } from "./data.ts";
-import { compact, full, pct, usd } from "./format.ts";
-import { taglineFor } from "./masthead.tsx";
-import { Num, TOKEN_KINDS, personStyle } from "./ui.tsx";
-
-function mood(tokensPerMinute: number): string {
-  if (tokensPerMinute <= 0) return "Dead silence. Somebody might actually be typing.";
-  if (tokensPerMinute < 20_000) return "Light poking. Barely warming the GPUs.";
-  if (tokensPerMinute < 150_000) return "Cruising altitude. Nobody's reading the diffs.";
-  if (tokensPerMinute < 600_000) return "Full industrial slop production.";
-  return "Datacenter cooling fans audible from here.";
-}
-
-/** How many bars of the five-bar gauge to light, on a log scale from 1K to 10M tokens a minute. */
-function gaugeLevel(tokensPerMinute: number): number {
-  if (tokensPerMinute <= 0) return 0;
-  return Math.max(1, Math.min(5, Math.ceil(Math.log10(tokensPerMinute) - 2)));
-}
-
-/** The question the slab asks, with the range as its scribbled ending. */
-const WHEN: Record<RangeKey, string> = { today: "today?", "7d": "this week?", "30d": "this month?", all: "so far?" };
-
-/** The complete works run to roughly 885,000 words, at about 1.3 tokens a word. */
-const SHAKESPEARE = 1_180_000;
-
-const KIND_ICONS: Record<(typeof TOKEN_KINDS)[number]["key"], IconName> = { input: "down", cacheRead: "recycle", cacheWrite: "pencil", output: "up" };
-
-/** The big number and what it is made of. */
-export function HeroMain({ board }: { board: Board }) {
-  const t = board.totals;
-  const info = rangeInfo(board.range);
-  const shakespeares = Math.round(t.tokens.total / SHAKESPEARE);
-  const cachedMostly = t.tokens.total > 0 && t.tokens.cacheRead / t.tokens.total >= 0.5;
-  const sum = t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite + t.tokens.output;
+export function Leader({ board }: { board: Board }) {
+  const [leader] = contenders(board);
+  if (!leader) return null;
+  const share = leader.tokens.total / board.totals.tokens.total;
   return (
-    <section className="hero" aria-labelledby="hero-title">
-      <div className="balance">
-        <div className="balance-main">
-          <h2 className="balance-label" id="hero-title">
-            Compute incinerated {info.phrase}
-            <Icon name="eye" />
-          </h2>
-          <p className="balance-number">
-            <Num value={t.tokens.total} />
-            <span className="balance-unit">tokens</span>
-          </p>
-          {t.tokens.total >= SHAKESPEARE ? (
-            <p className="balance-sub">
-              {shakespeares <= 1 ? (
-                <>Roughly the complete works of Shakespeare, once over</>
-              ) : (
-                <>
-                  The complete works of Shakespeare, <b>{full(shakespeares)}</b> times over
-                </>
-              )}
-              {cachedMostly ? ", mostly re-reading the same file from cache like it might have changed." : ", and not a single sonnet to show for it."}
-            </p>
-          ) : null}
+    <a className="leader" href={personHref(leader.id)} onClick={go} title={`Open ${leader.name}’s usage report`}>
+      <img src={race} alt="" fetchPriority="high" />
+      <div className="leader-content">
+        <div className="leader-label">
+          <span>
+            <Icon name="trophy" />
+            Race leader
+          </span>
+          <i className="checks" aria-hidden="true" />
         </div>
-        <TornNote className="balance-note">
-          {taglineFor(board)}
-          <Doodle name="ticks" />
-        </TornNote>
-      </div>
-      <ul className="kinds">
-        {TOKEN_KINDS.map((k) => {
-          const share = sum > 0 ? t.tokens[k.key] / sum : 0;
-          return (
-            <li key={k.key} className={`kind kind-${k.key}`} title={`${k.hint}: ${full(t.tokens[k.key])}`}>
-              <Icon name={KIND_ICONS[k.key]} />
-              <span className="kind-label">{k.label}</span>
-              <b>
-                <Num value={t.tokens[k.key]} />
-              </b>
-              <small>{sum > 0 ? pct(share) : "–"}</small>
-              <i className="kind-bar" aria-hidden="true">
-                <i className={`seg-${k.key}`} style={{ width: `${Math.max(share > 0 ? 3 : 0, share * 100)}%` }} />
-              </i>
-            </li>
-          );
-        })}
-      </ul>
-      {t.tokens.reasoning > 0 ? (
-        <p className="hero-foot">
-          {compact(t.tokens.reasoning)} of the output ({pct(t.tokens.output > 0 ? t.tokens.reasoning / t.tokens.output : 0)}) was the models arguing with themselves before answering.
+        <p className="leader-name" style={{ "--letters": Math.max(1, Array.from(leader.name).length) } as CSSProperties}>
+          <span>{leader.name}</span>
+          <Icon name="open" />
         </p>
-      ) : null}
-    </section>
+        <p className="leader-stats">
+          <span>
+            <b>
+              <Num value={leader.tokens.total} />
+            </b>{" "}
+            tokens
+          </span>
+          <span>
+            <b>{pct(share)}</b> of team
+          </span>
+          <span>
+            <Icon name="flame" />
+            <b>{leader.streakDays}d</b> streak
+          </span>
+        </p>
+      </div>
+    </a>
   );
 }
 
-interface TileSpec {
-  key: string;
-  icon: IconName;
-  title: string;
-  fill: "lime" | "white" | "purple";
-  number: ReactNode;
-  note: ReactNode;
-  art: ReactNode;
-  extra?: ReactNode;
-}
-
-function art(name: CutoutName, decor: ReactNode = null) {
-  return (
-    <div className="tile-art" aria-hidden="true">
-      {decor}
-      <Cutout name={name} />
-    </div>
-  );
-}
-
-/** The team's numbers, as a stack of loud cards on a black slab. */
-export function Tiles({ board }: { board: Board }) {
+export function TeamStats({ board }: { board: Board }) {
   const t = board.totals;
-  // The server counts the people who actually sent something. A key alone is not a mouth.
-  const mouths = t.people;
-  const sharedActive = board.people.some((p) => p.unassigned && p.requests > 0);
-  const benched = board.people.filter((p) => !p.unassigned && p.requests === 0).length;
-  const unpriced = board.models.filter((m) => !m.priced);
-  const failedShare = t.requests > 0 ? t.failedRequests / t.requests : 0;
-  const level = gaugeLevel(t.tokensPerMinuteNow);
   const isSub = board.costMode === "subscription";
+  const unpriced = board.models.filter((m) => !m.priced);
   const cost = t.costUsd === null && t.tokens.total === 0 ? 0 : t.costUsd;
-  const listCost = t.listCostUsd;
-  const tiles: TileSpec[] = [
+  const priceNote = isSub
+    ? `Subscription spend · ${t.listCostUsd !== null ? usd(t.listCostUsd) + " at API rates" : "API value unknown"}`
+    : "Estimated API list value. No charge.";
+  const metrics = [
     {
-      key: "burn",
-      icon: "flame",
-      title: "Burn rate",
-      fill: "lime",
-      number: (
+      icon: "layers",
+      label: "Total tokens",
+      value: <Num value={t.tokens.total} />,
+      hint: `${full(t.tokens.total)} tokens across ${t.people} active people`,
+    },
+    {
+      icon: "gauge",
+      label: "Burn rate",
+      value: (
         <>
           <Num value={t.tokensPerMinuteNow} />
-          <span className="tile-unit">tokens / min</span>
+          <small>tok/min</small>
         </>
       ),
-      note: mood(t.tokensPerMinuteNow),
-      art: art("match", <Doodle name="ticks" className="d-ink" />),
-      extra: (
-        <span className={`gauge level-${level}`} aria-hidden="true">
-          {[1, 2, 3, 4, 5].map((n) => (
-            <i key={n} className={n <= level ? "on" : ""} />
-          ))}
-        </span>
-      ),
+      hint: "Tokens per minute over the last 10 minutes",
     },
     {
-      key: "invoice",
-      icon: "receipt",
-      title: isSub ? "Actual spend" : "Fake invoice",
-      fill: "white",
-      number: cost === null ? <span className="unpriced">unpriced</span> : <Num value={cost} format={usd} />,
-      note: (
-        <>
-          {isSub
-            ? cost === null
-              ? "No subscription quota data for these models."
-              : listCost !== null && listCost > cost
-                ? `Real subscription quota burned (${usd(listCost)} at API list).`
-                : "Real subscription quota burned."
-            : cost === null
-              ? "No public list price known for these models."
-              : "List price. Flat-rate plans mean $0 billed."}
-          {t.costUsd !== null && unpriced.length > 0 ? (
-            <span title={`${isSub ? "Not metered by subscription quota" : "No public list price known for"}: ${unpriced.map((m) => m.displayName).join(", ")}`}>
-              {" "}
-              {unpriced.length} {unpriced.length === 1 ? "model" : "models"} {isSub ? "unmetered" : "unpriced"}.
-            </span>
-          ) : null}
-        </>
-      ),
-      art: art(
-        "receipt",
-        <span className="scribble-note">
-          {isSub ? "real money" : "not a bill"}
-          <Doodle name="oval" />
-        </span>,
-      ),
+      icon: "coin",
+      label: isSub ? "Spend" : "API value",
+      value: cost === null ? <span className="unpriced">Unpriced</span> : <Num value={cost} format={usd} />,
+      hint: priceNote + (unpriced.length ? ` · Unpriced: ${unpriced.map((m) => m.displayName).join(", ")}` : ""),
+      view: "spending",
     },
     {
-      key: "requests",
-      icon: "megaphone",
-      title: "Requests",
-      fill: "purple",
-      number: <Num value={t.requests} />,
-      note: t.failedRequests > 0 ? `${full(t.failedRequests)} went down in flames (${pct(failedShare)}).` : t.requests > 0 ? "Zero failures. Suspiciously competent." : "Not a single prompt sent.",
-      art: art("megaphone", <Doodle name="ticks" className="d-lime" />),
+      icon: "requests",
+      label: "Requests",
+      value: <Num value={t.requests} format={count} />,
+      hint: `${full(t.failedRequests)} failed (${pct(t.requests ? t.failedRequests / t.requests : 0)})`,
     },
+    { icon: "thread", label: "Threads", value: <Num value={t.threads} />, hint: "Top-level conversations" },
     {
-      key: "threads",
-      icon: "thread",
-      title: "Threads",
-      fill: "white",
-      number: <Num value={t.threads} />,
-      note: t.threads === 0 ? "Not even a warm-up chat." : t.threads === 1 ? "One thread. Still time to quit." : 'Half of them started with "quick question".',
-      art: art("spool", <Doodle name="loop" className="d-lime" />),
-    },
-    {
-      key: "subagents",
       icon: "robot",
-      title: "Subagents",
-      fill: "lime",
-      number: <Num value={t.subagents} />,
-      note: t.subagents === 0 ? "Zero interns spawned. DIY era." : t.threads > 0 ? `${(t.subagents / t.threads).toFixed(1)} unpaid interns per thread.` : "Unpaid interns deployed.",
-      art: art("robot", <Burst className="d-purple" />),
+      label: "Subagents",
+      value: <Num value={t.subagents} />,
+      hint: t.threads ? `${(t.subagents / t.threads).toFixed(1)} subagents per thread` : "Helper sessions",
     },
-    {
-      key: "people",
-      icon: "people",
-      title: "Caught prompting",
-      fill: "purple",
-      number: (
-        <>
-          <Num value={mouths} format={full} />
-          <span className="tile-unit">{mouths === 1 ? "person" : "people"}</span>
-        </>
-      ),
-      note: sharedActive
-        ? mouths === 0
-          ? "Only the mystery shared key. Nobody's confessing."
-          : "Plus the mystery shared key nobody claims."
-        : mouths === 0
-          ? "All hands suspiciously on keyboards."
-          : benched > 0
-            ? `${benched} more ${benched === 1 ? "has a key and is" : "have keys and are"} pretending to be above this.`
-            : "Full roster. Nobody escaped.",
-      art: art(
-        "handcuffs",
-        <Ticket className="tile-ticket">
-          Guilty
-          <br />
-          as
-          <br />
-          charged
-          <Doodle name="smiley" />
-        </Ticket>,
-      ),
-    },
-  ];
+  ] as const;
+
   return (
-    <section className="slab tiles" aria-labelledby="tiles-title">
-      <h2 className="slab-title" id="tiles-title">
-        What did we
-        <br />
-        burn <em className="scrawl">{WHEN[board.range]}</em>
-      </h2>
-      <ul className="tile-list">
-        {tiles.map((tile) => (
-          <li key={tile.key} className={`tile wonk fill-${tile.fill} tile-${tile.key}`}>
-            <IconDisc name={tile.icon} />
-            <div className="tile-text">
-              <h3>{tile.title}</h3>
-              <p className="tile-number">{tile.number}</p>
-              <p className="tile-note">{tile.note}</p>
-            </div>
-            {tile.art}
-            {tile.extra}
-          </li>
-        ))}
-      </ul>
-      <p className="slab-foot" aria-hidden="true">
-        <Cutout name="coin-stack" />
-        Keep scrolling for the receipts
-        <Doodle name="arrow" />
-      </p>
+    <ul className="metrics" aria-label={`Team totals ${rangeInfo(board.range).phrase}`}>
+      {metrics.map((metric) => (
+        <li key={metric.icon}>
+          <a href={hrefFor({ view: "view" in metric ? metric.view : "usage" })} onClick={go} title={metric.hint}>
+            <span>
+              <Icon name={metric.icon} />
+              {metric.label}
+              {metric.icon === "coin" && cost !== null && unpriced.length > 0 && (
+                <small className="partial" role="img" aria-label="Excludes unpriced models">
+                  ⓘ
+                </small>
+              )}
+            </span>
+            <b>{metric.value}</b>
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function TokenBreakdown({ board }: { board: Board }) {
+  const { tokens, requests, failedRequests, people, threads, subagents, tokensPerMinuteNow } = board.totals;
+  return (
+    <section className="panel token-breakdown" aria-label="Team token breakdown">
+      <div>
+        <h2>
+          <Num value={tokens.total} /> tokens
+        </h2>
+        <p className="section-note">
+          {people} active · {full(requests)} requests · {full(failedRequests)} failed
+        </p>
+        <p className="section-note">
+          {compact(threads)} threads · {compact(subagents)} subagents · {compact(tokensPerMinuteNow)} tok/min
+        </p>
+      </div>
+      <div>
+        <SplitBar tokens={tokens} />
+        <SplitLegend tokens={tokens} />
+        {tokens.reasoning > 0 && <p className="section-note">{compact(tokens.reasoning)} reasoning tokens included in output</p>}
+      </div>
     </section>
   );
 }
 
-/** Who is to blame: the donut, with everyone's share listed underneath. */
-export function Guilt({ board }: { board: Board }) {
+export function TokenShares({ board }: { board: Board }) {
   const sum = board.people.reduce((s, p) => s + p.tokens.total, 0);
   const shares = board.people.filter((p) => p.tokens.total > 0).map((p) => ({ p, share: sum > 0 ? p.tokens.total / sum : 0 }));
   const r = 40;
   const circumference = 2 * Math.PI * r;
   let offset = 0;
-  const suspects = shares.filter((s) => !s.p.unassigned).length;
+  const members = shares.filter((s) => !s.p.unassigned).length;
   return (
-    <section className="slab guilt" aria-labelledby="guilt-title">
-      <h2 className="guilt-title" id="guilt-title">
-        Distribution of <em className="scrawl">guilt</em>
+    <section className="panel shares" aria-labelledby="share-title">
+      <h2 className="share-title" id="share-title">
+        Token share
       </h2>
       <div className="donut" role="img" aria-label={`Share of tokens: ${shares.map((s) => `${s.p.name} ${pct(s.share)}`).join(", ")}`}>
         <svg viewBox="0 0 100 100" aria-hidden="true">
@@ -315,18 +179,16 @@ export function Guilt({ board }: { board: Board }) {
             <Num value={sum} />
           </b>
           <small>
-            {suspects} {suspects === 1 ? "suspect" : "suspects"}
+            {members} {members === 1 ? "member" : "members"}
           </small>
         </div>
       </div>
-      <ul className="guilt-list">
+      <ul className="share-list">
         {shares.map(({ p, share }) => (
           <li key={p.id} style={personStyle(p.id)} className={p.unassigned ? "is-ghost" : ""}>
-            <a href={personHref(p.id)} onClick={go} className="guilt-link" title={`Open ${p.name}'s monthly spend & usage`}>
-              <span className="guilt-disc" aria-hidden="true">
-                {p.unassigned ? "?" : initials(p.name)}
-              </span>
-              <span className="guilt-name">{p.name}</span>
+            <a href={personHref(p.id)} onClick={go} className="share-link" title={`Open ${p.name}'s monthly spend & usage`}>
+              <Avatar id={p.id} ghost={p.unassigned} />
+              <span className="share-name">{p.name}</span>
               <b>{compact(p.tokens.total)}</b>
               <small>{pct(share)}</small>
               <Icon name="chevron" />

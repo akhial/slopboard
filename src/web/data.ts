@@ -24,7 +24,16 @@ export function rangeInfo(key: RangeKey) {
   return RANGES.find((r) => r.key === key) ?? RANGES[1]!;
 }
 
+export const VIEWS = {
+  board: "Leaderboard",
+  usage: "Usage",
+  spending: "Spending",
+  awards: "Awards",
+} as const;
+export type View = keyof typeof VIEWS;
+
 export interface UrlState {
+  view: View;
   /** Person id when viewing `/people/:id`, or null for the main board `/`. */
   personId: string | null;
   /** Selected calendar month ("YYYY-MM") or "all" on a user page, or null for server default. */
@@ -124,20 +133,22 @@ function parseMonth(raw: string | null): string | null {
   return MONTH_RE.test(clean) ? clean : null;
 }
 
-function parse(pathname: string, search: string): UrlState {
+export function parseUrl(pathname: string, search: string): UrlState {
   const q = new URLSearchParams(search);
   const personId = parsePersonId(pathname);
   const month = personId ? parseMonth(q.get("month")) : null;
   const range = RANGES.find((r) => r.key === q.get("range"))?.key ?? DEFAULT_RANGE;
   const providers = normalizeProviders(q.getAll("providers"));
   const mock = q.has("mock") && q.get("mock") !== "0" && q.get("mock") !== "false";
-  return { personId, month, range, providers, mock, scenario: mock ? parseScenario(q.get("scenario")) : "normal" };
+  const requested = q.get("view");
+  const view = (Object.keys(VIEWS) as View[]).find((key) => key === requested) ?? "board";
+  return { view, personId, month, range, providers, mock, scenario: mock ? parseScenario(q.get("scenario")) : "normal" };
 }
 
 /** A link to the same page (or another route when `personId` is patched) with selected state changed. */
-export function hrefFor(patch: Partial<UrlState>): string {
-  const q = new URLSearchParams(location.search);
-  let pathname = location.pathname;
+export function hrefFor(patch: Partial<UrlState>, current: Pick<Location, "pathname" | "search"> = location): string {
+  const q = new URLSearchParams(current.search);
+  let pathname = current.pathname;
   if ("personId" in patch) {
     if (patch.personId) {
       pathname = `/people/${encodeURIComponent(patch.personId)}`;
@@ -149,6 +160,10 @@ export function hrefFor(patch: Partial<UrlState>): string {
   if ("month" in patch) {
     if (!patch.month) q.delete("month");
     else q.set("month", patch.month);
+  }
+  if (patch.view) {
+    if (patch.view === "board") q.delete("view");
+    else q.set("view", patch.view);
   }
   if (patch.range) {
     if (patch.range === DEFAULT_RANGE) q.delete("range");
@@ -199,9 +214,11 @@ function subscribe(fn: () => void): () => void {
 /** Client-side navigation for routes, ranges, months and demo links: no reload, back button still works. */
 export function navigate(href: string): void {
   if (href === location.pathname + location.search) return;
-  const prevPath = location.pathname;
+  const previous = new URL(location.href);
   history.pushState(null, "", href);
-  if (location.pathname !== prevPath) window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  if (location.pathname !== previous.pathname || previous.searchParams.get("view") !== new URLSearchParams(location.search).get("view")) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
   for (const fn of listeners) fn();
 }
 
@@ -209,7 +226,7 @@ export function useUrlState(): UrlState {
   const loc = useSyncExternalStore(subscribe, () => `${location.pathname}\0${location.search}`);
   const cache = useRef<{ loc: string; state: UrlState } | null>(null);
   if (!cache.current || cache.current.loc !== loc) {
-    cache.current = { loc, state: parse(location.pathname, location.search) };
+    cache.current = { loc, state: parseUrl(location.pathname, location.search) };
   }
   return cache.current.state;
 }

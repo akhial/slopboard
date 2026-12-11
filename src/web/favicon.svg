@@ -1,6 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
-  <rect width="120" height="120" rx="30" fill="#181818"/>
-  <ellipse cx="60" cy="60" rx="44" ry="36" fill="#d8ff54"/>
-  <ellipse cx="44" cy="60" rx="8" ry="13" fill="#181818"/>
-  <ellipse cx="76" cy="60" rx="8" ry="13" fill="#181818"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 32" fill="#fa4b24">
+  <path transform="translate(12 1) skewX(-21)" d="M0 0h10v10H0zm20 0h10v10H20zM10 10h10v10H10zM0 20h10v10H0zm20 0h10v10H20z"/>
 </svg>

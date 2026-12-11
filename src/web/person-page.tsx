@@ -14,9 +14,9 @@ import type {
   PersonMonthSummary,
   PersonProviderRow,
 } from "../shared/api.ts";
-import { Cutout, Icon } from "./art.tsx";
+import { Icon } from "./art.tsx";
 import { colourOf } from "./colors.ts";
-import { boardHref, go, personHref, providerLabel } from "./data.ts";
+import { go, navigate, personHref, providerLabel } from "./data.ts";
 import { clockFor, compact, dayLabel, full, hourLabel, monthLabel, pct, usd, WEEKDAYS } from "./format.ts";
 import { Avatar, Num, personStyle, SectionHead, SplitBar, SplitLegend, TOKEN_KINDS, useSize } from "./ui.tsx";
 
@@ -53,13 +53,13 @@ function fmtMult(n: number): string {
   return `${n.toFixed(1)}×`;
 }
 
-// ------------------------------------------------------------ suspect switcher
+// ------------------------------------------------------------ developer switcher
 
 function PersonSwitcher({ detail, requestedMonth }: { detail: PersonDetail; requestedMonth: string | null }) {
   if (detail.people.length <= 1) return null;
   return (
-    <nav className="person-switcher" aria-label="Switch suspect">
-      <span className="person-switcher-label">Suspects</span>
+    <nav className="person-switcher" aria-label="Switch developer">
+      <span className="person-switcher-label">Developers</span>
       <div className="person-switcher-pills">
         {detail.people.map((p) => {
           const active = p.id === detail.person.id;
@@ -119,7 +119,7 @@ function PersonHero({ detail }: { detail: PersonDetail }) {
     <section className="person-hero" aria-labelledby="person-name">
       <div className="person-hero-top">
         <div className="person-id" style={personStyle(person.id)}>
-          <Avatar id={person.id} name={person.name} ghost={person.unassigned} className="avatar-xl" />
+          <Avatar id={person.id} ghost={person.unassigned} className="avatar-xl" />
           <div className="person-id-text">
             <h1 id="person-name">
               {person.name}
@@ -164,6 +164,15 @@ function PersonHero({ detail }: { detail: PersonDetail }) {
               )}
             </div>
           ) : null}
+          <select
+            value={detail.month}
+            className="month-select"
+            aria-label="Reporting month"
+            onChange={(event) => navigate(personHref(person.id, event.currentTarget.value))}
+          >
+            {monthList.map((ym) => <option key={ym} value={ym}>{monthLabel(ym, "long")}</option>)}
+            <option value="all">All time</option>
+          </select>
           <div className="month-pills">
             {monthList.map((ym) => (
               <a
@@ -192,7 +201,7 @@ function PersonHero({ detail }: { detail: PersonDetail }) {
       </p>
 
       <ul className="person-kpis">
-        <li className="person-kpi wonk fill-lime">
+        <li className="person-kpi">
           <span className="kpi-label">{isSub ? "Real spend" : "API list value"}</span>
           <p className="kpi-num">
             {summary.costUsd !== null ? (
@@ -220,7 +229,7 @@ function PersonHero({ detail }: { detail: PersonDetail }) {
           ) : null}
         </li>
 
-        <li className="person-kpi wonk fill-white">
+        <li className="person-kpi">
           <span className="kpi-label">Tokens burned</span>
           <p className="kpi-num">
             <Num value={summary.tokens.total} />
@@ -233,7 +242,7 @@ function PersonHero({ detail }: { detail: PersonDetail }) {
           </p>
         </li>
 
-        <li className="person-kpi wonk fill-purple">
+        <li className="person-kpi">
           <span className="kpi-label">Daily pace</span>
           <p className="kpi-num">
             {summary.avgDailyCostUsd !== null ? (
@@ -255,7 +264,7 @@ function PersonHero({ detail }: { detail: PersonDetail }) {
           </p>
         </li>
 
-        <li className="person-kpi slab person-kpi-slab">
+        <li className="person-kpi">
           <span className="kpi-label">Activity & cache</span>
           <p className="kpi-num">
             <Num value={summary.requests} />
@@ -373,8 +382,7 @@ function DailyBarChart({
       : { right: Math.min(width - tipX, Math.max(0, width - rem * 13)) };
   const barColour = colourOf(personId);
 
-  const title = mode === "cost" ? (isSub ? "Cost per" : "List value per") : "Tokens per";
-  const mark = "day";
+  const title = mode === "cost" ? (isSub ? "Cost per day" : "List value per day") : "Tokens per day";
   const dayScope = sparse ? "active day (sparse view)" : "calendar day";
   const note =
     mode === "cost"
@@ -390,7 +398,7 @@ function DailyBarChart({
 
   return (
     <section className="panel daily-chart" aria-labelledby={`daily-${mode}-title`}>
-      <SectionHead id={`daily-${mode}-title`} title={title} mark={mark} note={note} />
+      <SectionHead id={`daily-${mode}-title`} title={title} note={note} />
       {mode === "tokens" ? (
         <p className="daily-legend" aria-hidden="true">
           {TOKEN_KINDS.map((k) => (
@@ -777,12 +785,10 @@ function PersonMonths({ detail }: { detail: PersonDetail }) {
   const totalList = months.reduce((s, m) => s + (m.listCostUsd ?? 0), 0);
 
   return (
-    <section className="person-months panel has-art" aria-labelledby="person-months-title" style={personStyle(person.id)}>
-      <Cutout name="coin-stack" className="panel-art" />
+    <section className="person-months panel" aria-labelledby="person-months-title" style={personStyle(person.id)}>
       <SectionHead
         id="person-months-title"
-        title="Spend by"
-        mark="month"
+        title="Spend by month"
         note={`Every calendar month ${person.name} has been active. Click any month to inspect its daily and model breakdown.`}
       />
 
@@ -951,12 +957,10 @@ function PersonModels({ detail }: { detail: PersonDetail }) {
   const maxReqs = Math.max(1, ...sorted.map((m) => m.requests));
 
   return (
-    <section className="person-models panel has-art" aria-labelledby="person-models-title" style={personStyle(detail.person.id)}>
-      <Cutout name="cloche" className="panel-art" />
+    <section className="person-models panel" aria-labelledby="person-models-title" style={personStyle(detail.person.id)}>
       <SectionHead
         id="person-models-title"
-        title="Models &"
-        mark="cost"
+        title="Models & cost"
         note={
           isSub
             ? "Cost and tokens per model in this period. Prices show real subscription spend alongside public API list value."
@@ -1128,12 +1132,10 @@ function PersonHeatmap({ detail }: { detail: PersonDetail }) {
   };
 
   return (
-    <section className="heat panel has-art" aria-labelledby="person-heat-title">
-      <Cutout name="alarm-clock" className="panel-art" />
+    <section className="heat panel" aria-labelledby="person-heat-title">
       <SectionHead
         id="person-heat-title"
-        title="Hours of"
-        mark="weakness"
+        title="Activity by hour"
         note={`${detail.person.name}'s tokens by weekday and hour in ${monthLabel(detail.month)}. ${detail.timezone} time.`}
       />
       <div
@@ -1221,12 +1223,10 @@ function PersonFeed({ detail }: { detail: PersonDetail }) {
   const shown = open ? events : events.slice(0, RECENT_COLLAPSED);
 
   return (
-    <section className="feed slab has-art person-feed" aria-labelledby="person-feed-title">
-      <Cutout name="telephone" className="panel-art" />
+    <section className="feed panel person-feed" aria-labelledby="person-feed-title">
       <SectionHead
         id="person-feed-title"
-        title="Recent"
-        mark="wiretap"
+        title="Recent requests"
         note={`Latest requests from ${detail.person.name} in ${monthLabel(detail.month)}, newest first.`}
       />
       {events.length === 0 ? (
@@ -1270,21 +1270,13 @@ function PersonFeed({ detail }: { detail: PersonDetail }) {
 export function PersonNotFound({ personId, error }: { personId: string; error: string }) {
   return (
     <main className="state state-down">
-      <div className="state-art-wrap" aria-hidden="true">
-        <Cutout name="handcuffs" className="state-art" />
-      </div>
-      <h2>
-        Suspect <em className="scrawl">at large</em>
-      </h2>
+      <h2>Developer not found</h2>
       <p>
-        We don't have a file on <code>{personId}</code>.
+        No usage report for <code>{personId}</code>.
       </p>
       <pre className="state-error" role="alert">
         {error}
       </pre>
-      <a className="btn" href={boardHref()} onClick={go}>
-        Back to the board
-      </a>
     </main>
   );
 }
