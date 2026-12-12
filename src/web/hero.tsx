@@ -1,48 +1,163 @@
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { Board } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
-import { colourOf } from "./colors.ts";
-import { go, hrefFor, personHref, rangeInfo } from "./data.ts";
+import { go, hrefFor, personHref, providerLabel, rangeInfo } from "./data.ts";
 import { compact, count, full, pct, usd } from "./format.ts";
-import race from "./race.webp";
-import { Avatar, contenders, Num, personStyle, SplitBar, SplitLegend } from "./ui.tsx";
+import race from "./race.mp4";
+import poster from "./race.webp";
+import { contenders, Num } from "./ui.tsx";
+import "./hero.css";
+
+const MOTION_KEY = "slopboard.pauseRace";
+
+function initiallyPaused() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return true;
+  try {
+    return localStorage.getItem(MOTION_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+// A single video surface survives board refreshes. Delay the source until the
+// banner is visible, and never fetch the movie for a still-only session.
+function Race() {
+  const player = useRef<HTMLVideoElement>(null);
+  const [paused, setPaused] = useState(initiallyPaused);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const change = () => setPaused(initiallyPaused());
+    reduced.addEventListener("change", change);
+    return () => reduced.removeEventListener("change", change);
+  }, []);
+  useEffect(() => {
+    const video = player.current;
+    if (!video || failed || paused) return;
+    let inView = false;
+    let current = true;
+    const sync = () => {
+      if (!inView || document.hidden) {
+        video.pause();
+        return;
+      }
+      if (!video.hasAttribute("src")) video.src = race;
+      video.muted = true;
+      video.play().catch((error) => {
+        if (current && error.name !== "AbortError") setPaused(true);
+      });
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = Boolean(entry?.isIntersecting);
+      sync();
+    });
+    observer.observe(video);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      current = false;
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      video.pause();
+    };
+  }, [paused, failed]);
+  const toggle = () => {
+    setPaused(!paused);
+    try {
+      localStorage.setItem(MOTION_KEY, String(!paused));
+    } catch {
+      /* Keep this session's choice. */
+    }
+  };
+  const label = paused ? "Play race animation" : "Pause race animation";
+  return (
+    <>
+      {failed ? (
+        <img className="race-film" src={poster} alt="" />
+      ) : (
+        <video
+          className="race-film"
+          aria-hidden="true"
+          ref={player}
+          muted
+          playsInline
+          loop
+          poster={poster}
+          preload="none"
+          disablePictureInPicture
+          onError={() => setFailed(true)}
+        />
+      )}
+      {!failed && (
+        <button type="button" className="film-toggle" aria-label={label} title={label} onClick={toggle}>
+          <Icon name={paused ? "play" : "pause"} />
+        </button>
+      )}
+    </>
+  );
+}
 
 export function Leader({ board }: { board: Board }) {
   const [leader] = contenders(board);
   if (!leader) return null;
   const share = leader.tokens.total / board.totals.tokens.total;
   return (
-    <a className="leader" href={personHref(leader.id)} onClick={go} title={`Open ${leader.name}’s usage report`}>
-      <img src={race} alt="" fetchPriority="high" />
-      <div className="leader-content">
+    <section className="leader" aria-label="Race leader">
+      <Race />
+      <a className="leader-content" href={personHref(leader.id)} onClick={go} title={`Open ${leader.name}’s usage report`}>
         <div className="leader-label">
-          <span>
-            <Icon name="trophy" />
-            Race leader
-          </span>
-          <i className="checks" aria-hidden="true" />
+          <Icon name="trophy" /> Race leader <i aria-hidden="true" />
         </div>
         <p className="leader-name" style={{ "--letters": Math.max(1, Array.from(leader.name).length) } as CSSProperties}>
           <span>{leader.name}</span>
           <Icon name="open" />
         </p>
-        <p className="leader-stats">
-          <span>
-            <b>
+        <dl className="leader-stats">
+          <div>
+            <dt>Tokens</dt>
+            <dd>
               <Num value={leader.tokens.total} />
-            </b>{" "}
-            tokens
-          </span>
-          <span>
-            <b>{pct(share)}</b> of team
-          </span>
-          <span>
-            <Icon name="flame" />
-            <b>{leader.streakDays}d</b> streak
-          </span>
-        </p>
-      </div>
-    </a>
+            </dd>
+          </div>
+          <div>
+            <dt>Team share</dt>
+            <dd>{pct(share)}</dd>
+          </div>
+          <div>
+            <dt>Streak</dt>
+            <dd>
+              <Icon name="flame" />
+              {leader.streakDays}d
+            </dd>
+          </div>
+        </dl>
+      </a>
+    </section>
+  );
+}
+
+function Traffic({ board }: { board: Board }) {
+  const { buckets, series } = board.timeline;
+  const lines = Object.values(series);
+  const totals = buckets.map((_, i) => lines.reduce((sum, line) => sum + (line[i] ?? 0), 0));
+  if (totals.length < 2) return null;
+  const peak = Math.max(...totals, 1);
+  const step = 240 / (totals.length - 1);
+  const y = (v: number) => 52 - (v / peak) * 44;
+  const path = totals.map((v, i) => `${i === 0 ? "M" : "L"}${(i * step).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+  return (
+    <svg className="telemetry" viewBox="0 0 240 56" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="fuel" x2="0" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".32" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d="M0 10H240M0 30H240M0 50H240" stroke="var(--line-2)" strokeDasharray="2 4" fill="none" />
+      <path d={path + " V56 H0Z"} fill="url(#fuel)" />
+      <path d={path} fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinejoin="round" />
+      <circle cx="240" cy={y(totals[totals.length - 1]!)} r="3.75" fill="currentColor" stroke="var(--card)" strokeWidth="1.5" />
+    </svg>
   );
 }
 
@@ -51,151 +166,90 @@ export function TeamStats({ board }: { board: Board }) {
   const isSub = board.costMode === "subscription";
   const unpriced = board.models.filter((m) => !m.priced);
   const cost = t.costUsd === null && t.tokens.total === 0 ? 0 : t.costUsd;
-  const priceNote = isSub
-    ? `Subscription spend · ${t.listCostUsd !== null ? usd(t.listCostUsd) + " at API rates" : "API value unknown"}`
-    : "Estimated API list value. No charge.";
+  const costLabel = isSub ? "Spend" : "API value";
+  const spendTitle =
+    (isSub && t.listCostUsd !== null ? usd(t.listCostUsd) + " at API rates" : costLabel) +
+    (unpriced.length ? " · Excludes " + unpriced.map((m) => m.displayName).join(", ") : "");
+  const usage = hrefFor({ view: "usage" });
   const metrics = [
     {
-      icon: "layers",
-      label: "Total tokens",
-      value: <Num value={t.tokens.total} />,
-      hint: `${full(t.tokens.total)} tokens across ${t.people} active people`,
-    },
-    {
-      icon: "gauge",
-      label: "Burn rate",
-      value: (
-        <>
-          <Num value={t.tokensPerMinuteNow} />
-          <small>tok/min</small>
-        </>
-      ),
-      hint: "Tokens per minute over the last 10 minutes",
-    },
-    {
-      icon: "coin",
-      label: isSub ? "Spend" : "API value",
-      value: cost === null ? <span className="unpriced">Unpriced</span> : <Num value={cost} format={usd} />,
-      hint: priceNote + (unpriced.length ? ` · Unpriced: ${unpriced.map((m) => m.displayName).join(", ")}` : ""),
-      view: "spending",
+      icon: "wallet",
+      label: costLabel,
+      value: cost === null ? "Unpriced" : <Num value={cost} format={usd} />,
+      href: hrefFor({ view: "spending" }),
+      title: spendTitle,
     },
     {
       icon: "requests",
       label: "Requests",
       value: <Num value={t.requests} format={count} />,
-      hint: `${full(t.failedRequests)} failed (${pct(t.requests ? t.failedRequests / t.requests : 0)})`,
+      href: hrefFor({ view: "usage", usage: "requests" }),
+      title: `${full(t.failedRequests)} failed requests`,
     },
-    { icon: "thread", label: "Threads", value: <Num value={t.threads} />, hint: "Top-level conversations" },
-    {
-      icon: "robot",
-      label: "Subagents",
-      value: <Num value={t.subagents} />,
-      hint: t.threads ? `${(t.subagents / t.threads).toFixed(1)} subagents per thread` : "Helper sessions",
-    },
+    { icon: "thread", label: "Threads", value: <Num value={t.threads} />, href: usage, title: "Top-level conversations" },
+    { icon: "robot", label: "Subagents", value: <Num value={t.subagents} />, href: usage, title: "Helper sessions" },
   ] as const;
-
   return (
-    <ul className="metrics" aria-label={`Team totals ${rangeInfo(board.range).phrase}`}>
-      {metrics.map((metric) => (
-        <li key={metric.icon}>
-          <a href={hrefFor({ view: "view" in metric ? metric.view : "usage" })} onClick={go} title={metric.hint}>
-            <span>
-              <Icon name={metric.icon} />
-              {metric.label}
-              {metric.icon === "coin" && cost !== null && unpriced.length > 0 && (
-                <small className="partial" role="img" aria-label="Excludes unpriced models">
-                  ⓘ
-                </small>
-              )}
+    <aside className="summary" aria-label={`Team overview ${rangeInfo(board.range).phrase}`}>
+      <section className="summary-totals">
+        <a className="summary-traffic" href={usage} onClick={go}>
+          <h2>
+            <Icon name="activity" />
+            Team overview <Icon name="open" />
+          </h2>
+          <div className="total-label">Total tokens</div>
+          <div className="team-total">
+            <b>
+              <Num value={t.tokens.total} />
+            </b>
+            <span title="Average tokens per minute over the last 10 minutes">
+              <Icon name="gauge" />
+              {compact(t.tokensPerMinuteNow)} tok/min
             </span>
-            <b>{metric.value}</b>
-          </a>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-export function TokenBreakdown({ board }: { board: Board }) {
-  const { tokens, requests, failedRequests, people, threads, subagents, tokensPerMinuteNow } = board.totals;
-  return (
-    <section className="panel token-breakdown" aria-label="Team token breakdown">
-      <div>
-        <h2>
-          <Num value={tokens.total} /> tokens
-        </h2>
-        <p className="section-note">
-          {people} active · {full(requests)} requests · {full(failedRequests)} failed
-        </p>
-        <p className="section-note">
-          {compact(threads)} threads · {compact(subagents)} subagents · {compact(tokensPerMinuteNow)} tok/min
-        </p>
-      </div>
-      <div>
-        <SplitBar tokens={tokens} />
-        <SplitLegend tokens={tokens} />
-        {tokens.reasoning > 0 && <p className="section-note">{compact(tokens.reasoning)} reasoning tokens included in output</p>}
-      </div>
-    </section>
-  );
-}
-
-export function TokenShares({ board }: { board: Board }) {
-  const sum = board.people.reduce((s, p) => s + p.tokens.total, 0);
-  const shares = board.people.filter((p) => p.tokens.total > 0).map((p) => ({ p, share: sum > 0 ? p.tokens.total / sum : 0 }));
-  const r = 40;
-  const circumference = 2 * Math.PI * r;
-  let offset = 0;
-  const members = shares.filter((s) => !s.p.unassigned).length;
-  return (
-    <section className="panel shares" aria-labelledby="share-title">
-      <h2 className="share-title" id="share-title">
-        Token share
-      </h2>
-      <div className="donut" role="img" aria-label={`Share of tokens: ${shares.map((s) => `${s.p.name} ${pct(s.share)}`).join(", ")}`}>
-        <svg viewBox="0 0 100 100" aria-hidden="true">
-          <circle cx="50" cy="50" r={r} className="donut-track" />
-          {shares.map(({ p, share }) => {
-            const length = share * circumference;
-            const seg = (
-              <circle
-                key={p.id}
-                cx="50"
-                cy="50"
-                r={r}
-                className={p.unassigned ? "donut-seg is-ghost" : "donut-seg"}
-                stroke={colourOf(p.id)}
-                strokeDasharray={`${length} ${circumference - length}`}
-                strokeDashoffset={-offset}
-              />
-            );
-            offset += length;
-            return seg;
-          })}
-        </svg>
-        <div className="donut-centre">
-          <span>Total</span>
-          <b>
-            <Num value={sum} />
-          </b>
-          <small>
-            {members} {members === 1 ? "member" : "members"}
-          </small>
-        </div>
-      </div>
-      <ul className="share-list">
-        {shares.map(({ p, share }) => (
-          <li key={p.id} style={personStyle(p.id)} className={p.unassigned ? "is-ghost" : ""}>
-            <a href={personHref(p.id)} onClick={go} className="share-link" title={`Open ${p.name}'s monthly spend & usage`}>
-              <Avatar id={p.id} ghost={p.unassigned} />
-              <span className="share-name">{p.name}</span>
-              <b>{compact(p.tokens.total)}</b>
-              <small>{pct(share)}</small>
-              <Icon name="chevron" />
+          </div>
+          <Traffic board={board} />
+        </a>
+        <div className="summary-metrics">
+          {metrics.map((m) => (
+            <a href={m.href} key={m.icon} title={m.title} onClick={go}>
+              <span>
+                <Icon name={m.icon} />
+                {m.label}
+                {m.icon === "wallet" && cost !== null && unpriced.length > 0 && (
+                  <small role="img" aria-label="Excludes unpriced models">
+                    ⓘ
+                  </small>
+                )}
+              </span>
+              <b>{m.value}</b>
             </a>
-          </li>
-        ))}
-      </ul>
-    </section>
+          ))}
+        </div>
+      </section>
+      {board.pools.length > 0 && (
+        <a className="summary-quota" href={hrefFor({ view: "usage", usage: "quota" })} onClick={go}>
+          <h2>
+            Weekly quota left <Icon name="open" />
+          </h2>
+          {board.pools.map((pool) => {
+            const frac = pool.capacity ? pool.remaining / pool.capacity : 0;
+            return (
+              <div
+                key={pool.provider}
+                data-provider={pool.provider}
+                className="quota-line"
+                title={`${pool.remaining.toFixed(1)}% left of ${pool.capacity}% pooled capacity`}
+              >
+                <span>{providerLabel(pool.provider)}</span>
+                <i>
+                  <i style={{ width: Math.max(0, Math.min(100, frac * 100)) + "%" }} />
+                </i>
+                <b>{pool.capacity ? pct(frac) : "–"}</b>
+              </div>
+            );
+          })}
+        </a>
+      )}
+    </aside>
   );
 }

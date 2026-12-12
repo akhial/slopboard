@@ -24,6 +24,40 @@ describe("report links", () => {
     expect(back.searchParams.has("month")).toBe(false);
     expect(hrefFor({ view: "board", providers: null, range: "7d" }, back)).toBe("/?mock=1");
   });
+
+  for (const [view, section] of [
+    ["usage", "quota"],
+    ["spending", "2026-11"],
+    ["awards", "records"],
+  ] as const) {
+    test(`a profile round trip restores the selected ${view} section`, () => {
+      const report = new URL(`https://example.org/?view=${view}&${view}=${section}&providers=claude`);
+      const profile = new URL(hrefFor({ personId: "sam", profile: "history", month: "2026-10" }, report), report);
+      expect(parseUrl(profile.pathname, profile.search)).toMatchObject({
+        view,
+        [view]: section,
+        profile: "history",
+        month: "2026-10",
+        personId: "sam",
+      });
+      expect(hrefFor({ personId: null }, profile)).toBe("/" + report.search);
+      expect(hrefFor({ personId: null, view: "board" }, profile)).toBe("/?providers=claude");
+    });
+  }
+
+  test("changing range clears the selected spending period and keeps model or provider groupings", () => {
+    for (const section of ["2026-11", "all", "models", "providers"]) {
+      const report = new URL(`https://example.org/?view=spending&spending=${section}`);
+      const next = new URL(hrefFor({ range: "today" }, report), report);
+      const spending = section === "models" || section === "providers" ? section : null;
+      expect(parseUrl(next.pathname, next.search)).toMatchObject({ view: "spending", range: "today", spending });
+    }
+  });
+
+  test("stale and unsupported sections fall back to the report overview", () => {
+    const url = parseUrl("/", "?view=spending&spending=2026-13&profile=models&usage=requests&awards=records");
+    expect(url).toMatchObject({ view: "spending", spending: null, profile: null, usage: null, awards: null });
+  });
 });
 
 describe("standings", () => {

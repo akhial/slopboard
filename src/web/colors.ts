@@ -89,22 +89,3 @@ export function colourOf(id: string | null | undefined): string {
   if (slot === undefined) return GHOST;
   return PALETTE[slot] ?? generated(slot - PALETTE.length);
 }
-
-/**
- * Hands each id one option from the list: the same id starts at the same option every time, and
- * ids that would land on a taken one move along, so a short list of people gets no repeats.
- */
-export function dealOut<T>(ids: readonly string[], options: readonly T[]): Map<string, T> {
-  const dealt = new Map<string, T>();
-  const taken = new Set<number>();
-  for (const id of ids) {
-    if (options.length === 0) break;
-    let at = hash(id) % options.length;
-    for (let tries = 0; taken.has(at) && tries < options.length; tries++) at = (at + 1) % options.length;
-    taken.add(at);
-    if (taken.size === options.length) taken.clear();
-    const option = options[at];
-    if (option !== undefined) dealt.set(id, option);
-  }
-  return dealt;
-}

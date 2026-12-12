@@ -1,5 +1,14 @@
 // Small line icons share a 24px grid. The helmet uses the same colour as its driver's charts.
 const ICONS = {
+  search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0zM16 16l5.5 5.5",
+  close: "m6 6 12 12M6 18 18 6",
+  pause: "M8.5 5v14M15.5 5v14",
+  play: "M6 4l13 8-13 8z",
+  flag: "m4 21 3-18m0 1c5-4 8 4 15 0l-2 10c-6 4-10-4-15 0",
+  people:
+    "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM17 4a3.5 3.5 0 0 1 0 6.5M18 15c3 0 4 2 4 4v2",
+  display: "M3 4h18v13H3zM8 21h8m-4-4v4",
+  time: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2",
   board: "M3 20V10h6v10H3ZM9 20V4h6v16M15 13h6v7h-6",
   activity: "M2 12h5l3-9 4 18 3-9h5",
   wallet:

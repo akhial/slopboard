@@ -1,10 +1,12 @@
-import { useEffect, useRef } from "react";
-import { boardHref, go, hrefFor, providerLabel, RANGES, REFRESH_MS, toggleProvider, useNow, VIEWS } from "./data.ts";
+import "./navigation.css";
+import { useEffect, useRef, useState } from "react";
+import { boardHref, go, hrefFor, navigate, personHref, providerLabel, RANGES, REFRESH_MS, toggleProvider, useNow, VIEWS } from "./data.ts";
 import type { UrlState, View } from "./data.ts";
 import { ago, clockFor, duration } from "./format.ts";
 import { SCENARIOS } from "./mock.ts";
 import { useTheme } from "./theme.ts";
-import type { ThemeChoice } from "./theme.ts";
+import type { PersonRef } from "../shared/api.ts";
+import { Avatar, personStyle } from "./ui.tsx";
 import { Icon } from "./art.tsx";
 import type { IconName } from "./art.tsx";
 
@@ -70,7 +72,7 @@ export function healthOf(status: PageStatus, now: number): Health {
     return {
       level: "offline",
       label: "Offline",
-      warning: `Lost the server. Showing the last snapshot from ${clockFor(meta.timezone).time(meta.generatedAt)} (${ago(now - fetchedAt)}); still trying to reconnect.`,
+      warning: `Reconnecting. Showing the last sync from ${clockFor(meta.timezone).time(meta.generatedAt)} (${ago(now - fetchedAt)}).`,
       lag,
     };
   }
@@ -78,7 +80,7 @@ export function healthOf(status: PageStatus, now: number): Health {
     return {
       level: "never",
       label: "No sync",
-      warning: "The collector has never successfully pulled from the proxy, so new requests aren't landing here yet.",
+      warning: "No sync recorded. Check that the collector is enabled and can reach the proxy.",
       lag,
     };
   }
@@ -86,7 +88,7 @@ export function healthOf(status: PageStatus, now: number): Health {
     return {
       level: "stale",
       label: "Stale",
-      warning: `Cold leftovers: the collector last heard from the proxy ${duration(lag)} ago. Everything below is at least that old.`,
+      warning: `Last sync was ${duration(lag)} ago. Newer requests may be missing.`,
       lag,
     };
   }
@@ -99,22 +101,6 @@ export function healthOf(status: PageStatus, now: number): Health {
     };
   }
   return { level: "live", label: "Live", warning: null, lag };
-}
-
-const THEME_LABELS: Record<ThemeChoice, { icon: IconName; text: string; hint: string }> = {
-  system: { icon: "auto", text: "Auto", hint: "Following the system setting. Click for light." },
-  light: { icon: "sun", text: "Light", hint: "Light mode. Click for dark." },
-  dark: { icon: "moon", text: "Dark", hint: "Dark mode. Click to follow the system setting." },
-};
-
-function ThemeToggle() {
-  const [choice, next] = useTheme();
-  const label = THEME_LABELS[choice];
-  return (
-    <button type="button" className="round-btn" onClick={next} title={label.hint} aria-label={`Theme: ${label.text}. ${label.hint}`}>
-      <Icon name={label.icon} />
-    </button>
-  );
 }
 
 export function Alerts({ status }: { status: PageStatus }) {
@@ -134,34 +120,247 @@ export function Alerts({ status }: { status: PageStatus }) {
   );
 }
 
-const NAV_ICONS: Record<View, IconName> = { board: "board", usage: "activity", spending: "wallet", awards: "trophy" };
+const NAV_ICONS: Record<View, IconName> = { board: "flag", usage: "activity", spending: "wallet", awards: "trophy" };
+const reports = (Object.keys(VIEWS) as View[]).map((view) => ({
+  name: VIEWS[view],
+  icon: NAV_ICONS[view],
+  view,
+}));
 
-export function Masthead({ url, status, refresh }: { url: UrlState; status: PageStatus; refresh: () => void }) {
+const themes = [
+  { key: "light", icon: "sun", text: "Light" },
+  { key: "dark", icon: "moon", text: "Dark" },
+  { key: "system", icon: "display", text: "System" },
+] as const;
+
+function Appearance() {
+  const [current, choose] = useTheme();
+  const index = themes.findIndex((t) => t.key === current);
+  const next = themes[(index + 1) % themes.length]!;
+  return (
+    <>
+      <div className="appearance" role="group" aria-label="Appearance">
+        {themes.map((t) => (
+          <button
+            type="button"
+            key={t.key}
+            onClick={() => choose(t.key)}
+            aria-pressed={current === t.key}
+            aria-label={t.text + " theme"}
+            title={t.text + " theme"}
+          >
+            <Icon name={t.icon} />
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        className="round-btn cycle-theme"
+        onClick={() => choose(next.key)}
+        aria-label={"Switch to " + next.text.toLowerCase() + " theme"}
+        title={"Switch to " + next.text.toLowerCase() + " theme"}
+      >
+        <Icon name={themes[index]!.icon} />
+      </button>
+    </>
+  );
+}
+
+function QuickFind({ people }: { people: PersonRef[] }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const open = () => {
+    setQuery("");
+    setActive(0);
+    dialog.current?.showModal();
+    dialog.current?.querySelector("input")?.focus();
+    dialog.current?.querySelector("ul")?.scrollTo(0, 0);
+  };
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      if (dialog.current?.open) dialog.current.close();
+      else open();
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+  const choices = [
+    ...reports.map((r) => ({
+      name: r.name,
+      icon: <Icon name={r.icon} />,
+      href: hrefFor({ personId: null, view: r.view, usage: null, spending: null, awards: null }),
+      group: "Report",
+    })),
+    { name: "Weekly quota", icon: <Icon name="gauge" />, href: hrefFor({ personId: null, view: "usage", usage: "quota" }), group: "Usage" },
+    { name: "Models", icon: <Icon name="layers" />, href: hrefFor({ personId: null, view: "usage", usage: "models" }), group: "Usage" },
+    {
+      name: "Recent requests",
+      icon: <Icon name="requests" />,
+      href: hrefFor({ personId: null, view: "usage", usage: "requests" }),
+      group: "Usage",
+    },
+    {
+      name: "Monthly spend",
+      icon: <Icon name="coin" />,
+      href: hrefFor({ personId: null, view: "spending", spending: "all" }),
+      group: "Spending",
+    },
+    {
+      name: "Records",
+      icon: <Icon name="trophy" />,
+      href: hrefFor({ personId: null, view: "awards", awards: "records" }),
+      group: "Awards",
+    },
+    ...people.map((p) => ({ name: p.name, icon: <Avatar id={p.id} ghost={p.unassigned} />, href: personHref(p.id), group: "Team" })),
+  ].filter((c) => (c.name + " " + c.group).toLowerCase().includes(query.toLowerCase().trim()));
+  const index = Math.min(active, choices.length - 1);
+  useEffect(() => {
+    if (dialog.current?.open) dialog.current.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [index, query]);
+  function select(href: string) {
+    dialog.current?.close();
+    navigate(href);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="finder"
+        onClick={open}
+        aria-label="Find people and reports"
+        aria-keyshortcuts="Control+k Meta+k"
+        title="Find people and reports"
+      >
+        <Icon name="search" />
+        <span>Quick find</span>
+        <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl "}K</kbd>
+      </button>
+      <dialog
+        className="jump"
+        ref={dialog}
+        aria-label="Find people and reports"
+        onClick={(e) => {
+          if (e.target === dialog.current) dialog.current.close();
+        }}
+      >
+        <div>
+          <div className="jump-search">
+            <Icon name="search" />
+            <input
+              type="text"
+              aria-label="Find people and reports"
+              role="combobox"
+              aria-controls="jump-list"
+              aria-expanded="true"
+              aria-activedescendant={index >= 0 ? "jump-" + index : undefined}
+              value={query}
+              autoComplete="off"
+              placeholder="Find people and reports…"
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActive(0);
+              }}
+              onKeyDown={(e) => {
+                if (!choices.length) return;
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActive((index + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+                } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  // Closing the dialog restores focus to the trigger before the key's default click.
+                  e.preventDefault();
+                  select(choices[index]!.href);
+                }
+              }}
+            />
+            <button className="round-btn" type="button" aria-label="Close search" onClick={() => dialog.current?.close()}>
+              <Icon name="close" />
+            </button>
+          </div>
+          <ul role="listbox" id="jump-list" aria-label="Results">
+            {choices.map((c, i) => (
+              <li key={c.href} id={"jump-" + i} role="option" aria-selected={i === index} onClick={() => select(c.href)}>
+                {c.icon}
+                <span>{c.name}</span>
+                <small>{c.group}</small>
+              </li>
+            ))}
+          </ul>
+          {!choices.length && <p role="status">No matching people or reports.</p>}
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+export function Masthead({
+  url,
+  status,
+  refresh,
+  people = [],
+}: {
+  url: UrlState;
+  status: PageStatus;
+  refresh: () => void;
+  people?: PersonRef[];
+}) {
   const now = useNow(5000);
   const health = healthOf(status, now);
-  const last = status.fetchedAt ? `Updated ${ago(now - status.fetchedAt)}. ` : "";
+  const last = status.fetchedAt ? "Updated " + ago(now - status.fetchedAt) : "Waiting for data";
+  const roster = [...people].sort((a, b) => Number(a.unassigned) - Number(b.unassigned) || a.name.localeCompare(b.name));
   return (
     <header className="masthead">
-      <div className="mast-inner shell">
-        <a className="wordmark" href={hrefFor({ personId: null, view: "board" })} onClick={go}>
-          <i className="checks" aria-hidden="true" />
-          Slopboard
-        </a>
-        <nav className="main-nav" aria-label="Reports">
-          {(Object.keys(VIEWS) as View[]).map((view) => (
-            <a
-              key={view}
-              href={hrefFor({ personId: null, view })}
-              onClick={go}
-              aria-current={!url.personId && url.view === view ? "page" : undefined}
-            >
-              <Icon name={NAV_ICONS[view]} />
-              {VIEWS[view]}
-            </a>
-          ))}
+      <a className="wordmark" aria-label="Slopboard" href={hrefFor({ personId: null, view: "board" })} onClick={go}>
+        <svg viewBox="0 0 34 26" aria-hidden="true">
+          <path d="M12 0h21l-5 7H14l-2 3h15L17 26H0l5-7h10l2-3H2z" />
+        </svg>
+        <span>Slopboard</span>
+      </a>
+      <QuickFind people={roster} />
+      <nav className="main-nav" aria-label="Reports">
+        {reports.map(({ view, name, icon }) => (
+          <a
+            key={view}
+            href={hrefFor({ personId: null, view })}
+            onClick={go}
+            aria-current={!url.personId && url.view === view ? "page" : undefined}
+            aria-label={name}
+            title={name}
+          >
+            <Icon name={icon} />
+            <span>{name}</span>
+          </a>
+        ))}
+      </nav>
+      {roster.length > 0 && (
+        <nav className="roster" aria-label="Team">
+          <h2>
+            Team <span>{roster.length}</span>
+          </h2>
+          <div>
+            {roster.map((p) => (
+              <a
+                key={p.id}
+                href={personHref(p.id)}
+                onClick={go}
+                style={personStyle(p.id)}
+                aria-current={url.personId === p.id ? "page" : undefined}
+                title={p.name}
+              >
+                <i aria-hidden="true" />
+                <span>{p.name}</span>
+                <Icon name="chevron" />
+              </a>
+            ))}
+          </div>
         </nav>
-        <div className="utilities">
-          <span className={`status status-${health.level}`} title={`${last}Refreshes every ${REFRESH_MS / 1000}s.`}>
+      )}
+      <div className="utilities">
+        <div className="sync">
+          <span className={"status status-" + health.level} title={last + ". Refreshes every " + REFRESH_MS / 1000 + "s."}>
+            <i aria-hidden="true" />
             {health.label}
           </span>
           <button
@@ -174,8 +373,8 @@ export function Masthead({ url, status, refresh }: { url: UrlState; status: Page
           >
             <Icon name="refresh" />
           </button>
-          <ThemeToggle />
         </div>
+        <Appearance />
       </div>
     </header>
   );
@@ -263,7 +462,7 @@ export function Toolbar({
           <Icon name="back" /> Back to {VIEWS[url.view].toLowerCase()}
         </a>
       ) : (
-        <h1>{standings ? "Standings" : VIEWS[url.view]}</h1>
+        <h1>{VIEWS[url.view]}</h1>
       )}
       <div className="filters">
         {!url.personId && (
@@ -296,7 +495,7 @@ export function Toolbar({
           </button>
         )}
       </div>
-      {url.providers && !url.personId && (
+      {url.providers && (
         <a className="clear-providers" href={hrefFor({ providers: null })} onClick={go} aria-label="Clear provider filter">
           {url.providers.map(providerLabel).join(" + ")} ×
         </a>
@@ -308,7 +507,7 @@ export function Toolbar({
 export function Footer({ meta, mock }: { meta: PageMeta | null; mock: boolean }) {
   if (!meta) return null;
   return (
-    <footer className="footer shell">
+    <footer className="footer">
       <span>
         {mock ? "Demo data · " : ""}
         {meta.timezone} · Updated {clockFor(meta.timezone).timeSec(meta.generatedAt)}

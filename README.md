@@ -1,10 +1,14 @@
-![Slopboard showing the race leader, team totals and sortable standings with sample data](docs/board.png)
+![Slopboard with the race leader, team totals, weekly quota and sortable standings for a sample team](docs/board.png)
 
 Slopboard is a usage leaderboard for a small team sharing AI coding subscriptions through one [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) proxy.
 
 It tracks who used the most tokens (the small chunks of text AI models read and write), on which model, in which conversation thread, with how many subagents (helper sessions started by a main session), and at what time of day.
 
-Expand a row for a quick breakdown, including columns hidden on [mobile](docs/mobile.png), or select a name for the full report. The **Compact leaderboard** button beside the filters hides the banner and shortens the rows. Your browser remembers this choice. **Usage**, **Spending** and **Awards** keep your date range and provider filters as you switch between reports.
+Expand a row for a breakdown, including columns hidden on [mobile](docs/mobile.png), or select a name for the full report. **Replay** shows how the standings changed over the selected period. Drag the slider to compare cumulative token counts at a particular hour or day.
+
+Use **Quick find** (⌘K or Ctrl+K) to jump to a teammate or report. **Usage**, **Spending** and **Awards** keep your date range and provider filters. You can bookmark a specific report, month or profile tab.
+
+Pause the [race animation](src/web/race.mp4) in the banner or use **Compact leaderboard** to hide it and shorten the rows. Your browser remembers both settings. With reduced motion enabled, the board shows a still image and only loads the animation if you press play.
 
 Every attempt sent to an AI provider is saved as its own database row, and you can query all of it with SQL (the standard language for searching databases).
 

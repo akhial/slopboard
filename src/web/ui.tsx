@@ -1,7 +1,7 @@
 // Small building blocks shared by the sections.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, ReactNode, RefObject } from "react";
+import type { CSSProperties, RefObject } from "react";
 import type { Board, PersonRow, RangeKey, TokenCounts } from "../shared/api.ts";
 import { Helmet } from "./art.tsx";
 import { colourOf } from "./colors.ts";
@@ -188,16 +188,6 @@ export function Move({ movement, previous }: { movement: Movement; previous: str
       <span aria-hidden="true">{movement.kind === "up" ? `↑${movement.by}` : movement.kind === "down" ? `↓${movement.by}` : movement.kind === "new" ? "NEW" : "–"}</span>
       <span className="sr-only">{text}</span>
     </span>
-  );
-}
-
-export function SectionHead({ id, title, note, children }: { id: string; title: string; note?: ReactNode; children?: ReactNode }) {
-  return (
-    <header className="section-head">
-      <h2 id={id}>{title}</h2>
-      {note ? <p className="section-note">{note}</p> : null}
-      {children}
-    </header>
   );
 }
 

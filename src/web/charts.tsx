@@ -1,276 +1,328 @@
-// The two hand-drawn charts: usage over time per person, and the weekday-by-hour heatmap.
-
-import { useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { Board, HeatCell } from "../shared/api.ts";
+import { Icon } from "./art.tsx";
 import { colourOf } from "./colors.ts";
-import { clockFor, compact, full, hourLabel, WEEKDAYS } from "./format.ts";
-import { castOf, personStyle, SectionHead, useSize } from "./ui.tsx";
+import { go, personHref, rangeInfo } from "./data.ts";
+import { clockFor, compact, full, hourLabel, pct, WEEKDAYS } from "./format.ts";
+import { personStyle, useSize } from "./ui.tsx";
 
-/** Smallest "round" number at or above the value, so the axis ends on a readable label. */
-function niceCeil(value: number): number {
-  if (value <= 0) return 1;
-  const power = Math.pow(10, Math.floor(Math.log10(value)));
-  for (const m of [1, 1.5, 2, 3, 4, 5, 6, 8, 10]) {
-    if (m * power >= value) return m * power;
-  }
-  return 10 * power;
+/** A single keyboard stop for a whole series or grid. Touch keeps the readout after lifting a finger. */
+export function useChartCursor(length: number, columns = 0) {
+  const [picked, pick] = useState<number | null>(null);
+  const active = picked !== null && picked < length ? picked : null;
+  const reset = () => pick(null);
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!length) return;
+    const clamp = (n: number) => Math.max(0, Math.min(length - 1, n));
+    switch (event.key) {
+      case "Home":
+        pick(0);
+        break;
+      case "End":
+        pick(length - 1);
+        break;
+      case "ArrowRight":
+        pick(clamp((active ?? -1) + 1));
+        break;
+      case "ArrowLeft":
+        pick(clamp((active ?? length) - 1));
+        break;
+      case "ArrowDown":
+        if (!columns) return;
+        pick(clamp((active ?? -columns) + columns));
+        break;
+      case "ArrowUp":
+        if (!columns) return;
+        pick(clamp((active ?? length) - columns));
+        break;
+      case "Escape":
+        reset();
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+  };
+  const onPointerLeave = (event: PointerEvent) => {
+    if (event.pointerType !== "touch") reset();
+  };
+  return { active, pick, handlers: { tabIndex: 0, onKeyDown, onBlur: reset, onPointerLeave } };
 }
 
-export function Timeline({ board }: { board: Board }) {
+function niceCeil(value: number): number {
+  if (value < 4) return 4;
+  const power = 10 ** Math.floor(Math.log10(value));
+  return ([1, 1.5, 2, 3, 4, 5, 6, 8].find((m) => m * power >= value) ?? 10) * power;
+}
+
+export function Timeline({ board, children }: { board: Board; children: ReactNode }) {
   const wrap = useRef<HTMLDivElement>(null);
+  const gradient = useId();
   const { width, rem } = useSize(wrap);
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
-  const [active, setActive] = useState<number | null>(null);
-  const cast = castOf(board);
-  const clock = clockFor(board.timezone);
   const { buckets, series, unit } = board.timeline;
   const n = buckets.length;
-
-  // Stack in leaderboard order, biggest at the bottom. People with nothing in the range have a
-  // series of zeros, which would only add dead chips to the legend.
-  const hasTokens = (id: string) => (series[id] ?? []).some((v) => v > 0);
-  const ids = board.people.map((p) => p.id).filter(hasTokens);
-  for (const id of Object.keys(series)) if (!ids.includes(id) && hasTokens(id)) ids.push(id);
-  const visible = ids.filter((id) => !hidden.has(id));
-  const at = (id: string, i: number) => series[id]?.[i] ?? 0;
-  const totals = buckets.map((_, i) => visible.reduce((sum, id) => sum + at(id, i), 0));
-  const personTotals = new Map(ids.map((id) => [id, (series[id] ?? []).reduce((a, b) => a + b, 0)]));
-  const top = niceCeil(Math.max(0, ...totals));
-  const anything = totals.some((t) => t > 0);
-
-  // Long day ranges only show the day of the month, so they get a second row naming the months.
-  const months = unit === "day" && n > 10;
-  const height = Math.round(rem * (months ? 21 : 20));
-  const pad = { left: rem * 3.3, right: rem * 0.4, top: rem * 0.7, bottom: rem * (months ? 2.9 : 1.9) };
-  const innerW = Math.max(10, width - pad.left - pad.right);
-  const innerH = height - pad.top - pad.bottom;
-  const step = n > 0 ? innerW / n : innerW;
-  const barW = Math.max(1, Math.min(step * 0.8, rem * 4.5));
-  const outlined = barW >= 5;
-  const y = (v: number) => pad.top + innerH - (v / top) * innerH;
-  const ticks = [0.25, 0.5, 0.75, 1].map((f) => top * f);
-
-  const short = (iso: string) => (unit === "hour" ? clock.time(iso).slice(0, 2) : n <= 10 ? `${clock.weekday(iso)} ${clock.dayOfMonth(iso)}` : clock.dayOfMonth(iso));
-  const long = (iso: string) => (unit === "hour" ? `${clock.weekday(iso)} ${clock.time(iso)}–${clock.time(new Date(iso).getTime() + 3_600_000)}` : clock.date(iso));
-  const labelWidth = rem * (unit === "hour" || n > 10 ? 1.9 : 3.6);
-  const every = Math.max(1, Math.ceil(labelWidth / step));
-
-  const peak = totals.indexOf(Math.max(...totals, 0));
-  const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (n === 0) return;
-    const current = active ?? (event.key === "ArrowLeft" ? n : -1);
-    let next: number | null = null;
-    if (event.key === "ArrowRight") next = Math.min(n - 1, current + 1);
-    else if (event.key === "ArrowLeft") next = Math.max(0, current - 1);
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = n - 1;
-    else if (event.key === "Escape") {
-      setActive(null);
-      return;
-    } else return;
-    event.preventDefault();
-    setActive(next);
+  const { active, pick, handlers } = useChartCursor(n);
+  const [stacked, setStacked] = useState(false);
+  const [hidden, setHidden] = useState<string[]>([]);
+  const clock = clockFor(board.timezone);
+  const people = board.people.filter((p) => p.tokens.total > 0);
+  const selected = people.filter((p) => !hidden.includes(p.id));
+  const filtered = selected.length !== people.length;
+  const value = (id: string, i: number) => series[id]?.[i] ?? 0;
+  const totals = buckets.map((_, i) => selected.reduce((sum, p) => sum + value(p.id, i), 0));
+  const teamTotal = active === null ? board.totals.tokens.total : people.reduce((sum, p) => sum + value(p.id, active), 0);
+  const visible = active === null ? selected.reduce((sum, p) => sum + p.tokens.total, 0) : (totals[active] ?? 0);
+  const date = (iso: string) => (unit === "hour" ? clock.time(iso) : clock.date(iso));
+  const focus = active !== null && buckets[active] ? date(buckets[active]) : null;
+  const peak = Math.max(...totals, 0);
+  const peakAt = buckets[totals.indexOf(peak)];
+  const max = niceCeil(peak);
+  const height = Math.min(14 * rem, Math.max(10 * rem, width * 0.36));
+  const left = 3 * rem,
+    right = width - 0.5 * rem,
+    top = 0.7 * rem,
+    bottom = height - 1.65 * rem;
+  const step = Math.max(1, right - left) / Math.max(1, n);
+  const x = (i: number) => left + (i + 0.5) * step;
+  const y = (amount: number) => bottom - (amount / max) * (bottom - top);
+  const labelEvery = Math.max(1, Math.ceil(((n <= 7 && unit === "day" ? 2.15 : 3.85) * rem) / step));
+  const label = (iso: string) => (unit === "hour" ? clock.time(iso) : n <= 7 ? clock.weekday(iso) : clock.date(iso).slice(4));
+  const path = totals.map((amount, i) => `${i ? "L" : "M"}${x(i)} ${y(amount)}`).join(" ");
+  const placeholder = !people.length ? "No tokens in this range." : !selected.length ? "Select a developer to show their traffic." : null;
+  const pickAt = (event: PointerEvent<HTMLDivElement>) => {
+    const dx = event.clientX - event.currentTarget.getBoundingClientRect().left;
+    pick(Math.min(n - 1, Math.max(0, Math.floor((dx - left) / step))));
   };
-
-  const toggle = (id: string) =>
-    setHidden((old) => {
-      const next = new Set(old);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-
-  const activeIso = active !== null ? buckets[active] : undefined;
-  const tipRows = active === null ? [] : visible.map((id) => ({ id, value: at(id, active) })).filter((r) => r.value > 0).sort((a, b) => b.value - a.value);
-  const tipX = active === null ? 0 : pad.left + step * (active + 0.5);
-  const tipSide = tipX > width / 2 ? "left" : "right";
-  const dockTip = width < rem * 27;
+  const toggle = (id: string) => setHidden((ids) => (ids.includes(id) ? ids.filter((key) => key !== id) : [...ids, id]));
 
   return (
-    <section className="timeline panel" aria-labelledby="timeline-title">
-      <SectionHead id="timeline-title" title="Token traffic" note={`Tokens per ${unit}, stacked by developer. ${unit === "hour" ? "The current hour is still unfolding." : "Today is still unfolding."}`} />
-      <div className="legend" role="group" aria-label="Show or hide people">
-        {ids.map((id) => (
-          <button key={id} type="button" className="legend-chip" style={personStyle(id)} aria-pressed={!hidden.has(id)} onClick={() => toggle(id)} title={hidden.has(id) ? "Put back on the chart" : "Hide from chart"}>
-            <i className="who-dot" aria-hidden="true" />
-            {cast.name(id)}
-            <small>{compact(personTotals.get(id) ?? 0)}</small>
-          </button>
-        ))}
-      </div>
-      <div
-        ref={wrap}
-        className="chart"
-        tabIndex={0}
-        role="group"
-        aria-label={`Tokens per ${unit}. ${anything && peak >= 0 && buckets[peak] ? `Busiest ${unit}: ${long(buckets[peak])} with ${compact(totals[peak] ?? 0)} tokens.` : "No tokens yet."} Use the arrow keys to step through.`}
-        onKeyDown={onKey}
-        onBlur={() => setActive(null)}
-        onPointerLeave={() => setActive(null)}
-      >
-        {width > 0 ? (
-          <svg width={width} height={height} role="presentation">
-            {ticks.map((t) => (
-              <g key={t}>
-                <line className="grid-line" x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} />
-                <text className="axis-text" x={pad.left - rem * 0.5} y={y(t)} textAnchor="end" dominantBaseline="middle">
-                  {compact(t)}
-                </text>
-              </g>
-            ))}
-            {buckets.map((iso, i) => {
-              const cx = pad.left + step * (i + 0.5);
-              let acc = 0;
-              return (
-                <g key={iso} className={active === i ? "bar is-active" : active === null ? "bar" : "bar is-dim"}>
-                  {visible.map((id) => {
-                    const v = at(id, i);
-                    if (v <= 0) return null;
-                    const y1 = y(acc + v);
-                    const h = y(acc) - y1;
-                    acc += v;
-                    return <rect key={id} x={cx - barW / 2} y={y1} width={barW} height={Math.max(0.5, h)} fill={colourOf(id)} className={outlined ? "bar-seg" : "bar-seg is-thin"} />;
-                  })}
-                  {(i % every === 0 && n - 1 - i >= every * 0.6) || i === n - 1 ? (
-                    <text className={i === n - 1 ? "axis-text is-now" : "axis-text"} x={cx} y={height - pad.bottom + rem * 1.15} textAnchor="middle">
-                      {short(iso)}
-                    </text>
-                  ) : null}
-                  {months && (i === 0 || clock.month(iso) !== clock.month(buckets[i - 1] ?? iso)) ? (
-                    <g>
-                      <line className="month-tick" x1={pad.left + step * i} x2={pad.left + step * i} y1={y(0)} y2={height - rem * 0.3} />
-                      <text className="axis-text is-month" x={pad.left + step * i + rem * 0.35} y={height - rem * 0.55}>
-                        {clock.month(iso)}
-                      </text>
-                    </g>
-                  ) : null}
-                  <rect className="bar-hit" x={pad.left + step * i} y={pad.top} width={step} height={innerH + pad.bottom} onPointerEnter={() => setActive(i)} onPointerDown={() => setActive(i)} />
-                </g>
-              );
-            })}
-            <line className="axis-line" x1={pad.left} x2={width - pad.right} y1={y(0)} y2={y(0)} />
-          </svg>
-        ) : (
-          <div style={{ height }} />
-        )}
-        {!anything && width > 0 ? <p className="chart-empty">Flatline. The bars will appear the second someone caves.</p> : null}
-        {active !== null && activeIso ? (
-          <div className={dockTip ? "tip tip-docked" : `tip tip-${tipSide}`}
-            style={dockTip ? undefined : tipSide === "right" ? { left: tipX } : { right: width - tipX }} role="status">
-            <p className="tip-title">{long(activeIso)}</p>
-            {tipRows.length > 0 ? (
-              <ul>
-                {tipRows.map((r) => (
-                  <li key={r.id} style={personStyle(r.id)}>
-                    <i className="who-dot" aria-hidden="true" />
-                    <span>{cast.name(r.id)}</span>
-                    <b>{compact(r.value)}</b>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="tip-none">Mercifully quiet.</p>
-            )}
-            {tipRows.length > 1 ? (
-              <p className="tip-total">
-                <span>Total</span>
-                <b>{compact(totals[active] ?? 0)}</b>
-              </p>
-            ) : null}
+    <section className="panel u-traffic">
+      <div className="u-plot">
+        <div className="u-heading">
+          <div>
+            <h2>Token traffic</h2>
+            <p className="u-total" role="status">
+              <b title={full(visible)}>{compact(visible)}</b>
+              <span>{focus ?? (filtered ? "Selected" : rangeInfo(board.range).label)}</span>
+            </p>
           </div>
-        ) : null}
+          <div className="u-mode" role="group" aria-label="Chart type">
+            <button type="button" aria-pressed={!stacked} onClick={() => setStacked(false)}>
+              Total
+            </button>
+            <button type="button" aria-pressed={stacked} onClick={() => setStacked(true)}>
+              By person
+            </button>
+          </div>
+        </div>
+        <div ref={wrap}>
+          {placeholder ? (
+            <p className="u-empty" style={{ height }}>
+              {placeholder}
+            </p>
+          ) : (
+            <div
+              className="u-chart"
+              role="group"
+              aria-label={`Tokens per ${unit}. Use arrow keys to inspect team shares. Escape returns to totals.`}
+              {...handlers}
+              onPointerMove={pickAt}
+              onPointerDown={pickAt}
+            >
+              {width > 0 && (
+                <svg width={width} height={height} aria-hidden="true">
+                  <defs>
+                    <linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
+                      <stop offset="0" stopColor="var(--gold)" stopOpacity=".4" />
+                      <stop offset="1" stopColor="var(--gold)" stopOpacity=".02" />
+                    </linearGradient>
+                  </defs>
+                  {[0, 0.25, 0.5, 0.75, 1].map((proportion) => (
+                    <g key={proportion}>
+                      <text x={left - 0.55 * rem} y={y(max * proportion)} textAnchor="end" dominantBaseline="middle">
+                        {compact(proportion * max)}
+                      </text>
+                      <line x1={left} x2={right} y1={y(max * proportion)} y2={y(max * proportion)} className="u-gridline" />
+                    </g>
+                  ))}
+                  {!stacked && (
+                    <>
+                      <path d={`${path} L${x(n - 1)} ${bottom} L${x(0)} ${bottom} Z`} fill={`url(#${gradient})`} />
+                      <path d={path} fill="none" stroke="var(--u-trace)" strokeWidth={2.75} strokeLinejoin="round" />
+                    </>
+                  )}
+                  {buckets.map((iso, i) => {
+                    let sum = 0;
+                    const barWidth = Math.min(step * 0.7, 3.5 * rem);
+                    const isActive = active === i;
+                    const last = n - 1;
+                    return (
+                      <g key={iso}>
+                        {stacked ? (
+                          <g opacity={active === null || isActive ? 1 : 0.5}>
+                            {selected.map(({ id }) => {
+                              const v = value(id, i);
+                              if (!v) return null;
+                              sum += v;
+                              return (
+                                <rect
+                                  key={id}
+                                  x={x(i) - barWidth / 2}
+                                  width={barWidth}
+                                  y={y(sum)}
+                                  height={Math.max(0.5, y(sum - v) - y(sum))}
+                                  fill={colourOf(id)}
+                                  stroke="var(--card)"
+                                  strokeWidth={barWidth > 4 ? 1 : 0}
+                                />
+                              );
+                            })}
+                          </g>
+                        ) : (
+                          <>
+                            {isActive && <line x1={x(i)} x2={x(i)} y1={top} y2={bottom} className="u-crosshair" />}
+                            {(isActive || n <= 12 || i === last) && (
+                              <circle
+                                cx={x(i)}
+                                cy={y(totals[i] ?? 0)}
+                                r={isActive ? 5 : 3.5}
+                                stroke="var(--card)"
+                                strokeWidth={1.75}
+                                fill="var(--u-trace)"
+                              />
+                            )}
+                          </>
+                        )}
+                        {(last - i) % labelEvery === 0 && (
+                          <text x={Math.min(right - 1.22 * rem, x(i))} y={height - 4} textAnchor="middle">
+                            {label(iso)}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              )}
+            </div>
+          )}
+        </div>
+        {children}
+      </div>
+      <div className="u-share">
+        <div className="u-heading">
+          <h2>Team share</h2>
+          {filtered ? (
+            <button type="button" onClick={() => setHidden([])}>
+              Show all
+            </button>
+          ) : (
+            <span className="u-caption">{focus ?? rangeInfo(board.range).label}</span>
+          )}
+        </div>
+        {!people.length && <p className="u-empty">No active developers.</p>}
+        <ul>
+          {people.map((p) => {
+            const amount = active === null ? p.tokens.total : value(p.id, active);
+            const share = teamTotal ? amount / teamTotal : 0;
+            const enabled = !hidden.includes(p.id);
+            return (
+              <li key={p.id} style={personStyle(p.id)}>
+                <button
+                  type="button"
+                  className="u-series"
+                  aria-pressed={enabled}
+                  onClick={() => toggle(p.id)}
+                  aria-label={`${p.name}, ${full(amount)} tokens, ${pct(share)} of team`}
+                  title={`${enabled ? "Hide" : "Show"} ${p.name} on the chart`}
+                >
+                  <i>{enabled && <Icon name="check" />}</i>
+                  <span className="u-person-name">{p.name}</span>
+                  <span className="u-number">{compact(amount)}</span>
+                  <span className="u-number">{pct(share)}</span>
+                  <span className="u-share-track">
+                    <span style={{ width: `${100 * share}%` }} />
+                  </span>
+                </button>
+                <a href={personHref(p.id)} onClick={go} aria-label={`Open ${p.name}’s report`}>
+                  <Icon name="open" />
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+        {peak > 0 && peakAt && (
+          <div className="u-peak">
+            <span>
+              Peak {unit} · {date(peakAt)}
+            </span>
+            <b title={full(peak)}>{compact(peak)} tokens</b>
+          </div>
+        )}
       </div>
     </section>
   );
 }
 
-// Five stops, --heat-0 (calm) to --heat-4 (feral), set per theme in styles.css: they run from
-// the page colour towards the strongest ink, so "more" reads the same in light and dark mode.
-const HEAT_STOPS = 5;
-
-function heatColour(level: number): string {
-  const clamped = Math.max(0, Math.min(1, level));
-  const pos = clamped * (HEAT_STOPS - 1);
-  const i = Math.min(HEAT_STOPS - 2, Math.floor(pos));
-  const k = Math.round((pos - i) * 100);
-  return `color-mix(in oklab, var(--heat-${i + 1}) ${k}%, var(--heat-${i}))`;
-}
-
 export function Heatmap({ board }: { board: Board }) {
-  const [picked, setPicked] = useState<number | null>(null);
-  const cells = new Map<number, HeatCell>();
-  let max = 0;
-  let peakKey: number | null = null;
-  for (const cell of board.heatmap) {
-    if (cell.weekday < 0 || cell.weekday > 6 || cell.hour < 0 || cell.hour > 23) continue;
-    const key = cell.weekday * 24 + cell.hour;
-    cells.set(key, cell);
-    if (cell.tokens > max) {
-      max = cell.tokens;
-      peakKey = key;
-    }
-  }
-  const describe = (key: number) => {
-    const weekday = Math.floor(key / 24);
-    const hour = key % 24;
-    const cell = cells.get(key);
-    const slot = `${WEEKDAYS[weekday] ?? "?"} ${hourLabel(hour)}–${hourLabel((hour + 1) % 24)}`;
-    return cell ? `${slot}: ${compact(cell.tokens)} tokens across ${full(cell.requests)} ${cell.requests === 1 ? "request" : "requests"}` : `${slot}: dead quiet. Everyone behaving.`;
-  };
-  const shown = picked ?? peakKey;
-  const hoursRow = Array.from({ length: 24 }, (_, h) => h);
+  const { active, pick, handlers } = useChartCursor(168, 24);
+  const cells = new Map(board.heatmap.map((c) => [c.weekday * 24 + c.hour, c]));
+  const peak = board.heatmap.reduce<HeatCell | null>((best, c) => (c.tokens > (best?.tokens ?? 0) ? c : best), null);
+  const shown = active ?? (peak && peak.weekday * 24 + peak.hour);
+  const cell = shown === null ? null : cells.get(shown);
+  const hours = Array.from({ length: 24 }, (_, h) => h);
   return (
-    <section className="heat panel" aria-labelledby="heat-title">
-      <SectionHead id="heat-title" title="Activity by hour" note={`Tokens by weekday and hour over the last 28 days, regardless of range. ${board.timezone} time.`} />
-      <div className="heat-grid" role="img" aria-label={peakKey !== null ? `Heatmap of tokens by weekday and hour. Busiest slot, ${describe(peakKey)}.` : "Heatmap of tokens by weekday and hour. No traffic in the last 28 days."} onPointerLeave={() => setPicked(null)}>
-        <span className="heat-band band-night" aria-hidden="true">
-          bad decisions
-        </span>
-        <span className="heat-band band-office" aria-hidden="true">
-          "working hours"
-        </span>
-        {hoursRow.map((h) =>
-          h % 3 === 0 ? (
-            <span key={h} className="heat-hour" style={{ gridColumn: h + 2 }} aria-hidden="true">
-              {String(h).padStart(2, "0")}
-            </span>
-          ) : null,
+    <section className="panel u-heat">
+      <div className="u-heading">
+        <h2>Activity by hour</h2>
+        <span className="u-caption">Last 28 days · {board.timezone}</span>
+      </div>
+      <div className="u-heat-grid" role="group" aria-label="Activity by weekday and hour. Use the arrow keys to inspect." {...handlers}>
+        {hours.map(
+          (h) =>
+            h % 3 === 0 && (
+              <span key={h} style={{ gridRow: 1, gridColumn: `${h + 2} / span 2` }}>
+                {String(h).padStart(2, "0")}
+              </span>
+            ),
         )}
-        {WEEKDAYS.map((name, weekday) => [
-          <span key={name} className={`heat-day ${weekday >= 5 ? "is-weekend" : ""}`} style={{ gridRow: weekday + 3 }} aria-hidden="true">
-            {name}
+        {WEEKDAYS.map((day, d) => [
+          <span key={day} style={{ gridRow: d + 2, gridColumn: 1 }}>
+            {day}
           </span>,
-          ...hoursRow.map((hour) => {
-            const key = weekday * 24 + hour;
-            const cell = cells.get(key);
-            // A gentle curve so one monster hour does not flatten the rest of the week.
-            const level = cell && max > 0 ? Math.pow(cell.tokens / max, 0.7) : 0;
+          ...hours.map((hour) => {
+            const index = d * 24 + hour;
+            const tokens = cells.get(index)?.tokens ?? 0;
+            const intensity = peak ? Math.pow(tokens / peak.tokens, 0.7) : 0;
             return (
               <i
-                key={key}
-                className={`heat-cell ${cell ? "" : "is-empty"} ${key === shown ? "is-picked" : ""}`}
-                style={{ gridRow: weekday + 3, gridColumn: hour + 2, background: cell ? heatColour(0.06 + level * 0.94) : undefined }}
-                title={describe(key)}
-                onPointerEnter={() => setPicked(key)}
-                onPointerDown={() => setPicked(key)}
+                key={index}
+                aria-hidden="true"
+                className={shown === index ? "is-picked" : undefined}
+                style={{
+                  gridRow: d + 2,
+                  gridColumn: hour + 2,
+                  background: tokens ? `color-mix(in oklab,var(--u-heat) ${12 + 88 * intensity}%,var(--card-2))` : undefined,
+                }}
+                onPointerMove={() => pick(index)}
+                onPointerDown={() => pick(index)}
               />
             );
           }),
         ])}
       </div>
-      <div className="heat-foot">
-        <p className="heat-readout" aria-live="off">
-          <b>{picked !== null ? "Slot" : "Peak"}</b> {shown !== null ? describe(shown) : "Zero traffic in the last 28 days. Incredible restraint."}
-        </p>
-        <p className="heat-scale" aria-hidden="true">
-          calm
-          {[0.06, 0.3, 0.55, 0.8, 1].map((l) => (
-            <i key={l} style={{ background: heatColour(l) }} />
-          ))}
-          feral
-        </p>
-      </div>
+      <p className="u-caption" role="status">
+        {shown === null ? (
+          "No activity in the last 28 days."
+        ) : (
+          <>
+            <strong>
+              {active === null && "Peak · "}
+              {WEEKDAYS[Math.floor(shown / 24)]} {hourLabel(shown % 24)}
+            </strong>{" "}
+            · {compact(cell?.tokens ?? 0)} tokens · {full(cell?.requests ?? 0)} requests
+          </>
+        )}
+      </p>
     </section>
   );
 }

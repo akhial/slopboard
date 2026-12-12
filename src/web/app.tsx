@@ -1,20 +1,17 @@
 import { Component, useEffect, useState } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import type { Board } from "../shared/api.ts";
-import { Awards, Records } from "./cabinet.tsx";
-import { Heatmap, Timeline } from "./charts.tsx";
+import { Cabinet } from "./cabinet.tsx";
+import { Usage } from "./usage.tsx";
 import { providerLabel, VIEWS, sameProviders, useBoard, usePersonDetail, useUrlState } from "./data.ts";
 import type { UrlState } from "./data.ts";
-import { Economics } from "./economics.tsx";
+import { Spending } from "./spending.tsx";
 import { monthLabel } from "./format.ts";
-import { Leader, TeamStats, TokenBreakdown, TokenShares } from "./hero.tsx";
-import { Feed, Models } from "./lists.tsx";
+import { Leader, TeamStats } from "./hero.tsx";
 import { Alerts, DemoBar, Footer, Masthead, Toolbar } from "./masthead.tsx";
 import type { PageStatus } from "./masthead.tsx";
-import { MonthlySpend } from "./monthly.tsx";
 import { PersonNotFound, PersonPage } from "./person-page.tsx";
-import { PoolStrip } from "./pools.tsx";
-import { Bench, Standings } from "./ranking.tsx";
+import { Standings } from "./ranking.tsx";
 import { DayOne, Down, Loading, QuietRange } from "./states.tsx";
 import { contenders } from "./ui.tsx";
 
@@ -33,98 +30,36 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   }
   override render() {
     if (this.state.failed)
-      return <p className="panel-empty guard">This panel choked on its own data. It'll try again on the next refresh.</p>;
+      return (
+        <p className="panel panel-empty guard" role="alert">
+          Couldn't display this section. It will retry on the next refresh.
+        </p>
+      );
     return this.props.children;
   }
 }
 
-function Reports({ board, url }: { board: Board; url: UrlState }) {
-  const quiet = !board.totals.requests;
-  if (!board.lastEventAt && !board.providers) {
+function Reports({ board, url, compact }: { board: Board; url: UrlState; compact: boolean }) {
+  if (url.view === "awards") return <Cabinet board={board} section={url.awards} />;
+  if (url.view === "usage") return <Usage board={board} section={url.usage} />;
+  if (url.view === "spending") return <Spending board={board} section={url.spending} />;
+  if (!board.totals.requests) {
     return (
       <>
-        <DayOne board={board} />
-        {url.view === "board" && (
-          <Guard>
-            <Bench board={board} />
-          </Guard>
-        )}
-        {url.view === "awards" && (
-          <Guard>
-            <Awards board={board} />
-          </Guard>
-        )}
+        {!board.lastEventAt && !board.providers ? <DayOne board={board} /> : <QuietRange range={board.range} providers={board.providers} />}
+        <Standings board={board} compact={compact} />
       </>
     );
   }
   return (
-    <>
-      {quiet && <QuietRange range={board.range} providers={board.providers} />}
-      {url.view === "board" && (
-        <>
-          {!quiet && (
-            <Guard>
-              <Standings board={board} />
-            </Guard>
-          )}
-          <Guard>
-            <Bench board={board} />
-          </Guard>
-        </>
-      )}
-      {url.view === "usage" && (
-        <>
-          <Guard>
-            <TokenBreakdown board={board} />
-          </Guard>
-          <Guard>
-            <PoolStrip board={board} />
-          </Guard>
-          <div className="duo">
-            <Guard>
-              <Timeline board={board} />
-            </Guard>
-            <Guard>
-              <TokenShares board={board} />
-            </Guard>
-          </div>
-          <div className="duo">
-            <Guard>
-              <Models board={board} />
-            </Guard>
-            <div className="activity">
-              <Guard>
-                <Heatmap board={board} />
-              </Guard>
-              <Guard>
-                <Feed board={board} />
-              </Guard>
-            </div>
-          </div>
-        </>
-      )}
-      {url.view === "spending" && (
-        <>
-          <Guard>
-            <Economics board={board} />
-          </Guard>
-          <Guard>
-            <MonthlySpend board={board} />
-          </Guard>
-        </>
-      )}
-      {url.view === "awards" && (
-        <>
-          <Guard>
-            <Awards board={board} />
-          </Guard>
-          <Guard>
-            <Records board={board} />
-          </Guard>
-          {!quiet && !board.awards.length && !board.records.length && <p className="panel-empty">No awards or records yet.</p>}
-        </>
-      )}
-    </>
+    <div className="race-grid">
+      <Guard>
+        <Standings board={board} compact={compact} />
+      </Guard>
+      <Guard>
+        <TeamStats board={board} />
+      </Guard>
+    </div>
   );
 }
 
@@ -188,30 +123,30 @@ export function App() {
   return (
     <div className="page">
       {url.mock ? <DemoBar url={url} /> : null}
-      <Masthead url={url} status={status} refresh={state.refresh} />
-      <div className="shell content">
+      <Masthead
+        url={url}
+        status={status}
+        refresh={state.refresh}
+        people={onPersonPage ? (detail?.people ?? board?.people) : board?.people}
+      />
+      <div className="content">
         <Alerts status={status} />
         {(onPersonPage || (!board && state.error)) && toolbar}
         {onPersonPage && detail ? (
           <Guard>
-            <PersonPage detail={detail} requestedMonth={url.month} switching={personSwitching} />
+            <PersonPage section={url.profile} detail={detail} requestedMonth={url.month} switching={personSwitching} />
           </Guard>
         ) : !onPersonPage && board ? (
           <main className={`board view-${url.view}${compact && url.view === "board" ? " compact" : ""}`} aria-busy={boardSwitching}>
-            {url.view === "board" && board.lastEventAt && (
-              <div className="scoreboard">
-                {!compact && (
-                  <Guard>
-                    <Leader board={board} />
-                  </Guard>
-                )}
-                <Guard>
-                  <TeamStats board={board} />
-                </Guard>
-              </div>
-            )}
             {toolbar}
-            <Reports board={board} url={url} />
+            {url.view === "board" && !compact && (
+              <Guard>
+                <Leader board={board} />
+              </Guard>
+            )}
+            <Guard>
+              <Reports board={board} url={url} compact={compact} />
+            </Guard>
           </main>
         ) : url.personId && state.error?.startsWith("404:") ? (
           <PersonNotFound personId={url.personId} error={state.error} />
@@ -220,8 +155,8 @@ export function App() {
         ) : (
           <Loading />
         )}
+        <Footer meta={status.meta} mock={url.mock} />
       </div>
-      <Footer meta={status.meta} mock={url.mock} />
     </div>
   );
 }
