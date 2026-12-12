@@ -24,7 +24,22 @@ export function rangeInfo(key: RangeKey) {
   return RANGES.find((r) => r.key === key) ?? RANGES[1]!;
 }
 
+export const VIEWS = {
+  board: "Leaderboard",
+  usage: "Usage",
+  spending: "Spending",
+  awards: "Awards",
+} as const;
+export type View = keyof typeof VIEWS;
+export type UsageSection = "quota" | "models" | "requests" | null;
+
 export interface UrlState {
+  view: View;
+  usage: UsageSection;
+  /** Spending breakdown by model, provider or calendar month. Defaults to developers in the selected range. */
+  spending: string | null;
+  awards: "records" | null;
+  profile: "models" | "activity" | "history" | null;
   /** Person id when viewing `/people/:id`, or null for the main board `/`. */
   personId: string | null;
   /** Selected calendar month ("YYYY-MM") or "all" on a user page, or null for server default. */
@@ -124,33 +139,68 @@ function parseMonth(raw: string | null): string | null {
   return MONTH_RE.test(clean) ? clean : null;
 }
 
-function parse(pathname: string, search: string): UrlState {
+export function parseUrl(pathname: string, search: string): UrlState {
   const q = new URLSearchParams(search);
   const personId = parsePersonId(pathname);
   const month = personId ? parseMonth(q.get("month")) : null;
   const range = RANGES.find((r) => r.key === q.get("range"))?.key ?? DEFAULT_RANGE;
   const providers = normalizeProviders(q.getAll("providers"));
   const mock = q.has("mock") && q.get("mock") !== "0" && q.get("mock") !== "false";
-  return { personId, month, range, providers, mock, scenario: mock ? parseScenario(q.get("scenario")) : "normal" };
+  const requested = q.get("view");
+  const view = (Object.keys(VIEWS) as View[]).find((key) => key === requested) ?? "board";
+  const section = view === "usage" ? q.get("usage") : null;
+  const usage = section === "quota" || section === "models" || section === "requests" ? section : null;
+  const detail = view === "spending" ? q.get("spending") : null;
+  const spending = detail === "models" || detail === "providers" ? detail : parseMonth(detail);
+  const awards = view === "awards" && q.get("awards") === "records" ? "records" : null;
+  const tab = personId ? q.get("profile") : null;
+  const profile = tab === "models" || tab === "activity" || tab === "history" ? tab : null;
+  return { view, usage, spending, awards, profile, personId, month, range, providers, mock, scenario: mock ? parseScenario(q.get("scenario")) : "normal" };
 }
 
 /** A link to the same page (or another route when `personId` is patched) with selected state changed. */
-export function hrefFor(patch: Partial<UrlState>): string {
-  const q = new URLSearchParams(location.search);
-  let pathname = location.pathname;
+export function hrefFor(patch: Partial<UrlState>, current: Pick<Location, "pathname" | "search"> = location): string {
+  const q = new URLSearchParams(current.search);
+  let pathname = current.pathname;
   if ("personId" in patch) {
     if (patch.personId) {
       pathname = `/people/${encodeURIComponent(patch.personId)}`;
     } else {
       pathname = "/";
       q.delete("month");
+      q.delete("profile");
     }
   }
   if ("month" in patch) {
     if (!patch.month) q.delete("month");
     else q.set("month", patch.month);
   }
+  if ("profile" in patch && pathname !== "/") {
+    if (patch.profile) q.set("profile", patch.profile);
+    else q.delete("profile");
+  }
+  if (patch.view) {
+    if (patch.view === "board") q.delete("view");
+    else q.set("view", patch.view);
+    if (patch.view !== "usage") q.delete("usage");
+    if (patch.view !== "spending") q.delete("spending");
+    if (patch.view !== "awards") q.delete("awards");
+  }
+  if ("usage" in patch && q.get("view") === "usage") {
+    if (patch.usage) q.set("usage", patch.usage);
+    else q.delete("usage");
+  }
+  if ("spending" in patch && q.get("view") === "spending") {
+    if (patch.spending) q.set("spending", patch.spending);
+    else q.delete("spending");
+  }
+  if ("awards" in patch && q.get("view") === "awards") {
+    if (patch.awards) q.set("awards", patch.awards);
+    else q.delete("awards");
+  }
   if (patch.range) {
+    // The date control should always return from a calendar month to its selected range.
+    if (parseMonth(q.get("spending"))) q.delete("spending");
     if (patch.range === DEFAULT_RANGE) q.delete("range");
     else q.set("range", patch.range);
   }
@@ -199,9 +249,13 @@ function subscribe(fn: () => void): () => void {
 /** Client-side navigation for routes, ranges, months and demo links: no reload, back button still works. */
 export function navigate(href: string): void {
   if (href === location.pathname + location.search) return;
-  const prevPath = location.pathname;
+  const previous = new URL(location.href);
   history.pushState(null, "", href);
-  if (location.pathname !== prevPath) window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  const params = new URLSearchParams(location.search);
+  const newSection = ["view", "usage", "awards", "profile"].some((key) => previous.searchParams.get(key) !== params.get(key));
+  if (location.pathname !== previous.pathname || newSection) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
   for (const fn of listeners) fn();
 }
 
@@ -209,7 +263,7 @@ export function useUrlState(): UrlState {
   const loc = useSyncExternalStore(subscribe, () => `${location.pathname}\0${location.search}`);
   const cache = useRef<{ loc: string; state: UrlState } | null>(null);
   if (!cache.current || cache.current.loc !== loc) {
-    cache.current = { loc, state: parse(location.pathname, location.search) };
+    cache.current = { loc, state: parseUrl(location.pathname, location.search) };
   }
   return cache.current.state;
 }

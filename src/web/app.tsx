@@ -1,19 +1,17 @@
-import { Component, useEffect } from "react";
+import { Component, useEffect, useState } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import type { Board } from "../shared/api.ts";
-import { Awards, Records } from "./cabinet.tsx";
-import { Heatmap, Timeline } from "./charts.tsx";
-import { providerLabel, rangeInfo, sameProviders, useBoard, usePersonDetail, useUrlState } from "./data.ts";
-import { Economics } from "./economics.tsx";
+import { Cabinet } from "./cabinet.tsx";
+import { Usage } from "./usage.tsx";
+import { providerLabel, VIEWS, sameProviders, useBoard, usePersonDetail, useUrlState } from "./data.ts";
+import type { UrlState } from "./data.ts";
+import { Spending } from "./spending.tsx";
 import { monthLabel } from "./format.ts";
-import { Guilt, HeroMain, Tiles } from "./hero.tsx";
-import { Feed, Models } from "./lists.tsx";
-import { Alerts, DemoBar, Footer, Masthead, PretendBill, Ticker } from "./masthead.tsx";
+import { Leader, TeamStats } from "./hero.tsx";
+import { Alerts, DemoBar, Footer, Masthead, Toolbar } from "./masthead.tsx";
 import type { PageStatus } from "./masthead.tsx";
-import { MonthlySpend } from "./monthly.tsx";
 import { PersonNotFound, PersonPage } from "./person-page.tsx";
-import { PoolStrip } from "./pools.tsx";
-import { Bench, Podium, Standings } from "./ranking.tsx";
+import { Standings } from "./ranking.tsx";
 import { DayOne, Down, Loading, QuietRange } from "./states.tsx";
 import { contenders } from "./ui.tsx";
 
@@ -31,117 +29,63 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
     if (this.state.failed && previous.children !== this.props.children) this.setState({ failed: false });
   }
   override render() {
-    if (this.state.failed) return <p className="panel-empty guard">This panel choked on its own data. It'll try again on the next refresh.</p>;
+    if (this.state.failed)
+      return (
+        <p className="panel panel-empty guard" role="alert">
+          Couldn't display this section. It will retry on the next refresh.
+        </p>
+      );
     return this.props.children;
   }
 }
 
-function BoardView({ board, switching }: { board: Board; switching: boolean }) {
-  // Board.people lists everyone who has a key, active or not, so it says nothing about whether
-  // anything happened. Day one is an empty store; quiet is a range without a single request.
-  const dayOne = board.lastEventAt === null;
-  const quiet = !dayOne && board.totals.requests === 0;
-  const info = rangeInfo(board.range);
+function Reports({ board, url, compact }: { board: Board; url: UrlState; compact: boolean }) {
+  if (url.view === "awards") return <Cabinet board={board} section={url.awards} />;
+  if (url.view === "usage") return <Usage board={board} section={url.usage} />;
+  if (url.view === "spending") return <Spending board={board} section={url.spending} />;
+  if (!board.totals.requests) {
+    return (
+      <>
+        {!board.lastEventAt && !board.providers ? <DayOne board={board} /> : <QuietRange range={board.range} providers={board.providers} />}
+        <Standings board={board} compact={compact} />
+      </>
+    );
+  }
   return (
-    <main className={switching ? "board is-switching" : "board"} aria-busy={switching}>
-      {dayOne ? (
-        <>
-          <DayOne board={board} />
-          <Guard>
-            <Bench board={board} title="The suspect list" note="Keys are in circulation. Nobody has made the first move yet. One prompt takes #1." />
-          </Guard>
-          <Guard>
-            <Awards board={board} />
-          </Guard>
-        </>
-      ) : (
-        <>
-          {/* One grid, three blocks: the cards and the total on one side, the black slab of team
-              numbers on the other (see .top in styles.css). */}
-          <div className={quiet ? "top" : "top has-podium"}>
-            {quiet ? null : (
-              <Guard>
-                <Podium board={board} />
-              </Guard>
-            )}
-            <Guard>
-              <HeroMain board={board} />
-            </Guard>
-            <Guard>
-              <Tiles board={board} />
-            </Guard>
-          </div>
-          <Guard>
-            <PoolStrip board={board} />
-          </Guard>
-          {quiet ? (
-            <>
-              <QuietRange range={board.range} providers={board.providers} />
-              <Guard>
-                <Bench
-                  board={board}
-                  title="Everyone has an alibi"
-                  note={
-                    board.providers
-                      ? `Not a single person sent a ${board.providers.map(providerLabel).join(" + ")} request ${info.phrase}.`
-                      : `Not a single person sent a request ${info.phrase}.`
-                  }
-                />
-              </Guard>
-            </>
-          ) : (
-            <Guard>
-              <Standings board={board} />
-            </Guard>
-          )}
-          <Guard>
-            <MonthlySpend board={board} />
-          </Guard>
-          <Guard>
-            <Awards board={board} />
-          </Guard>
-          <Guard>
-            <Records board={board} />
-          </Guard>
-          <div className="duo">
-            <Guard>
-              <Timeline board={board} />
-            </Guard>
-            <Guard>
-              <Guilt board={board} />
-            </Guard>
-          </div>
-          <div className="duo">
-            <Guard>
-              <Models board={board} />
-            </Guard>
-            <Guard>
-              <Feed board={board} />
-            </Guard>
-          </div>
-          <Guard>
-            <Economics board={board} />
-          </Guard>
-          <div className="duo">
-            <Guard>
-              <Heatmap board={board} />
-            </Guard>
-            <PretendBill board={board} />
-          </div>
-        </>
-      )}
-    </main>
+    <div className="race-grid">
+      <Guard>
+        <Standings board={board} compact={compact} />
+      </Guard>
+      <Guard>
+        <TeamStats board={board} />
+      </Guard>
+    </div>
   );
 }
 
 export function App() {
   const url = useUrlState();
+  const [compact, setCompact] = useState(() => {
+    try {
+      return localStorage.getItem("slopboard.compact") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCompact = () => {
+    setCompact(!compact);
+    try {
+      localStorage.setItem("slopboard.compact", String(!compact));
+    } catch {
+      /* Keep the in-memory preference when storage is unavailable. */
+    }
+  };
   const boardState = useBoard(url);
   const personState = usePersonDetail(url);
   const onPersonPage = url.personId !== null;
 
-  const { board, error: boardError, loading: boardLoading } = boardState;
-  const { detail, error: personError, loading: personLoading } = personState;
+  const { board } = boardState;
+  const { detail } = personState;
 
   const leader = board ? contenders(board)[0]?.name : undefined;
   const providerTitle = url.providers ? url.providers.map(providerLabel).join(" + ") : null;
@@ -157,74 +101,62 @@ export function App() {
       document.title = parts.join(" · ");
       return;
     }
-    const parts = [leader ? `#1 ${leader}` : null, providerTitle, "Slopboard"].filter(Boolean);
+    const parts = [url.view === "board" && leader ? `#1 ${leader}` : VIEWS[url.view], providerTitle, "Slopboard"].filter(Boolean);
     document.title = parts.join(" · ");
-  }, [onPersonPage, detail, url.personId, leader, providerTitle]);
+  }, [onPersonPage, detail, url.personId, url.view, leader, providerTitle]);
 
-  const status: PageStatus = onPersonPage
-    ? {
-        meta: detail
-          ? {
-              generatedAt: detail.generatedAt,
-              timezone: detail.timezone,
-              collectorLagSeconds: detail.collectorLagSeconds,
-              providers: detail.providers,
-              availableProviders: detail.availableProviders,
-            }
-          : null,
-        error: personError,
-        loading: personLoading,
-        fetchedAt: personState.fetchedAt,
-      }
-    : {
-        meta: board
-          ? {
-              generatedAt: board.generatedAt,
-              timezone: board.timezone,
-              collectorLagSeconds: board.collectorLagSeconds,
-              providers: board.providers,
-              availableProviders: board.availableProviders,
-            }
-          : null,
-        error: boardError,
-        loading: boardLoading,
-        fetchedAt: boardState.fetchedAt,
-      };
-
+  const state = onPersonPage ? personState : boardState;
+  const status: PageStatus = {
+    meta: onPersonPage ? detail : board,
+    error: state.error,
+    loading: state.loading,
+    fetchedAt: state.fetchedAt,
+  };
   const boardSwitching = board ? board.range !== url.range || !sameProviders(board.providers, url.providers) : false;
   const personSwitching = detail
     ? detail.person.id !== url.personId ||
       (url.month !== null && detail.month !== url.month) ||
       !sameProviders(detail.providers, url.providers)
     : false;
-  const isNotFound = onPersonPage && !detail && personError !== null && personError.startsWith("404:");
+  const toolbar = <Toolbar url={url} meta={status.meta} compact={compact} toggleCompact={toggleCompact} />;
 
   return (
     <div className="page">
       {url.mock ? <DemoBar url={url} /> : null}
-      <Masthead url={url} status={status} boardRange={board?.range ?? null} />
-      {!onPersonPage ? <Ticker board={board} down={!board && boardError !== null} /> : null}
-      <Alerts status={status} />
-      {onPersonPage ? (
-        detail ? (
+      <Masthead
+        url={url}
+        status={status}
+        refresh={state.refresh}
+        people={onPersonPage ? (detail?.people ?? board?.people) : board?.people}
+      />
+      <div className="content">
+        <Alerts status={status} />
+        {(onPersonPage || (!board && state.error)) && toolbar}
+        {onPersonPage && detail ? (
           <Guard>
-            <PersonPage detail={detail} requestedMonth={url.month} switching={personSwitching} />
+            <PersonPage section={url.profile} detail={detail} requestedMonth={url.month} switching={personSwitching} />
           </Guard>
-        ) : isNotFound ? (
-          <PersonNotFound personId={url.personId!} error={personError!} />
-        ) : personError ? (
-          <Down error={personError} onRetry={personState.refresh} loading={personLoading} />
+        ) : !onPersonPage && board ? (
+          <main className={`board view-${url.view}${compact && url.view === "board" ? " compact" : ""}`} aria-busy={boardSwitching}>
+            {toolbar}
+            {url.view === "board" && !compact && (
+              <Guard>
+                <Leader board={board} />
+              </Guard>
+            )}
+            <Guard>
+              <Reports board={board} url={url} compact={compact} />
+            </Guard>
+          </main>
+        ) : url.personId && state.error?.startsWith("404:") ? (
+          <PersonNotFound personId={url.personId} error={state.error} />
+        ) : state.error ? (
+          <Down error={state.error} onRetry={state.refresh} loading={state.loading} />
         ) : (
           <Loading />
-        )
-      ) : board ? (
-        <BoardView board={board} switching={boardSwitching} />
-      ) : boardError ? (
-        <Down error={boardError} onRetry={boardState.refresh} loading={boardLoading} />
-      ) : (
-        <Loading />
-      )}
-      <Footer meta={status.meta} mock={url.mock} />
+        )}
+        <Footer meta={status.meta} mock={url.mock} />
+      </div>
     </div>
   );
 }

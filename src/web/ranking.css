@@ -1,0 +1,649 @@
+/* One timing board for the dashboard column and a full-width phone. */
+.standings {
+  --row: 3.125rem;
+  container: standings / inline-size;
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.standings.is-compact {
+  --row: 2.5rem;
+}
+.standings > header,
+.standings .standings-sort,
+.standings .toggle-replay {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.standings > header {
+  padding: 0.65rem 1rem 0.65rem 1.15rem;
+  border-bottom: 1px solid var(--line);
+}
+.standings h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  font: 800 1.08rem/1 var(--display);
+  margin-right: auto;
+}
+.standings .standings-sort,
+.standings .toggle-replay {
+  position: relative;
+  min-height: 1.95rem;
+  font: 650 0.79rem/1 var(--font);
+  border-radius: 0.45rem;
+  padding-inline: 0.65rem;
+}
+.standings h2::before {
+  content: "";
+  background: repeating-conic-gradient(transparent 0 25%, var(--hot) 0 50%) 0 0 / 0.625rem 0.625rem;
+  width: 1.25rem;
+  height: 0.9375rem;
+  transform: skew(-20deg);
+}
+.standings-sort .sort-label {
+  font-weight: 500;
+}
+.standings-sort {
+  color: var(--muted);
+  border: 1px solid var(--line-2);
+}
+.standings-sort .icon,
+.toggle-replay .icon {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+.standings-sort .icon:nth-of-type(2) {
+  transform: rotate(90deg);
+  width: 0.75rem;
+}
+.standings-sort select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.standings-sort:focus-within {
+  outline: 2px solid var(--hot);
+  outline-offset: 2px;
+}
+.standings-sort:hover {
+  color: var(--fg);
+  background: var(--card-2);
+}
+.standings .toggle-replay {
+  color: var(--hot);
+  background: color-mix(in srgb, var(--gold) 11%, transparent);
+}
+.standings .toggle-replay:hover {
+  background: color-mix(in srgb, var(--gold) 22%, transparent);
+}
+.standings .toggle-replay svg {
+  width: 0.8rem;
+  height: 0.8rem;
+}
+
+/* Let the developer name use the remaining space. */
+.standings table {
+  --pos: 10%;
+  --tokens: 15%;
+  --cost: 11%;
+  --extra: 13%;
+  --streak: 10%;
+  --trend: 13%;
+  --more: 2.6rem;
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.standings th,
+.standings td {
+  padding: 0;
+  text-align: left;
+}
+.standings thead th {
+  width: var(--extra);
+  font: 650 0.68rem/1 var(--font);
+  letter-spacing: 0.045em;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--card-2) 64%, var(--card));
+  text-transform: uppercase;
+}
+.standings thead th:first-child {
+  width: var(--pos);
+  padding-left: 1.2rem;
+}
+.standings thead th:nth-child(2) {
+  width: auto;
+}
+.standings thead .col-tokens {
+  width: var(--tokens);
+}
+.standings thead .col-costUsd {
+  width: var(--cost);
+}
+.standings thead .col-streakDays {
+  width: var(--streak);
+}
+.standings thead .col-trend {
+  width: var(--trend);
+}
+.standings thead .col-more {
+  width: var(--more);
+}
+.standings thead button {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  height: 2rem;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+.standings thead button:hover {
+  color: var(--fg);
+}
+.standings thead th[aria-sort] {
+  color: var(--hot);
+}
+.standings thead .icon {
+  width: 0.76rem;
+  height: 0.76rem;
+  stroke-width: 2.3;
+}
+.standings thead th[aria-sort="ascending"] .icon {
+  transform: rotate(180deg);
+}
+.standings tbody {
+  border-block-start: 1px solid var(--line);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--pc) 9%, transparent), transparent 32%);
+}
+.standings tbody:hover,
+.standings tbody:has([aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--pc) 5%, var(--card));
+}
+.standings .driver td {
+  height: var(--row);
+  font: 550 0.85rem/1.2 var(--mono);
+  letter-spacing: -0.025em;
+}
+.standings .rank,
+.standings .driver-link,
+.standings .token-value,
+.standings .streak {
+  display: flex;
+  align-items: center;
+}
+.standings .rank {
+  padding-left: 2cqw;
+  gap: 0.4rem;
+}
+.standings .place {
+  flex: none;
+  font: 850 1.1rem/1.2 var(--display);
+  width: 1.55rem;
+  text-align: center;
+  color: var(--fg);
+  transform: skew(-10deg);
+  letter-spacing: -0.03em;
+}
+.standings .place[data-place="1"] {
+  color: var(--hot);
+}
+.standings .place[data-place="2"] {
+  color: light-dark(#516077, #c5cdd9);
+}
+.standings .place[data-place="3"] {
+  color: light-dark(#93531c, #e5a970);
+}
+.standings .move {
+  font: 720 0.66rem/1 var(--font);
+}
+.standings .move-new {
+  font-size: 0.55rem;
+}
+.standings .driver-link {
+  gap: 0.47rem;
+  padding-inline: 0.48rem 0.4rem;
+  border-left: 3px solid var(--pc);
+}
+.standings .avatar {
+  width: 2.12rem;
+}
+.standings .driver-link span:last-child {
+  min-width: 0;
+}
+.standings .driver-link b,
+.standings .driver-link small,
+.standings .bench summary small,
+.race-replay a {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.standings .driver-link b {
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.standings .driver-link small {
+  color: var(--muted);
+  font: 500 0.73rem/1.3 var(--font);
+  margin-top: 0.12rem;
+}
+.standings a:hover {
+  color: var(--hot);
+}
+.standings.is-compact .driver-link small {
+  display: none;
+}
+.standings.is-compact .avatar {
+  width: 1.75rem;
+}
+.standings .token-value {
+  gap: 0.4rem;
+  font: 750 0.97rem/1.1 var(--display);
+}
+.standings .token-value small {
+  color: var(--muted);
+  font: 550 0.72rem var(--font);
+}
+.standings .streak {
+  gap: 0.2rem;
+}
+.standings .streak .icon {
+  width: 0.95rem;
+  height: 0.95rem;
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+.standings .spark {
+  width: 91%;
+  display: block;
+  height: 1.55rem;
+}
+.standings .unpriced {
+  font: 550 0.74rem var(--font);
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.standings .col-more button {
+  display: grid;
+  width: 100%;
+  height: var(--row);
+  place-items: center;
+  color: var(--muted);
+}
+.standings .col-more button:hover {
+  color: var(--hot);
+}
+.standings .col-more button:focus-visible {
+  outline-offset: -0.25rem;
+}
+.standings .col-more .icon,
+.standings .bench .icon {
+  height: 0.95rem;
+  width: 0.95rem;
+}
+.standings .col-more button .icon {
+  transform: rotate(90deg);
+}
+.standings .col-more button[aria-expanded="true"] .icon {
+  transform: rotate(-90deg);
+}
+.standings .bench[open] summary svg {
+  transform: rotate(90deg);
+}
+
+/* Details are reachable without losing the current team or filters. */
+.standings .row-detail {
+  margin: 0 1rem 0.85rem;
+  padding: 1rem;
+  font-size: 0.8rem;
+  background: var(--bg);
+  color: var(--muted);
+  border-radius: var(--r-m);
+  overflow-wrap: anywhere;
+}
+.standings .detail-heading,
+.standings .detail-footer {
+  display: flex;
+  gap: 0.35rem 0.8rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.standings .detail-heading {
+  color: var(--fg);
+}
+.standings .detail-tokens {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin-block: 0.35rem 0.6rem;
+}
+.standings .detail-tokens .spark {
+  width: 23%;
+  max-width: 6rem;
+  margin-left: auto;
+}
+.standings table:has(.col-trend) .detail-tokens .spark {
+  display: none;
+}
+.standings .detail-heading small {
+  font: 500 0.8rem var(--font);
+  color: var(--muted);
+}
+.standings .detail-heading a {
+  margin-left: auto;
+  color: var(--hot);
+  font-weight: 700;
+}
+.standings .detail-heading a:hover {
+  text-decoration: underline;
+}
+.standings .detail-heading .icon {
+  height: 0.85rem;
+  width: 0.85rem;
+}
+.standings .detail-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+.standings .detail-stats dd {
+  color: var(--fg);
+  font: 650 0.85rem var(--mono);
+}
+.standings .detail-stats,
+.standings .detail-footer {
+  border-top: 1px solid var(--line);
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+}
+.standings .detail-footer {
+  font-size: 0.74rem;
+}
+.standings .bench {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.standings .bench summary,
+.standings .bench a {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.45rem;
+  padding-inline: 1.15rem;
+}
+.standings .bench summary {
+  white-space: nowrap;
+  font-weight: 650;
+}
+.standings table + .bench,
+.standings .bench li {
+  border-top: 1px solid var(--line);
+}
+.standings .bench summary:hover {
+  color: var(--fg);
+  background: var(--card-2);
+}
+.standings .bench summary:focus-visible {
+  outline-offset: -0.2rem;
+}
+.standings .bench small {
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.standings .bench summary small {
+  margin-left: auto;
+}
+.standings .bench[open] summary small {
+  display: none;
+}
+.standings .bench a {
+  overflow-wrap: anywhere;
+  min-height: 2.9rem;
+}
+.standings .bench .avatar {
+  width: 1.5rem;
+}
+.standings .bench b {
+  margin-right: auto;
+}
+.standings .bench a small {
+  text-align: right;
+}
+
+.standings .race-replay {
+  padding-inline: 1.1rem;
+}
+.replay-controls {
+  display: flex;
+  align-items: center;
+  padding-block: 0.6rem;
+  gap: 0.65rem;
+  font: 600 0.8rem var(--mono);
+}
+.replay-controls button {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--gold);
+  color: var(--ink);
+}
+.replay-controls input {
+  flex: 1;
+  min-width: 0;
+  height: 2rem;
+  margin: 0;
+  accent-color: var(--hot);
+  cursor: pointer;
+}
+.race-replay ol {
+  position: relative;
+}
+.race-replay li {
+  display: grid;
+  grid-template-columns: auto 21% 1fr 4rem;
+  align-items: center;
+  gap: 0.7rem;
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--row);
+  font-size: 0.9rem;
+  font-weight: 680;
+  border-top: 1px solid var(--line);
+  transition: transform 0.25s ease;
+}
+.race-replay li b {
+  text-align: right;
+  font: 650 0.85rem var(--mono);
+}
+.race-lane {
+  height: 0.5rem;
+  margin-inline: 0.75rem;
+  background: var(--line);
+  transform: skewX(-15deg);
+  border-radius: 0.12rem;
+}
+.race-lane::after {
+  position: absolute;
+  right: -0.18rem;
+  top: -0.48rem;
+  content: "";
+  height: 1.5rem;
+  width: 0.7rem;
+  background: repeating-conic-gradient(transparent 0 25%, var(--line-2) 0 50%) 0 0 / 6px 6px;
+  z-index: -1;
+}
+.race-lane i {
+  display: block;
+  height: 100%;
+  background: var(--pc);
+  position: relative;
+  transition: width 0.28s ease;
+}
+.race-lane .avatar {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translate(45%, -50%) skewX(15deg);
+}
+.race-replay p {
+  color: var(--muted);
+  font-size: 0.76rem;
+  padding-block: 0.6rem;
+  border-top: 1px solid var(--line);
+}
+
+@container standings (max-width: 43rem) {
+  .standings table {
+    --tokens: 13%;
+    --extra: 14%;
+  }
+  .standings .token-value small {
+    display: none;
+  }
+  .standings thead th {
+    font-size: 0.635rem;
+  }
+  .standings .rank {
+    gap: 0.22rem;
+    padding-left: 0.75rem;
+  }
+}
+@container standings (max-width: 39rem) {
+  .standings table {
+    --pos: 4rem;
+    --tokens: 4.8rem;
+    --cost: 4.6rem;
+    --extra: 5.8rem;
+    --streak: 4.5rem;
+    --trend: 0px;
+    --more: 2.3rem;
+  }
+  .standings .driver-link {
+    gap: 0.4rem;
+  }
+}
+@container standings (max-width: 33rem) {
+  .standings table {
+    --pos: 2.8rem;
+    --tokens: 4rem;
+    --cost: 4.5rem;
+    --extra: 5.3rem;
+  }
+  .standings .rank {
+    flex-direction: column;
+    padding: 0;
+    gap: 0.12rem;
+  }
+  .standings .place {
+    font-size: 0.95rem;
+  }
+  .standings .driver-link {
+    padding-left: 0;
+    border: 0;
+  }
+  .standings .sort-label {
+    display: none;
+  }
+  .standings thead th:first-child {
+    text-align: center;
+    padding-left: 0;
+  }
+  .standings .detail-stats,
+  .standings .split-legend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container standings (max-width: 29rem) {
+  .standings > header {
+    padding: 0.55rem 0.65rem;
+    gap: 0.4rem;
+  }
+  .standings h2 {
+    font-size: 1rem;
+  }
+  .standings h2::before {
+    display: none;
+  }
+  .standings .avatar {
+    width: 1.85rem;
+  }
+  .standings .driver-link b {
+    font-size: 0.86rem;
+  }
+  .standings .driver-link small {
+    font-size: 0.68rem;
+  }
+  .standings .driver td {
+    font-size: 0.78rem;
+  }
+  .standings .token-value {
+    font-size: 0.84rem;
+  }
+  .standings .bench summary,
+  .standings .bench a {
+    padding-inline: 0.8rem;
+  }
+  .standings .row-detail {
+    margin: 0 0.5rem 0.6rem;
+    padding: 0.7rem;
+  }
+  .standings .race-replay {
+    padding-inline: 0.6rem;
+  }
+  .race-replay li {
+    gap: 0.45rem;
+    grid-template-columns: auto 24% 1fr 3rem;
+    font-size: 0.8rem;
+  }
+  .race-replay li b,
+  .replay-controls {
+    font-size: 0.75rem;
+  }
+}
+@container standings (max-width: 22rem) {
+  .standings table {
+    --pos: 2.15rem;
+    --tokens: 3.7rem;
+    --cost: 3.95rem;
+    --extra: 5.05rem;
+    --more: 1.9rem;
+  }
+  .standings .standings-sort,
+  .standings .toggle-replay {
+    padding-inline: 0.45rem;
+    gap: 0.25rem;
+  }
+  .standings-sort .sort-icon {
+    display: none;
+  }
+  .standings thead th {
+    font-size: 0.58rem;
+    letter-spacing: 0.02em;
+  }
+  .standings .driver-link,
+  .standings .driver-link b {
+    gap: 0.28rem;
+    font-size: 0.8rem;
+  }
+  .standings .avatar {
+    width: 1.55rem;
+  }
+  .standings .driver td,
+  .standings .unpriced {
+    font-size: 0.72rem;
+  }
+  .standings .token-value {
+    font-size: 0.8rem;
+  }
+}

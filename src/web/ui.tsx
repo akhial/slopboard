@@ -1,10 +1,10 @@
 // Small building blocks shared by the sections.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, ReactNode, RefObject } from "react";
+import type { CSSProperties, RefObject } from "react";
 import type { Board, PersonRow, RangeKey, TokenCounts } from "../shared/api.ts";
-import { colourOf, initials } from "./colors.ts";
-import { compact, full, pct } from "./format.ts";
+import { colourOf } from "./colors.ts";
+import { compact, count, full, pct } from "./format.ts";
 
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -39,7 +39,7 @@ export function Num({ value, format = compact, className }: { value: number; for
     return () => cancelAnimationFrame(frame);
   }, [value, format]);
   return (
-    <span ref={ref} className={className} title={full(value)}>
+    <span ref={ref} className={className} title={format === compact || format === count ? full(value) : undefined}>
       {format(shown.current ?? value)}
     </span>
   );
@@ -66,8 +66,8 @@ export function castOf(board: Board): Cast {
 
 /**
  * On the board means: a real person with tokens in this range. Having a key is not enough, and
- * neither is the shared key's traffic. Only these people get a place, a podium step, a rank
- * movement and a mention in the tab title.
+ * neither is the shared key's traffic. Only these people get a place, a rank movement
+ * and a mention in the tab title.
  */
 export function onBoard(person: PersonRow): boolean {
   return !person.unassigned && person.tokens.total > 0;
@@ -82,10 +82,10 @@ export function personStyle(id: string | null | undefined): CSSProperties {
   return { "--pc": colourOf(id) } as CSSProperties;
 }
 
-export function Avatar({ id, name, ghost = false, className = "" }: { id: string; name: string; ghost?: boolean; className?: string }) {
+export function Avatar({ id, ghost = false, className = "" }: { id: string; ghost?: boolean; className?: string }) {
   return (
     <span className={`avatar ${ghost ? "is-ghost" : ""} ${className}`} style={personStyle(id)} aria-hidden="true">
-      {ghost ? "?" : initials(name)}
+      {ghost && "?"}
     </span>
   );
 }
@@ -107,7 +107,7 @@ export const TOKEN_KINDS: readonly { key: "input" | "cacheRead" | "cacheWrite" |
   { key: "output", label: "Output", short: "out", hint: "Model output tokens, reasoning included" },
 ];
 
-/** One bar split into input / cache read / cache write / output. Texture means token kind, never a person. */
+/** One bar split into input / cache read / cache write / output. Uses the same key as the daily chart. */
 export function SplitBar({ tokens, className = "" }: { tokens: TokenCounts; className?: string }) {
   const sum = tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output;
   const label = TOKEN_KINDS.map((k) => `${k.label} ${compact(tokens[k.key])}`).join(", ");
@@ -142,33 +142,20 @@ export function SplitLegend({ tokens, className = "" }: { tokens: TokenCounts; c
   );
 }
 
-/** Tiny bar chart of one person's tokens per bucket. */
-export function Spark({ values, id, className = "" }: { values: readonly number[]; id: string; className?: string }) {
-  const n = values.length;
-  const max = Math.max(1, ...values);
-  const w = 100;
-  const h = 32;
-  if (n === 0) return <svg className={`spark ${className}`} viewBox={`0 0 ${w} ${h}`} aria-hidden="true" />;
-  const dense = n > 40;
-  const step = w / n;
-  let area = `M0 ${h}`;
-  if (dense) {
-    values.forEach((v, i) => {
-      area += ` L${(i * step).toFixed(2)} ${(h - (v / max) * (h - 2)).toFixed(2)} L${((i + 1) * step).toFixed(2)} ${(h - (v / max) * (h - 2)).toFixed(2)}`;
-    });
-    area += ` L${w} ${h} Z`;
-  }
+/** Trends use a common time scale with an independent peak for each person. */
+export function Spark({ values, id }: { values: readonly number[]; id: string }) {
+  const peak = Math.max(1, ...values);
+  const points = values.map((v, i) => {
+    const x = 96 * i / Math.max(1, values.length - 1) + 2;
+    return `${x.toFixed(2)},${(27 - v / peak * 23).toFixed(2)}`;
+  });
+  if (points.length < 2) return <span>–</span>;
+  const end = 27 - values[values.length - 1]! / peak * 23;
   return (
-    <svg className={`spark ${className}`} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={personStyle(id)} aria-hidden="true">
-      {dense ? (
-        <path d={area} className="spark-fill" />
-      ) : (
-        values.map((v, i) => {
-          const bar = v > 0 ? Math.max(1.5, (v / max) * (h - 1)) : 0.8;
-          const gap = Math.min(1.2, step * 0.18);
-          return <rect key={i} x={i * step + gap / 2} y={h - bar} width={Math.max(0.5, step - gap)} height={bar} className={v > 0 ? "spark-fill" : "spark-zero"} />;
-        })
-      )}
+    <svg className="spark" viewBox="0 0 100 32" preserveAspectRatio="none" style={personStyle(id)} aria-hidden="true">
+      <polygon points={`2,30 ${points.join(" ")} 98,30`} fill="var(--pc)" opacity=".1" />
+      <polyline points={points.join(" ")} fill="none" stroke="var(--pc)" strokeWidth="2" strokeLinejoin="round" />
+      <circle cx="98" cy={end} r="2.5" fill="var(--pc)" />
     </svg>
   );
 }
@@ -197,22 +184,9 @@ export function Move({ movement, previous }: { movement: Movement; previous: str
   }[movement.kind];
   return (
     <span className={`move move-${movement.kind}`} title={text}>
-      <span aria-hidden="true">{movement.kind === "up" ? `↑${movement.by}` : movement.kind === "down" ? `↓${movement.by}` : movement.kind === "new" ? "NEW" : "="}</span>
+      <span aria-hidden="true">{movement.kind === "up" ? `↑${movement.by}` : movement.kind === "down" ? `↓${movement.by}` : movement.kind === "new" ? "NEW" : "–"}</span>
       <span className="sr-only">{text}</span>
     </span>
-  );
-}
-
-/** A section title: plain words, then one scribbled in brush script. */
-export function SectionHead({ id, title, mark, note, children }: { id: string; title: string; mark: string; note?: ReactNode; children?: ReactNode }) {
-  return (
-    <header className="section-head">
-      <h2 id={id}>
-        {title} <em className="scrawl">{mark}</em>
-      </h2>
-      {note ? <p className="section-note">{note}</p> : null}
-      {children}
-    </header>
   );
 }
 

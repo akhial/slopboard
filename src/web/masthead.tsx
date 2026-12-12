@@ -1,16 +1,14 @@
-// Everything around the board: demo bar, masthead with range switcher and theme toggle, ticker,
-// warnings, footer.
-
-import type { Board } from "../shared/api.ts";
-import { boardHref, go, hrefFor, providerLabel, RANGES, REFRESH_MS, sameProviders, toggleProvider, useNow } from "./data.ts";
-import type { UrlState } from "./data.ts";
-import { ago, clockFor, duration, usd } from "./format.ts";
+import "./navigation.css";
+import { useEffect, useRef, useState } from "react";
+import { boardHref, go, hrefFor, navigate, personHref, providerLabel, RANGES, REFRESH_MS, toggleProvider, useNow, VIEWS } from "./data.ts";
+import type { UrlState, View } from "./data.ts";
+import { ago, clockFor, duration } from "./format.ts";
 import { SCENARIOS } from "./mock.ts";
 import { useTheme } from "./theme.ts";
-import type { ThemeChoice } from "./theme.ts";
-import { Cutout, Doodle, Icon } from "./art.tsx";
+import type { PersonRef } from "../shared/api.ts";
+import { Avatar, personStyle } from "./ui.tsx";
+import { Icon } from "./art.tsx";
 import type { IconName } from "./art.tsx";
-import { castOf } from "./ui.tsx";
 
 /** Common snapshot metadata shared by both the main board and per-user pages. */
 export interface PageMeta {
@@ -32,10 +30,16 @@ export function DemoBar({ url }: { url: UrlState }) {
   return (
     <aside className="demo" aria-label="Demo mode">
       <strong>Demo mode</strong>
-      <span className="demo-note">Fake suspects, fake receipts.</span>
+      <span className="demo-note">Sample data.</span>
       <nav className="demo-links" aria-label="Demo scenario">
         {SCENARIOS.map((s) => (
-          <a key={s.key} href={hrefFor({ scenario: s.key })} onClick={go} aria-current={url.scenario === s.key ? "page" : undefined} title={s.hint}>
+          <a
+            key={s.key}
+            href={hrefFor({ scenario: s.key })}
+            onClick={go}
+            aria-current={url.scenario === s.key ? "page" : undefined}
+            title={s.hint}
+          >
             {s.label}
           </a>
         ))}
@@ -60,181 +64,43 @@ export interface Health {
 
 export function healthOf(status: PageStatus, now: number): Health {
   const { meta, error, fetchedAt } = status;
-  if (!meta || fetchedAt === null) return { level: error ? "offline" : "loading", label: error ? "Offline" : "Loading", warning: null, lag: null };
+  if (!meta || fetchedAt === null)
+    return { level: error ? "offline" : "loading", label: error ? "Offline" : "Loading", warning: null, lag: null };
   const sinceFetch = Math.max(0, (now - fetchedAt) / 1000);
   const lag = meta.collectorLagSeconds === null ? null : meta.collectorLagSeconds + sinceFetch;
   if (error) {
     return {
       level: "offline",
       label: "Offline",
-      warning: `Lost the server. Showing the last snapshot from ${clockFor(meta.timezone).time(meta.generatedAt)} (${ago(now - fetchedAt)}); still trying to reconnect.`,
+      warning: `Reconnecting. Showing the last sync from ${clockFor(meta.timezone).time(meta.generatedAt)} (${ago(now - fetchedAt)}).`,
       lag,
     };
   }
   if (lag === null) {
-    return { level: "never", label: "No sync", warning: "The collector has never successfully pulled from the proxy, so new requests aren't landing here yet.", lag };
+    return {
+      level: "never",
+      label: "No sync",
+      warning: "No sync recorded. Check that the collector is enabled and can reach the proxy.",
+      lag,
+    };
   }
   if (lag > STALE_SECONDS) {
-    return { level: "stale", label: "Stale", warning: `Cold leftovers: the collector last heard from the proxy ${duration(lag)} ago. Everything below is at least that old.`, lag };
+    return {
+      level: "stale",
+      label: "Stale",
+      warning: `Last sync was ${duration(lag)} ago. Newer requests may be missing.`,
+      lag,
+    };
   }
   if (lag > LAGGING_SECONDS) {
-    return { level: "lagging", label: "Lagging", warning: `The collector is running ${duration(lag)} behind the proxy. Fresh prompts may not be on the board yet.`, lag };
+    return {
+      level: "lagging",
+      label: "Lagging",
+      warning: `The collector is running ${duration(lag)} behind the proxy. Fresh prompts may not be on the board yet.`,
+      lag,
+    };
   }
   return { level: "live", label: "Live", warning: null, lag };
-}
-
-const THEME_LABELS: Record<ThemeChoice, { icon: IconName; text: string; hint: string }> = {
-  system: { icon: "auto", text: "Auto", hint: "Following the system setting. Click for light." },
-  light: { icon: "sun", text: "Light", hint: "Light mode. Click for dark." },
-  dark: { icon: "moon", text: "Dark", hint: "Dark mode. Click to follow the system setting." },
-};
-
-function ThemeToggle() {
-  const [choice, next] = useTheme();
-  const label = THEME_LABELS[choice];
-  return (
-    <button type="button" className="round-btn" onClick={next} title={label.hint} aria-label={`Theme: ${label.text}. ${label.hint}`}>
-      <Icon name={label.icon} />
-    </button>
-  );
-}
-
-const COUNT_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-
-/** "four engineers": the people who have a key, spelled out the way the copy wants it. */
-function headcount(board: Board | null, noun: string): string {
-  const n = board ? board.people.filter((p) => !p.unassigned).length : 0;
-  if (n === 0) return `several ${noun}s`;
-  return `${COUNT_WORDS[n] ?? n} ${noun}${n === 1 ? "" : "s"}`;
-}
-
-const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
-const TAGLINES: ((board: Board | null) => string)[] = [
-  (board) => `${capitalise(headcount(board, "developer"))}. One proxy. Zero shame.`,
-  () => "A public record of private weakness",
-  () => "Billing the flat rate to the bone",
-  () => "All the compute that's fit to waste",
-  () => "Your keyboard called. It misses you.",
-  () => "Turning electricity into git revert",
-  () => "Live from the shared subscription",
-  () => "Proof nobody here reads the docs anymore",
-  () => "Quantifying the death of manual typing",
-  () => "Who needs craft when you have context",
-  () => "Official weigh-in for the token Olympics",
-  () => "Every prompt judged. None forgiven.",
-  () => "Proudly subsidised by VC money",
-  () => "Not a productivity metric. A cry for help.",
-];
-
-/** Today's tagline. One a day, so the board does not change its mind on every refresh. */
-export function taglineFor(board: Board | null): string {
-  return TAGLINES[Math.floor(Date.now() / 86_400_000) % TAGLINES.length]?.(board) ?? "";
-}
-
-function ProviderFilter({ url, status }: { url: UrlState; status: PageStatus }) {
-  const meta = status.meta;
-  const available = meta?.availableProviders ?? [];
-  // Keep any provider named in the URL visible even if it has zero events yet.
-  const extras = (url.providers ?? []).filter((p) => !available.includes(p));
-  const list = [...available, ...extras];
-  if (list.length < 2 && url.providers === null) return null;
-
-  const isAll = url.providers === null;
-  const pending = status.loading && !sameProviders(meta?.providers ?? null, url.providers);
-
-  return (
-    <nav className="providers" aria-label="Providers">
-      <a
-        href={hrefFor({ providers: null })}
-        onClick={go}
-        aria-pressed={isAll}
-        className={isAll ? (pending ? "is-active is-pending" : "is-active") : undefined}
-        title="Show all providers"
-      >
-        All
-      </a>
-      {list.map((p) => {
-        const selected = !isAll && (url.providers?.includes(p) ?? false);
-        const next = toggleProvider(url.providers, p, list);
-        const label = providerLabel(p);
-        const hint = isAll
-          ? `Show only ${label}`
-          : selected
-            ? next === null
-              ? "Reset to all providers"
-              : `Remove ${label} from filter`
-            : next === null
-              ? `Add ${label} (shows all providers)`
-              : `Add ${label} to filter`;
-        const classes = ["provider-pill"];
-        if (selected) classes.push("is-active");
-        else if (!isAll) classes.push("is-dim");
-        if (pending && selected) classes.push("is-pending");
-        return (
-          <a
-            key={p}
-            href={hrefFor({ providers: next })}
-            onClick={go}
-            aria-pressed={selected}
-            className={classes.join(" ")}
-            data-provider={p}
-            title={hint}
-          >
-            <span className="provider-dot" aria-hidden="true" />
-            {label}
-          </a>
-        );
-      })}
-    </nav>
-  );
-}
-
-export function Masthead({
-  url,
-  status,
-  boardRange,
-}: {
-  url: UrlState;
-  status: PageStatus;
-  boardRange?: string | null;
-}) {
-  const onPersonPage = url.personId !== null;
-  return (
-    <header className="masthead">
-      <h1 className="wordmark" aria-label="Slopboard">
-        <a href={boardHref()} onClick={go} className="wordmark-link" title="Back to Slopboard">
-          <span aria-hidden="true">
-            SL<span className="wordmark-o emoji">🫠</span>PBOARD
-          </span>
-        </a>
-      </h1>
-      <div className="controls">
-        {onPersonPage ? (
-          <a href={boardHref()} onClick={go} className="back-pill">
-            ← All suspects
-          </a>
-        ) : null}
-        <ProviderFilter url={url} status={status} />
-        {!onPersonPage ? (
-          <nav className="ranges" aria-label="Time range">
-            {RANGES.map((r) => (
-              <a
-                key={r.key}
-                href={hrefFor({ range: r.key })}
-                onClick={go}
-                aria-current={url.range === r.key ? "page" : undefined}
-                className={status.loading && url.range === r.key && boardRange !== r.key ? "is-pending" : undefined}
-              >
-                {r.label}
-              </a>
-            ))}
-          </nav>
-        ) : null}
-        <ThemeToggle />
-      </div>
-    </header>
-  );
 }
 
 export function Alerts({ status }: { status: PageStatus }) {
@@ -254,123 +120,399 @@ export function Alerts({ status }: { status: PageStatus }) {
   );
 }
 
-const IDLE_HEADLINES: ((board: Board | null) => string)[] = [
-  (board) => `Breaking: ${headcount(board, "engineer")} reportedly typing their own code`,
-  () => "Zero tokens burned — historic restraint or broken proxy",
-  () => "Trophy cabinet wide open, standards currently on the floor",
-  () => "First prompt takes #1, no questions asked",
-  () => "The shared subscription sits idle, tragically un-abused",
-  () => "Sources confirm nobody has asked an LLM to center a div today",
-  () => "All medals unclaimed — somebody blink first",
-];
-const DOWN_HEADLINES = [
-  "Broadcast interrupted — server not answering",
-  "Slopboard temporarily blind, burn tokens at will",
-  "Technical difficulties — nobody panic, nobody deploy",
-  "Holding pattern — retrying the server automatically",
-  "Signal lost — assume whoever is quietest is currently winning",
-  "Stand by — we are definitely still logging this somewhere",
-];
+const NAV_ICONS: Record<View, IconName> = { board: "flag", usage: "activity", spending: "wallet", awards: "trophy" };
+const reports = (Object.keys(VIEWS) as View[]).map((view) => ({
+  name: VIEWS[view],
+  icon: NAV_ICONS[view],
+  view,
+}));
 
-export function Ticker({ board, down = false }: { board: Board | null; down?: boolean }) {
-  let items: { key: string; emoji: string; head: string; tail: string }[] = [];
-  if (board) {
-    const cast = castOf(board);
-    for (const a of board.awards) {
-      if (a.winnerId) items.push({ key: "a" + a.id, emoji: a.emoji, head: `${a.title}: ${cast.name(a.winnerId)}`, tail: a.value ?? "" });
-    }
-    for (const r of board.records) {
-      items.push({ key: "r" + r.id, emoji: r.emoji, head: `${r.title}: ${r.value}`, tail: r.personId ? cast.name(r.personId) : "group effort" });
-    }
-  }
-  if (items.length === 0) items = (down ? DOWN_HEADLINES : IDLE_HEADLINES.map((line) => line(board))).map((head, i) => ({ key: "i" + i, emoji: "", head, tail: "" }));
-  const row = (hidden: boolean) => (
-    <ul className="ticker-row" aria-hidden={hidden || undefined}>
-      {items.map((it) => (
-        <li key={it.key}>
-          {it.emoji ? <span className="emoji">{it.emoji}</span> : null}
-          <b>{it.head}</b>
-          {it.tail ? <span>{it.tail}</span> : null}
-        </li>
-      ))}
-    </ul>
-  );
+const themes = [
+  { key: "light", icon: "sun", text: "Light" },
+  { key: "dark", icon: "moon", text: "Dark" },
+  { key: "system", icon: "display", text: "System" },
+] as const;
+
+function Appearance() {
+  const [current, choose] = useTheme();
+  const index = themes.findIndex((t) => t.key === current);
+  const next = themes[(index + 1) % themes.length]!;
   return (
-    // The same facts are in the trophy cabinet and the record book below: this strip is décor.
-    <div className="ticker" aria-hidden="true">
-      <div className="ticker-track" style={{ animationDuration: `${Math.max(30, items.length * 7)}s` }}>
-        {row(false)}
-        {row(true)}
+    <>
+      <div className="appearance" role="group" aria-label="Appearance">
+        {themes.map((t) => (
+          <button
+            type="button"
+            key={t.key}
+            onClick={() => choose(t.key)}
+            aria-pressed={current === t.key}
+            aria-label={t.text + " theme"}
+            title={t.text + " theme"}
+          >
+            <Icon name={t.icon} />
+          </button>
+        ))}
       </div>
+      <button
+        type="button"
+        className="round-btn cycle-theme"
+        onClick={() => choose(next.key)}
+        aria-label={"Switch to " + next.text.toLowerCase() + " theme"}
+        title={"Switch to " + next.text.toLowerCase() + " theme"}
+      >
+        <Icon name={themes[index]!.icon} />
+      </button>
+    </>
+  );
+}
+
+function QuickFind({ people }: { people: PersonRef[] }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const open = () => {
+    setQuery("");
+    setActive(0);
+    dialog.current?.showModal();
+    dialog.current?.querySelector("input")?.focus();
+    dialog.current?.querySelector("ul")?.scrollTo(0, 0);
+  };
+  useEffect(() => {
+    const shortcut = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      if (dialog.current?.open) dialog.current.close();
+      else open();
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, []);
+  const choices = [
+    ...reports.map((r) => ({
+      name: r.name,
+      icon: <Icon name={r.icon} />,
+      href: hrefFor({ personId: null, view: r.view, usage: null, spending: null, awards: null }),
+      group: "Report",
+    })),
+    { name: "Weekly quota", icon: <Icon name="gauge" />, href: hrefFor({ personId: null, view: "usage", usage: "quota" }), group: "Usage" },
+    { name: "Models", icon: <Icon name="layers" />, href: hrefFor({ personId: null, view: "usage", usage: "models" }), group: "Usage" },
+    {
+      name: "Recent requests",
+      icon: <Icon name="requests" />,
+      href: hrefFor({ personId: null, view: "usage", usage: "requests" }),
+      group: "Usage",
+    },
+    {
+      name: "Monthly spend",
+      icon: <Icon name="coin" />,
+      href: hrefFor({ personId: null, view: "spending", spending: "all" }),
+      group: "Spending",
+    },
+    {
+      name: "Records",
+      icon: <Icon name="trophy" />,
+      href: hrefFor({ personId: null, view: "awards", awards: "records" }),
+      group: "Awards",
+    },
+    ...people.map((p) => ({ name: p.name, icon: <Avatar id={p.id} ghost={p.unassigned} />, href: personHref(p.id), group: "Team" })),
+  ].filter((c) => (c.name + " " + c.group).toLowerCase().includes(query.toLowerCase().trim()));
+  const index = Math.min(active, choices.length - 1);
+  useEffect(() => {
+    if (dialog.current?.open) dialog.current.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [index, query]);
+  function select(href: string) {
+    dialog.current?.close();
+    navigate(href);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="finder"
+        onClick={open}
+        aria-label="Find people and reports"
+        aria-keyshortcuts="Control+k Meta+k"
+        title="Find people and reports"
+      >
+        <Icon name="search" />
+        <span>Quick find</span>
+        <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl "}K</kbd>
+      </button>
+      <dialog
+        className="jump"
+        ref={dialog}
+        aria-label="Find people and reports"
+        onClick={(e) => {
+          if (e.target === dialog.current) dialog.current.close();
+        }}
+      >
+        <div>
+          <div className="jump-search">
+            <Icon name="search" />
+            <input
+              type="text"
+              aria-label="Find people and reports"
+              role="combobox"
+              aria-controls="jump-list"
+              aria-expanded="true"
+              aria-activedescendant={index >= 0 ? "jump-" + index : undefined}
+              value={query}
+              autoComplete="off"
+              placeholder="Find people and reports…"
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActive(0);
+              }}
+              onKeyDown={(e) => {
+                if (!choices.length) return;
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActive((index + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+                } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  // Closing the dialog restores focus to the trigger before the key's default click.
+                  e.preventDefault();
+                  select(choices[index]!.href);
+                }
+              }}
+            />
+            <button className="round-btn" type="button" aria-label="Close search" onClick={() => dialog.current?.close()}>
+              <Icon name="close" />
+            </button>
+          </div>
+          <ul role="listbox" id="jump-list" aria-label="Results">
+            {choices.map((c, i) => (
+              <li key={c.href} id={"jump-" + i} role="option" aria-selected={i === index} onClick={() => select(c.href)}>
+                {c.icon}
+                <span>{c.name}</span>
+                <small>{c.group}</small>
+              </li>
+            ))}
+          </ul>
+          {!choices.length && <p role="status">No matching people or reports.</p>}
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+export function Masthead({
+  url,
+  status,
+  refresh,
+  people = [],
+}: {
+  url: UrlState;
+  status: PageStatus;
+  refresh: () => void;
+  people?: PersonRef[];
+}) {
+  const now = useNow(5000);
+  const health = healthOf(status, now);
+  const last = status.fetchedAt ? "Updated " + ago(now - status.fetchedAt) : "Waiting for data";
+  const roster = [...people].sort((a, b) => Number(a.unassigned) - Number(b.unassigned) || a.name.localeCompare(b.name));
+  return (
+    <header className="masthead">
+      <a className="wordmark" aria-label="Slopboard" href={hrefFor({ personId: null, view: "board" })} onClick={go}>
+        <svg viewBox="0 0 34 26" aria-hidden="true">
+          <path d="M12 0h21l-5 7H14l-2 3h15L17 26H0l5-7h10l2-3H2z" />
+        </svg>
+        <span>Slopboard</span>
+      </a>
+      <QuickFind people={roster} />
+      <nav className="main-nav" aria-label="Reports">
+        {reports.map(({ view, name, icon }) => (
+          <a
+            key={view}
+            href={hrefFor({ personId: null, view })}
+            onClick={go}
+            aria-current={!url.personId && url.view === view ? "page" : undefined}
+            aria-label={name}
+            title={name}
+          >
+            <Icon name={icon} />
+            <span>{name}</span>
+          </a>
+        ))}
+      </nav>
+      {roster.length > 0 && (
+        <nav className="roster" aria-label="Team">
+          <h2>
+            Team <span>{roster.length}</span>
+          </h2>
+          <div>
+            {roster.map((p) => (
+              <a
+                key={p.id}
+                href={personHref(p.id)}
+                onClick={go}
+                style={personStyle(p.id)}
+                aria-current={url.personId === p.id ? "page" : undefined}
+                title={p.name}
+              >
+                <i aria-hidden="true" />
+                <span>{p.name}</span>
+                <Icon name="chevron" />
+              </a>
+            ))}
+          </div>
+        </nav>
+      )}
+      <div className="utilities">
+        <div className="sync">
+          <span className={"status status-" + health.level} title={last + ". Refreshes every " + REFRESH_MS / 1000 + "s."}>
+            <i aria-hidden="true" />
+            {health.label}
+          </span>
+          <button
+            type="button"
+            className="round-btn"
+            onClick={refresh}
+            disabled={status.loading}
+            title="Refresh now"
+            aria-label="Refresh now"
+          >
+            <Icon name="refresh" />
+          </button>
+        </div>
+        <Appearance />
+      </div>
+    </header>
+  );
+}
+
+function ProviderFilter({ url, meta }: { url: UrlState; meta: PageMeta | null }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const available = meta?.availableProviders ?? [];
+  const providers = [...new Set([...available, ...(url.providers ?? [])])];
+  const label = url.providers ? url.providers.map(providerLabel).join(" + ") : "All providers";
+  useEffect(() => {
+    const dismiss = (event: Event) => {
+      const node = menu.current;
+      if (node?.open && !node.contains(event.target as Node)) node.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, []);
+  if (providers.length < 2 && !url.providers) return null;
+  return (
+    <details
+      className="providers"
+      ref={menu}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && menu.current) {
+          menu.current.open = false;
+          menu.current.querySelector("summary")?.focus();
+        }
+      }}
+    >
+      <summary title={label} className={url.providers ? "filtered" : undefined} aria-label={`Filter providers: ${label}`}>
+        <Icon name="filter" />
+        <span>{label}</span>
+        <Icon name="chevron" />
+      </summary>
+      <nav className="provider-menu" aria-label="Providers">
+        {[null, ...providers].map((provider) => {
+          const selected = provider ? url.providers?.includes(provider) : !url.providers;
+          const next = provider ? toggleProvider(url.providers, provider, providers) : null;
+          return (
+            <a
+              key={provider ?? ""}
+              data-provider={provider}
+              href={hrefFor({ providers: next })}
+              aria-current={selected || undefined}
+              onClick={(e) => {
+                go(e);
+                if (menu.current && (providers.length <= 2 || !provider)) {
+                  menu.current.open = false;
+                  menu.current.querySelector("summary")?.focus();
+                }
+              }}
+            >
+              {provider ? <i className="provider-dot" /> : <Icon name="layers" />}
+              {provider ? providerLabel(provider) : "All providers"}
+              {selected && <Icon name="check" />}
+            </a>
+          );
+        })}
+      </nav>
+    </details>
+  );
+}
+
+export function Toolbar({
+  url,
+  meta,
+  compact,
+  toggleCompact,
+}: {
+  url: UrlState;
+  meta: PageMeta | null;
+  compact: boolean;
+  toggleCompact: () => void;
+}) {
+  const standings = url.view === "board" && !url.personId;
+  return (
+    <div className="toolbar">
+      {url.personId ? (
+        <a href={boardHref()} onClick={go} className="back-link">
+          <Icon name="back" /> Back to {VIEWS[url.view].toLowerCase()}
+        </a>
+      ) : (
+        <h1>{VIEWS[url.view]}</h1>
+      )}
+      <div className="filters">
+        {!url.personId && (
+          <nav className="ranges" aria-label="Time range">
+            {RANGES.map((r) => (
+              <a
+                key={r.key}
+                href={hrefFor({ range: r.key })}
+                onClick={go}
+                aria-label={r.label}
+                aria-current={url.range === r.key ? "page" : undefined}
+              >
+                <span>{r.label}</span>
+                <span>{r.short}</span>
+              </a>
+            ))}
+          </nav>
+        )}
+        <ProviderFilter url={url} meta={meta} />
+        {standings && (
+          <button
+            type="button"
+            className="density"
+            aria-label="Compact leaderboard"
+            aria-pressed={compact}
+            title={compact ? "Show full leaderboard" : "Compact leaderboard"}
+            onClick={toggleCompact}
+          >
+            <Icon name={compact ? "expand" : "compact"} />
+          </button>
+        )}
+      </div>
+      {url.providers && (
+        <a className="clear-providers" href={hrefFor({ providers: null })} onClick={go} aria-label="Clear provider filter">
+          {url.providers.map(providerLabel).join(" + ")} ×
+        </a>
+      )}
     </div>
   );
 }
 
-/** How the dollar numbers work, as a bank-style promo nobody should click. */
-export function PretendBill({ board }: { board: Board }) {
-  const isSub = board.costMode === "subscription";
-  const cost = board.totals.costUsd;
-  const listCost = board.totals.listCostUsd;
-  const multiplier = isSub && cost !== null && cost > 0 && listCost !== null && listCost > cost ? Math.round(listCost / cost) : null;
-  return (
-    <aside className="promo" aria-labelledby="promo-title">
-      <div className="promo-text">
-        <h2 id="promo-title">
-          {isSub ? (
-            <>
-              Real
-              <br />
-              receipts
-            </>
-          ) : (
-            <>
-              Earn
-              <br />
-              nothing
-            </>
-          )}
-        </h2>
-        <p>
-          {isSub ? (
-            <>
-              Dollar figures are actual subscription spend: each account's monthly fee split across its billing cycle (scheduled weeks plus bonus resets) and attributed by measured quota burn.
-              {multiplier !== null && multiplier >= 2 && listCost !== null ? ` That's ${multiplier}× cheaper than the ${usd(listCost)} public API list rate.` : ""}{" "}
-              "Unpriced" means a provider isn't metered by subscription quota yet, not that it's free.
-            </>
-          ) : (
-            <>
-              Get up to 0% APY on every token. "Fake invoice" is what all this would cost at public API list rates. Nobody pays it: we're on flat subscriptions, so the only ones losing money are the labs. "Unpriced" means we don't know a model's list rate yet, not that it's free.
-            </>
-          )}
-        </p>
-      </div>
-      <div className="promo-art" aria-hidden="true">
-        <Doodle name="crown" className="promo-crown" />
-        <Doodle name="ticks" className="promo-ticks" />
-        <Cutout name="cat-sunglasses" />
-      </div>
-    </aside>
-  );
-}
-
-export function Footer({ meta, mock }: { meta: Pick<PageMeta, "timezone" | "generatedAt"> | null; mock: boolean }) {
-  const clock = meta ? clockFor(meta.timezone) : null;
+export function Footer({ meta, mock }: { meta: PageMeta | null; mock: boolean }) {
+  if (!meta) return null;
   return (
     <footer className="footer">
-      <p className="footer-sign">
-        Built to settle arguments nobody should be proud of winning
-        <Doodle name="arrow" />
-      </p>
-      <p className="footer-small">
-        {meta && clock ? (
-          <>
-            All timestamps in {meta.timezone} ({clock.offsetName}). Printed {clock.stamp(meta.generatedAt)}. Re-checked every {REFRESH_MS / 1000}s.
-          </>
-        ) : (
-          <>Re-checked every {REFRESH_MS / 1000}s.</>
-        )}
-        {mock ? " Demo data — drop ?mock=1 from the URL for the actual culprits." : null}
-      </p>
+      <span>
+        {mock ? "Demo data · " : ""}
+        {meta.timezone} · Updated {clockFor(meta.timezone).timeSec(meta.generatedAt)}
+      </span>
+      <span>Refreshes every {REFRESH_MS / 1000}s</span>
     </footer>
   );
 }

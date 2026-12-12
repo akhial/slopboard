@@ -1,0 +1,616 @@
+/* The chart uses calendar months. The overview at left follows the range controls. */
+.spending-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space);
+  container: spending / inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.sp-overview,
+.sp-ledger {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  min-width: 0;
+}
+.sp-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.sp-overview > section {
+  padding: 1.25rem 1.45rem;
+  min-width: 0;
+}
+.sp-summary:only-child {
+  grid-column: 1/-1;
+}
+.sp-summary {
+  display: grid;
+  align-content: center;
+  background: linear-gradient(105deg, color-mix(in srgb, var(--gold) 5%, transparent), transparent 70%);
+  border-radius: inherit;
+}
+.sp-overview header,
+.sp-headline,
+.sp-sources,
+.sp-sources span,
+.sp-controls,
+.sp-period,
+.sp-period > div,
+.sp-name,
+.sp-share,
+.sp-select {
+  display: flex;
+  align-items: center;
+}
+.sp-overview header,
+.sp-controls {
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.sp-overview h2 {
+  font: 780 1.08rem/1.2 var(--display);
+  letter-spacing: -0.02em;
+}
+.sp-summary header > span,
+.sp-labels,
+.sp-month-bars a > span:last-child {
+  font: 600 0.69rem/1.3 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sp-summary header > span {
+  color: var(--hot);
+}
+.sp-headline {
+  gap: 0.25rem 1rem;
+  margin: 0.95rem 0 1.4rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+.sp-headline strong {
+  font: 850 clamp(2.25rem, 4.8cqi, 3.6rem)/1 var(--display);
+  letter-spacing: -0.065em;
+}
+.sp-headline span,
+.sp-summary p {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.sp-headline b {
+  color: var(--fg);
+  font-weight: 700;
+}
+.sp-gauge {
+  display: flex;
+  height: 0.85rem;
+  margin: 0 0.13rem;
+  transform: skewX(-16deg);
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line);
+  mask-image: repeating-linear-gradient(to right, black 0 calc(2% - 2px), transparent calc(2% - 2px) 2%);
+}
+.sp-gauge i,
+.sp-sources i,
+.sp-name > i {
+  background: var(--prov);
+}
+.sp-sources {
+  margin-top: 0.7rem;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.25rem;
+  width: fit-content;
+}
+.sp-sources span {
+  gap: 0.4rem;
+  color: var(--muted);
+  font-size: 0.83rem;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.sp-sources b {
+  color: var(--fg);
+  white-space: nowrap;
+}
+.sp-sources:hover b {
+  color: var(--hot);
+}
+.sp-sources i,
+.sp-name > i {
+  width: 0.5rem;
+  height: 0.5rem;
+  flex: none;
+  border-radius: 2px;
+}
+.sp-history {
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.sp-history h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-history h2 span {
+  color: var(--hot);
+}
+.sp-column .sp-dim {
+  opacity: 0.18;
+}
+.sp-history header a {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.sp-history header a:hover {
+  color: var(--hot);
+}
+.sp-history .icon {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+.sp-month-bars {
+  display: flex;
+  justify-content: center;
+  flex: 1;
+  margin-top: 0.95rem;
+  min-height: 7.25rem;
+  position: relative;
+}
+.sp-month-bars::before {
+  content: "";
+  position: absolute;
+  inset: 1.4rem 0 1.45rem;
+  background: repeating-linear-gradient(0deg, var(--line) 0 1px, transparent 1px 33.333%);
+  border-top: 1px solid var(--line);
+  pointer-events: none;
+}
+.sp-month-bars a {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 14rem;
+  display: grid;
+  position: relative;
+  grid-template-rows: 1.4rem 1fr 1.45rem;
+  justify-items: center;
+  text-align: center;
+}
+.sp-month-bars b {
+  font: 650 0.78rem/1 var(--mono);
+}
+.sp-month-bars a > span:last-child {
+  color: var(--muted);
+  align-self: end;
+}
+.sp-month-bars .sp-current::before {
+  content: "";
+  display: inline-block;
+  width: 0.35rem;
+  height: 0.35rem;
+  margin-right: 0.25rem;
+  margin-bottom: 0.08rem;
+  border-radius: 50%;
+  background: var(--green);
+}
+.sp-track {
+  width: min(62%, 5rem);
+  display: flex;
+  align-items: flex-end;
+}
+.sp-column {
+  display: flex;
+  flex-flow: column-reverse;
+  border-radius: 4px 4px 0 0;
+  overflow: hidden;
+  width: 100%;
+}
+.sp-column i {
+  background: var(--pc);
+  box-shadow: inset 0 1px 0 var(--card);
+}
+.sp-month-bars a:hover b,
+.sp-month-bars a[aria-current] b,
+.sp-month-bars a[aria-current] > span:last-child {
+  color: var(--hot);
+}
+.sp-month-bars a:hover .sp-track,
+.sp-month-bars a[aria-current] .sp-track {
+  background: color-mix(in srgb, var(--gold) 10%, transparent);
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* One cost breakdown at a time. */
+.sp-controls {
+  padding: 0 1.3rem;
+  border-bottom: 1px solid var(--line);
+}
+.sp-controls nav {
+  display: flex;
+  gap: clamp(0.85rem, 2.5cqi, 2rem);
+}
+.sp-controls nav a {
+  color: var(--muted);
+  padding: 1.05rem 0;
+  position: relative;
+  font-weight: 650;
+  font-size: 0.925rem;
+}
+.sp-controls nav a[aria-current],
+.sp-controls nav a:hover {
+  color: var(--fg);
+}
+.sp-controls nav a[aria-current]::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  background: var(--gold);
+  height: 3px;
+}
+.sp-select {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 550;
+  gap: 0.5rem;
+  position: relative;
+  width: fit-content;
+}
+.sp-select select {
+  appearance: none;
+  cursor: pointer;
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-s);
+  color: var(--fg);
+  font: 650 0.83rem var(--font);
+  padding: 0.4rem 1.8rem 0.4rem 0.65rem;
+}
+.sp-select .icon {
+  position: absolute;
+  right: 0.55rem;
+  pointer-events: none;
+  transform: rotate(90deg);
+  width: 0.9rem;
+}
+.sp-period,
+.sp-period > div {
+  gap: 0.3rem 1rem;
+  flex-wrap: wrap;
+}
+.sp-period {
+  padding: 0.75rem 1.3rem;
+  border-bottom: 1px solid var(--line);
+}
+.sp-period strong {
+  color: var(--fg);
+  font: 800 1.25rem var(--display);
+  letter-spacing: -0.04em;
+}
+.sp-period > div {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.sp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) 10% 12% 10% 12% 1rem;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.8rem 1.3rem;
+  text-align: right;
+  font: 500 0.86rem/1.2 var(--mono);
+  color: var(--muted);
+}
+.sp-api .sp-grid {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) 12% 15% 15% 1rem;
+}
+.sp-grid > :first-child {
+  text-align: left;
+}
+.sp-grid strong {
+  font: 750 1.05rem/1.25 var(--display);
+  color: var(--fg);
+  letter-spacing: -0.03em;
+}
+.sp-grid .sp-unpriced {
+  color: var(--muted);
+  font: 600 0.8rem var(--font);
+  letter-spacing: 0;
+}
+.sp-grid > .icon {
+  width: 1rem;
+  height: 1rem;
+}
+.sp-labels {
+  background: color-mix(in srgb, var(--card-2) 65%, transparent);
+  font: 700 0.68rem/1.2 var(--display);
+  padding-block: 0.7rem;
+}
+.sp-grid:focus-visible {
+  outline-offset: -2px;
+}
+.sp-rows li {
+  border-top: 1px solid var(--line);
+}
+.sp-rows li:last-child {
+  border-radius: 0 0 var(--r-l) var(--r-l);
+}
+.sp-rows li:hover,
+.sp-rows li:focus-within,
+.sp-rows details[open] {
+  background: color-mix(in srgb, var(--card-2) 60%, transparent);
+}
+.sp-rows li:hover .sp-name b,
+.sp-rows li:hover .sp-grid > .icon,
+.sp-rows details[open] .sp-grid > .icon {
+  color: var(--hot);
+}
+.sp-rows details[open] .sp-grid > .icon {
+  transform: rotate(90deg);
+}
+.sp-name {
+  gap: 0.7rem;
+  min-width: 0;
+}
+.sp-name .avatar {
+  width: 2rem;
+}
+.sp-name > i {
+  width: 0.7rem;
+  height: 0.7rem;
+}
+.sp-name > span:last-child {
+  min-width: 0;
+}
+.sp-name b,
+.sp-name small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-name b {
+  font: 680 0.97rem/1.3 var(--font);
+  color: var(--fg);
+}
+.sp-name small {
+  display: none;
+  font: 500 0.76rem/1.3 var(--font);
+  margin-top: 0.15rem;
+}
+.sp-rows summary .sp-name small {
+  display: block;
+}
+.sp-rows details[open] .sp-name b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sp-share {
+  gap: 0.65rem;
+}
+.sp-share > span {
+  min-width: 4.2ch;
+}
+.sp-share > i {
+  height: 0.45rem;
+  flex: 1;
+  display: block;
+  background: var(--line-2);
+}
+.sp-share > i i {
+  display: block;
+  height: 100%;
+  background: var(--pc, var(--prov));
+  border-radius: inherit;
+}
+.sp-share > i {
+  border-radius: 2px;
+}
+.sp-details {
+  padding: 0.4rem 1.3rem 1.15rem;
+}
+.sp-details dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem 1rem;
+}
+.sp-details dt,
+.sp-details p,
+.sp-notes {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.sp-details dd {
+  font: 650 0.95rem var(--mono);
+  margin-top: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.sp-details dd a {
+  color: var(--hot);
+}
+.sp-notes {
+  margin-top: -0.25rem;
+}
+.sp-notes summary {
+  width: fit-content;
+  font-weight: 620;
+}
+.sp-notes summary:hover {
+  color: var(--fg);
+}
+.sp-notes summary::before {
+  content: "+";
+  margin-right: 0.45rem;
+}
+.sp-notes[open] summary::before {
+  content: "−";
+}
+.sp-notes p,
+.sp-details p {
+  margin-top: 0.6rem;
+  max-width: 80ch;
+}
+.sp-empty {
+  padding: 1.5rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+@container spending (max-width:55rem) {
+  .sp-overview > section {
+    padding: 1.1rem;
+  }
+  .sp-headline {
+    display: grid;
+    margin: 0.75rem 0;
+  }
+  .sp-grid,
+  .sp-api .sp-grid {
+    gap: 0.7rem;
+    padding-inline: 1rem;
+  }
+  .sp-grid {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 12% 12% 14% 1rem;
+  }
+  .sp-api .sp-grid {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) 16% 16% 1rem;
+  }
+  .sp-compare {
+    display: none;
+  }
+  .sp-period + .sp-rows .sp-name small {
+    display: block;
+  }
+  .sp-month-bars a > span:last-child {
+    letter-spacing: 0;
+    font-size: 0.62rem;
+  }
+  .sp-month-bars b {
+    font-size: 0.7rem;
+  }
+}
+@container spending (max-width:43rem) {
+  .sp-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sp-history {
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+  .sp-headline {
+    display: flex;
+  }
+  .sp-month-bars {
+    min-height: 6.25rem;
+  }
+  .sp-grid,
+  .sp-api .sp-grid {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 6rem 0.9rem;
+    gap: 0.75rem;
+  }
+  .sp-volume,
+  .sp-list {
+    display: none;
+  }
+  .sp-name small {
+    display: block;
+  }
+  .sp-controls {
+    padding-inline: 1rem;
+  }
+  .sp-controls .sp-select > span {
+    display: none;
+  }
+  .sp-controls nav a {
+    font-size: 0.84rem;
+  }
+  .sp-details dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container spending (max-width:30rem) {
+  .sp-overview > section {
+    padding: 0.95rem;
+  }
+  .sp-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 0.85rem;
+    gap: 0;
+    border: 0;
+  }
+  .sp-controls nav {
+    justify-content: space-between;
+    gap: 0.2rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .sp-controls nav a {
+    font-size: 0.82rem;
+    padding: 0.8rem 0;
+  }
+  .sp-controls .sp-select {
+    margin: 0.55rem 0 0.55rem auto;
+  }
+  .sp-controls .sp-select > span {
+    display: block;
+  }
+  .sp-grid,
+  .sp-api .sp-grid {
+    grid-template-columns: minmax(0, 1fr) 22% 4.6rem 0.85rem;
+    padding: 0.7rem 0.85rem;
+    gap: 0.5rem;
+  }
+  .sp-share {
+    display: grid;
+    gap: 0.25rem;
+    justify-items: start;
+    text-align: left;
+    font-size: 0.78rem;
+  }
+  .sp-share > i {
+    width: 100%;
+    grid-row: 2;
+    height: 0.28rem;
+  }
+  .sp-name {
+    gap: 0.4rem;
+  }
+  .sp-name .avatar {
+    width: 1.65rem;
+  }
+  .sp-name b {
+    font-size: 0.9rem;
+  }
+  .sp-grid strong {
+    font-size: 0.95rem;
+  }
+  .sp-month-bars a:nth-last-child(n + 5) {
+    display: none;
+  }
+  .sp-period {
+    padding: 0 0.85rem 0.75rem;
+  }
+  .sp-labels .sp-share {
+    font-size: inherit;
+  }
+}
+
+@container spending (max-width:20rem) {
+  .sp-controls nav a {
+    font-size: 0.77rem;
+  }
+  .sp-grid,
+  .sp-api .sp-grid {
+    grid-template-columns: minmax(0, 1fr) 17% 4.2rem 0.8rem;
+    gap: 0.38rem;
+    padding-inline: 0.7rem;
+  }
+  .sp-labels {
+    font-size: 0.63rem;
+  }
+}

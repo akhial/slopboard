@@ -1,339 +1,255 @@
-// Headline numbers for the whole team: the big total and what it is made of, the black slab of
-// team numbers, and the donut of who is to blame.
+import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
+import type { Board } from "../shared/api.ts";
+import { Icon } from "./art.tsx";
+import { go, hrefFor, personHref, providerLabel, rangeInfo } from "./data.ts";
+import { compact, count, full, pct, usd } from "./format.ts";
+import race from "./race.mp4";
+import poster from "./race.webp";
+import { contenders, Num } from "./ui.tsx";
+import "./hero.css";
 
-import type { ReactNode } from "react";
-import type { Board, RangeKey } from "../shared/api.ts";
-import { Burst, Cutout, Doodle, Icon, IconDisc, Ticket, TornNote } from "./art.tsx";
-import type { CutoutName, IconName } from "./art.tsx";
-import { colourOf, initials } from "./colors.ts";
-import { go, personHref, rangeInfo } from "./data.ts";
-import { compact, full, pct, usd } from "./format.ts";
-import { taglineFor } from "./masthead.tsx";
-import { Num, TOKEN_KINDS, personStyle } from "./ui.tsx";
+const MOTION_KEY = "slopboard.pauseRace";
 
-function mood(tokensPerMinute: number): string {
-  if (tokensPerMinute <= 0) return "Dead silence. Somebody might actually be typing.";
-  if (tokensPerMinute < 20_000) return "Light poking. Barely warming the GPUs.";
-  if (tokensPerMinute < 150_000) return "Cruising altitude. Nobody's reading the diffs.";
-  if (tokensPerMinute < 600_000) return "Full industrial slop production.";
-  return "Datacenter cooling fans audible from here.";
+function initiallyPaused() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return true;
+  try {
+    return localStorage.getItem(MOTION_KEY) === "true";
+  } catch {
+    return false;
+  }
 }
 
-/** How many bars of the five-bar gauge to light, on a log scale from 1K to 10M tokens a minute. */
-function gaugeLevel(tokensPerMinute: number): number {
-  if (tokensPerMinute <= 0) return 0;
-  return Math.max(1, Math.min(5, Math.ceil(Math.log10(tokensPerMinute) - 2)));
-}
-
-/** The question the slab asks, with the range as its scribbled ending. */
-const WHEN: Record<RangeKey, string> = { today: "today?", "7d": "this week?", "30d": "this month?", all: "so far?" };
-
-/** The complete works run to roughly 885,000 words, at about 1.3 tokens a word. */
-const SHAKESPEARE = 1_180_000;
-
-const KIND_ICONS: Record<(typeof TOKEN_KINDS)[number]["key"], IconName> = { input: "down", cacheRead: "recycle", cacheWrite: "pencil", output: "up" };
-
-/** The big number and what it is made of. */
-export function HeroMain({ board }: { board: Board }) {
-  const t = board.totals;
-  const info = rangeInfo(board.range);
-  const shakespeares = Math.round(t.tokens.total / SHAKESPEARE);
-  const cachedMostly = t.tokens.total > 0 && t.tokens.cacheRead / t.tokens.total >= 0.5;
-  const sum = t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite + t.tokens.output;
+// A single video surface survives board refreshes. Delay the source until the
+// banner is visible, and never fetch the movie for a still-only session.
+function Race() {
+  const player = useRef<HTMLVideoElement>(null);
+  const [paused, setPaused] = useState(initiallyPaused);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const change = () => setPaused(initiallyPaused());
+    reduced.addEventListener("change", change);
+    return () => reduced.removeEventListener("change", change);
+  }, []);
+  useEffect(() => {
+    const video = player.current;
+    if (!video || failed || paused) return;
+    let inView = false;
+    let current = true;
+    const sync = () => {
+      if (!inView || document.hidden) {
+        video.pause();
+        return;
+      }
+      if (!video.hasAttribute("src")) video.src = race;
+      video.muted = true;
+      video.play().catch((error) => {
+        if (current && error.name !== "AbortError") setPaused(true);
+      });
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = Boolean(entry?.isIntersecting);
+      sync();
+    });
+    observer.observe(video);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      current = false;
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", sync);
+      video.pause();
+    };
+  }, [paused, failed]);
+  const toggle = () => {
+    setPaused(!paused);
+    try {
+      localStorage.setItem(MOTION_KEY, String(!paused));
+    } catch {
+      /* Keep this session's choice. */
+    }
+  };
+  const label = paused ? "Play race animation" : "Pause race animation";
   return (
-    <section className="hero" aria-labelledby="hero-title">
-      <div className="balance">
-        <div className="balance-main">
-          <h2 className="balance-label" id="hero-title">
-            Compute incinerated {info.phrase}
-            <Icon name="eye" />
-          </h2>
-          <p className="balance-number">
-            <Num value={t.tokens.total} />
-            <span className="balance-unit">tokens</span>
-          </p>
-          {t.tokens.total >= SHAKESPEARE ? (
-            <p className="balance-sub">
-              {shakespeares <= 1 ? (
-                <>Roughly the complete works of Shakespeare, once over</>
-              ) : (
-                <>
-                  The complete works of Shakespeare, <b>{full(shakespeares)}</b> times over
-                </>
-              )}
-              {cachedMostly ? ", mostly re-reading the same file from cache like it might have changed." : ", and not a single sonnet to show for it."}
-            </p>
-          ) : null}
+    <>
+      {failed ? (
+        <img className="race-film" src={poster} alt="" />
+      ) : (
+        <video
+          className="race-film"
+          aria-hidden="true"
+          ref={player}
+          muted
+          playsInline
+          loop
+          poster={poster}
+          preload="none"
+          disablePictureInPicture
+          onError={() => setFailed(true)}
+        />
+      )}
+      {!failed && (
+        <button type="button" className="film-toggle" aria-label={label} title={label} onClick={toggle}>
+          <Icon name={paused ? "play" : "pause"} />
+        </button>
+      )}
+    </>
+  );
+}
+
+export function Leader({ board }: { board: Board }) {
+  const [leader] = contenders(board);
+  if (!leader) return null;
+  const share = leader.tokens.total / board.totals.tokens.total;
+  return (
+    <section className="leader" aria-label="Race leader">
+      <Race />
+      <a className="leader-content" href={personHref(leader.id)} onClick={go} title={`Open ${leader.name}’s usage report`}>
+        <div className="leader-label">
+          <Icon name="trophy" /> Race leader <i aria-hidden="true" />
         </div>
-        <TornNote className="balance-note">
-          {taglineFor(board)}
-          <Doodle name="ticks" />
-        </TornNote>
-      </div>
-      <ul className="kinds">
-        {TOKEN_KINDS.map((k) => {
-          const share = sum > 0 ? t.tokens[k.key] / sum : 0;
-          return (
-            <li key={k.key} className={`kind kind-${k.key}`} title={`${k.hint}: ${full(t.tokens[k.key])}`}>
-              <Icon name={KIND_ICONS[k.key]} />
-              <span className="kind-label">{k.label}</span>
-              <b>
-                <Num value={t.tokens[k.key]} />
-              </b>
-              <small>{sum > 0 ? pct(share) : "–"}</small>
-              <i className="kind-bar" aria-hidden="true">
-                <i className={`seg-${k.key}`} style={{ width: `${Math.max(share > 0 ? 3 : 0, share * 100)}%` }} />
-              </i>
-            </li>
-          );
-        })}
-      </ul>
-      {t.tokens.reasoning > 0 ? (
-        <p className="hero-foot">
-          {compact(t.tokens.reasoning)} of the output ({pct(t.tokens.output > 0 ? t.tokens.reasoning / t.tokens.output : 0)}) was the models arguing with themselves before answering.
+        <p className="leader-name" style={{ "--letters": Math.max(1, Array.from(leader.name).length) } as CSSProperties}>
+          <span>{leader.name}</span>
+          <Icon name="open" />
         </p>
-      ) : null}
+        <dl className="leader-stats">
+          <div>
+            <dt>Tokens</dt>
+            <dd>
+              <Num value={leader.tokens.total} />
+            </dd>
+          </div>
+          <div>
+            <dt>Team share</dt>
+            <dd>{pct(share)}</dd>
+          </div>
+          <div>
+            <dt>Streak</dt>
+            <dd>
+              <Icon name="flame" />
+              {leader.streakDays}d
+            </dd>
+          </div>
+        </dl>
+      </a>
     </section>
   );
 }
 
-interface TileSpec {
-  key: string;
-  icon: IconName;
-  title: string;
-  fill: "lime" | "white" | "purple";
-  number: ReactNode;
-  note: ReactNode;
-  art: ReactNode;
-  extra?: ReactNode;
-}
-
-function art(name: CutoutName, decor: ReactNode = null) {
+function Traffic({ board }: { board: Board }) {
+  const { buckets, series } = board.timeline;
+  const lines = Object.values(series);
+  const totals = buckets.map((_, i) => lines.reduce((sum, line) => sum + (line[i] ?? 0), 0));
+  if (totals.length < 2) return null;
+  const peak = Math.max(...totals, 1);
+  const step = 240 / (totals.length - 1);
+  const y = (v: number) => 52 - (v / peak) * 44;
+  const path = totals.map((v, i) => `${i === 0 ? "M" : "L"}${(i * step).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
   return (
-    <div className="tile-art" aria-hidden="true">
-      {decor}
-      <Cutout name={name} />
-    </div>
+    <svg className="telemetry" viewBox="0 0 240 56" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="fuel" x2="0" y2="1">
+          <stop stopColor="currentColor" stopOpacity=".32" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d="M0 10H240M0 30H240M0 50H240" stroke="var(--line-2)" strokeDasharray="2 4" fill="none" />
+      <path d={path + " V56 H0Z"} fill="url(#fuel)" />
+      <path d={path} fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinejoin="round" />
+      <circle cx="240" cy={y(totals[totals.length - 1]!)} r="3.75" fill="currentColor" stroke="var(--card)" strokeWidth="1.5" />
+    </svg>
   );
 }
 
-/** The team's numbers, as a stack of loud cards on a black slab. */
-export function Tiles({ board }: { board: Board }) {
+export function TeamStats({ board }: { board: Board }) {
   const t = board.totals;
-  // The server counts the people who actually sent something. A key alone is not a mouth.
-  const mouths = t.people;
-  const sharedActive = board.people.some((p) => p.unassigned && p.requests > 0);
-  const benched = board.people.filter((p) => !p.unassigned && p.requests === 0).length;
-  const unpriced = board.models.filter((m) => !m.priced);
-  const failedShare = t.requests > 0 ? t.failedRequests / t.requests : 0;
-  const level = gaugeLevel(t.tokensPerMinuteNow);
   const isSub = board.costMode === "subscription";
+  const unpriced = board.models.filter((m) => !m.priced);
   const cost = t.costUsd === null && t.tokens.total === 0 ? 0 : t.costUsd;
-  const listCost = t.listCostUsd;
-  const tiles: TileSpec[] = [
+  const costLabel = isSub ? "Spend" : "API value";
+  const spendTitle =
+    (isSub && t.listCostUsd !== null ? usd(t.listCostUsd) + " at API rates" : costLabel) +
+    (unpriced.length ? " · Excludes " + unpriced.map((m) => m.displayName).join(", ") : "");
+  const usage = hrefFor({ view: "usage" });
+  const metrics = [
     {
-      key: "burn",
-      icon: "flame",
-      title: "Burn rate",
-      fill: "lime",
-      number: (
-        <>
-          <Num value={t.tokensPerMinuteNow} />
-          <span className="tile-unit">tokens / min</span>
-        </>
-      ),
-      note: mood(t.tokensPerMinuteNow),
-      art: art("match", <Doodle name="ticks" className="d-ink" />),
-      extra: (
-        <span className={`gauge level-${level}`} aria-hidden="true">
-          {[1, 2, 3, 4, 5].map((n) => (
-            <i key={n} className={n <= level ? "on" : ""} />
-          ))}
-        </span>
-      ),
+      icon: "wallet",
+      label: costLabel,
+      value: cost === null ? "Unpriced" : <Num value={cost} format={usd} />,
+      href: hrefFor({ view: "spending" }),
+      title: spendTitle,
     },
     {
-      key: "invoice",
-      icon: "receipt",
-      title: isSub ? "Actual spend" : "Fake invoice",
-      fill: "white",
-      number: cost === null ? <span className="unpriced">unpriced</span> : <Num value={cost} format={usd} />,
-      note: (
-        <>
-          {isSub
-            ? cost === null
-              ? "No subscription quota data for these models."
-              : listCost !== null && listCost > cost
-                ? `Real subscription quota burned (${usd(listCost)} at API list).`
-                : "Real subscription quota burned."
-            : cost === null
-              ? "No public list price known for these models."
-              : "List price. Flat-rate plans mean $0 billed."}
-          {t.costUsd !== null && unpriced.length > 0 ? (
-            <span title={`${isSub ? "Not metered by subscription quota" : "No public list price known for"}: ${unpriced.map((m) => m.displayName).join(", ")}`}>
-              {" "}
-              {unpriced.length} {unpriced.length === 1 ? "model" : "models"} {isSub ? "unmetered" : "unpriced"}.
+      icon: "requests",
+      label: "Requests",
+      value: <Num value={t.requests} format={count} />,
+      href: hrefFor({ view: "usage", usage: "requests" }),
+      title: `${full(t.failedRequests)} failed requests`,
+    },
+    { icon: "thread", label: "Threads", value: <Num value={t.threads} />, href: usage, title: "Top-level conversations" },
+    { icon: "robot", label: "Subagents", value: <Num value={t.subagents} />, href: usage, title: "Helper sessions" },
+  ] as const;
+  return (
+    <aside className="summary" aria-label={`Team overview ${rangeInfo(board.range).phrase}`}>
+      <section className="summary-totals">
+        <a className="summary-traffic" href={usage} onClick={go}>
+          <h2>
+            <Icon name="activity" />
+            Team overview <Icon name="open" />
+          </h2>
+          <div className="total-label">Total tokens</div>
+          <div className="team-total">
+            <b>
+              <Num value={t.tokens.total} />
+            </b>
+            <span title="Average tokens per minute over the last 10 minutes">
+              <Icon name="gauge" />
+              {compact(t.tokensPerMinuteNow)} tok/min
             </span>
-          ) : null}
-        </>
-      ),
-      art: art(
-        "receipt",
-        <span className="scribble-note">
-          {isSub ? "real money" : "not a bill"}
-          <Doodle name="oval" />
-        </span>,
-      ),
-    },
-    {
-      key: "requests",
-      icon: "megaphone",
-      title: "Requests",
-      fill: "purple",
-      number: <Num value={t.requests} />,
-      note: t.failedRequests > 0 ? `${full(t.failedRequests)} went down in flames (${pct(failedShare)}).` : t.requests > 0 ? "Zero failures. Suspiciously competent." : "Not a single prompt sent.",
-      art: art("megaphone", <Doodle name="ticks" className="d-lime" />),
-    },
-    {
-      key: "threads",
-      icon: "thread",
-      title: "Threads",
-      fill: "white",
-      number: <Num value={t.threads} />,
-      note: t.threads === 0 ? "Not even a warm-up chat." : t.threads === 1 ? "One thread. Still time to quit." : 'Half of them started with "quick question".',
-      art: art("spool", <Doodle name="loop" className="d-lime" />),
-    },
-    {
-      key: "subagents",
-      icon: "robot",
-      title: "Subagents",
-      fill: "lime",
-      number: <Num value={t.subagents} />,
-      note: t.subagents === 0 ? "Zero interns spawned. DIY era." : t.threads > 0 ? `${(t.subagents / t.threads).toFixed(1)} unpaid interns per thread.` : "Unpaid interns deployed.",
-      art: art("robot", <Burst className="d-purple" />),
-    },
-    {
-      key: "people",
-      icon: "people",
-      title: "Caught prompting",
-      fill: "purple",
-      number: (
-        <>
-          <Num value={mouths} format={full} />
-          <span className="tile-unit">{mouths === 1 ? "person" : "people"}</span>
-        </>
-      ),
-      note: sharedActive
-        ? mouths === 0
-          ? "Only the mystery shared key. Nobody's confessing."
-          : "Plus the mystery shared key nobody claims."
-        : mouths === 0
-          ? "All hands suspiciously on keyboards."
-          : benched > 0
-            ? `${benched} more ${benched === 1 ? "has a key and is" : "have keys and are"} pretending to be above this.`
-            : "Full roster. Nobody escaped.",
-      art: art(
-        "handcuffs",
-        <Ticket className="tile-ticket">
-          Guilty
-          <br />
-          as
-          <br />
-          charged
-          <Doodle name="smiley" />
-        </Ticket>,
-      ),
-    },
-  ];
-  return (
-    <section className="slab tiles" aria-labelledby="tiles-title">
-      <h2 className="slab-title" id="tiles-title">
-        What did we
-        <br />
-        burn <em className="scrawl">{WHEN[board.range]}</em>
-      </h2>
-      <ul className="tile-list">
-        {tiles.map((tile) => (
-          <li key={tile.key} className={`tile wonk fill-${tile.fill} tile-${tile.key}`}>
-            <IconDisc name={tile.icon} />
-            <div className="tile-text">
-              <h3>{tile.title}</h3>
-              <p className="tile-number">{tile.number}</p>
-              <p className="tile-note">{tile.note}</p>
-            </div>
-            {tile.art}
-            {tile.extra}
-          </li>
-        ))}
-      </ul>
-      <p className="slab-foot" aria-hidden="true">
-        <Cutout name="coin-stack" />
-        Keep scrolling for the receipts
-        <Doodle name="arrow" />
-      </p>
-    </section>
-  );
-}
-
-/** Who is to blame: the donut, with everyone's share listed underneath. */
-export function Guilt({ board }: { board: Board }) {
-  const sum = board.people.reduce((s, p) => s + p.tokens.total, 0);
-  const shares = board.people.filter((p) => p.tokens.total > 0).map((p) => ({ p, share: sum > 0 ? p.tokens.total / sum : 0 }));
-  const r = 40;
-  const circumference = 2 * Math.PI * r;
-  let offset = 0;
-  const suspects = shares.filter((s) => !s.p.unassigned).length;
-  return (
-    <section className="slab guilt" aria-labelledby="guilt-title">
-      <h2 className="guilt-title" id="guilt-title">
-        Distribution of <em className="scrawl">guilt</em>
-      </h2>
-      <div className="donut" role="img" aria-label={`Share of tokens: ${shares.map((s) => `${s.p.name} ${pct(s.share)}`).join(", ")}`}>
-        <svg viewBox="0 0 100 100" aria-hidden="true">
-          <circle cx="50" cy="50" r={r} className="donut-track" />
-          {shares.map(({ p, share }) => {
-            const length = share * circumference;
-            const seg = (
-              <circle
-                key={p.id}
-                cx="50"
-                cy="50"
-                r={r}
-                className={p.unassigned ? "donut-seg is-ghost" : "donut-seg"}
-                stroke={colourOf(p.id)}
-                strokeDasharray={`${length} ${circumference - length}`}
-                strokeDashoffset={-offset}
-              />
-            );
-            offset += length;
-            return seg;
-          })}
-        </svg>
-        <div className="donut-centre">
-          <span>Total</span>
-          <b>
-            <Num value={sum} />
-          </b>
-          <small>
-            {suspects} {suspects === 1 ? "suspect" : "suspects"}
-          </small>
-        </div>
-      </div>
-      <ul className="guilt-list">
-        {shares.map(({ p, share }) => (
-          <li key={p.id} style={personStyle(p.id)} className={p.unassigned ? "is-ghost" : ""}>
-            <a href={personHref(p.id)} onClick={go} className="guilt-link" title={`Open ${p.name}'s monthly spend & usage`}>
-              <span className="guilt-disc" aria-hidden="true">
-                {p.unassigned ? "?" : initials(p.name)}
+          </div>
+          <Traffic board={board} />
+        </a>
+        <div className="summary-metrics">
+          {metrics.map((m) => (
+            <a href={m.href} key={m.icon} title={m.title} onClick={go}>
+              <span>
+                <Icon name={m.icon} />
+                {m.label}
+                {m.icon === "wallet" && cost !== null && unpriced.length > 0 && (
+                  <small role="img" aria-label="Excludes unpriced models">
+                    ⓘ
+                  </small>
+                )}
               </span>
-              <span className="guilt-name">{p.name}</span>
-              <b>{compact(p.tokens.total)}</b>
-              <small>{pct(share)}</small>
-              <Icon name="chevron" />
+              <b>{m.value}</b>
             </a>
-          </li>
-        ))}
-      </ul>
-    </section>
+          ))}
+        </div>
+      </section>
+      {board.pools.length > 0 && (
+        <a className="summary-quota" href={hrefFor({ view: "usage", usage: "quota" })} onClick={go}>
+          <h2>
+            Weekly quota left <Icon name="open" />
+          </h2>
+          {board.pools.map((pool) => {
+            const frac = pool.capacity ? pool.remaining / pool.capacity : 0;
+            return (
+              <div
+                key={pool.provider}
+                data-provider={pool.provider}
+                className="quota-line"
+                title={`${pool.remaining.toFixed(1)}% left of ${pool.capacity}% pooled capacity`}
+              >
+                <span>{providerLabel(pool.provider)}</span>
+                <i>
+                  <i style={{ width: Math.max(0, Math.min(100, frac * 100)) + "%" }} />
+                </i>
+                <b>{pool.capacity ? pct(frac) : "–"}</b>
+              </div>
+            );
+          })}
+        </a>
+      )}
+    </aside>
   );
 }

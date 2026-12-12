@@ -1,160 +1,246 @@
-// The model breakdown ("the menu") and the live feed of recent requests.
-
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { Board } from "../shared/api.ts";
-import { rangeInfo } from "./data.ts";
-import { clockFor, compact, full, pct, usd } from "./format.ts";
-import { Cutout } from "./art.tsx";
-import { castOf, personStyle, SectionHead, SplitBar, Who } from "./ui.tsx";
+import { Icon } from "./art.tsx";
+import { go, personHref, providerLabel, rangeInfo } from "./data.ts";
+import { clockFor, compact, count, full, pct, usd } from "./format.ts";
+import { castOf, SplitBar, SplitLegend, Who } from "./ui.tsx";
+
+const PAGE_SIZE = 10;
+function usePage<T>(rows: T[]) {
+  const [page, setPage] = useState(0);
+  const pages = Math.ceil(rows.length / PAGE_SIZE);
+  const index = Math.max(0, Math.min(page, pages - 1));
+  const start = index * PAGE_SIZE;
+  const pager = pages > 1 && (
+    <div className="u-pager">
+      <span role="status">
+        {start + 1}–{Math.min(start + PAGE_SIZE, rows.length)} of {rows.length}
+      </span>
+      <button type="button" disabled={!index} onClick={() => setPage(index - 1)} aria-label="Previous page">
+        <Icon name="back" />
+      </button>
+      <button type="button" disabled={index === pages - 1} onClick={() => setPage(index + 1)} aria-label="Next page">
+        <Icon name="back" />
+      </button>
+    </div>
+  );
+  return { visible: rows.slice(start, start + PAGE_SIZE), pager, reset: () => setPage(0) };
+}
 
 export function Models({ board }: { board: Board }) {
+  const [sort, setSort] = useState("tokens");
+  const [query, setQuery] = useState("");
   const cast = castOf(board);
-  const info = rangeInfo(board.range);
-  const max = Math.max(1, ...board.models.map((m) => m.tokens.total));
-  const sum = board.models.reduce((s, m) => s + m.tokens.total, 0);
   const isSub = board.costMode === "subscription";
+  const costLabel = isSub ? "Spend" : "API value";
+  const models = board.models.filter((m) =>
+    [m.provider, m.model, m.displayName].some((v) => v.toLowerCase().includes(query.trim().toLowerCase())),
+  );
+  if (sort === "cost") models.sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1));
+  if (sort === "requests") models.sort((a, b) => b.requests - a.requests);
+  const { visible, pager, reset } = usePage(models);
+  const total = board.totals.tokens.total;
+
   return (
-    <section className="models panel has-art" aria-labelledby="models-title">
-      <Cutout name="cloche" className="panel-art" />
-      <SectionHead
-        id="models-title"
-        title="On the"
-        mark="menu"
-        note={
-          isSub
-            ? `What everyone ordered ${info.phrase}. Prices are actual subscription spend — hover for public API list rates.`
-            : `What everyone ordered ${info.phrase}. Prices are public API list rates — nobody's card was charged.`
-        }
-      />
-      {board.models.length === 0 ? (
-        <p className="panel-empty">Kitchen's closed. Nothing ordered yet.</p>
+    <section className="panel u-list u-models">
+      <header className="u-heading">
+        <div>
+          <h2>Model usage</h2>
+          <p className="u-caption">
+            {models.length} {models.length === 1 ? "model" : "models"} · {rangeInfo(board.range).label}
+          </p>
+        </div>
+        <div className="u-controls">
+          <input
+            type="search"
+            aria-label="Find a model"
+            placeholder="Find a model"
+            value={query}
+            onChange={(event) => {
+              reset();
+              setQuery(event.target.value);
+            }}
+          />
+          <select
+            aria-label="Sort models"
+            value={sort}
+            onChange={(event) => {
+              reset();
+              setSort(event.target.value);
+            }}
+          >
+            <option value="tokens">Most tokens</option>
+            <option value="requests">Most requests</option>
+            <option value="cost">{isSub ? "Highest spend" : "Highest API value"}</option>
+          </select>
+        </div>
+      </header>
+      {models.length ? (
+        <>
+          <div className="u-model-grid u-columns">
+            <span>Model</span>
+            <span>Team share</span>
+            <span>Tokens</span>
+            <span>Requests</span>
+            <span>{costLabel}</span>
+          </div>
+          {visible.map((m) => {
+            const fraction = total ? m.tokens.total / total : 0;
+            const priced = m.priced && m.costUsd !== null;
+            return (
+              <details key={m.model} data-provider={m.provider}>
+                <summary className="u-model-grid">
+                  <span className="u-model">
+                    <b>{m.displayName}</b>
+                    <small>
+                      <i className="provider-dot" />
+                      {providerLabel(m.provider)}
+                    </small>
+                  </span>
+                  <span className="u-model-share">
+                    <span>
+                      <span style={{ width: `${fraction * 100}%` }} />
+                    </span>
+                    {pct(fraction)}
+                  </span>
+                  <b title={full(m.tokens.total)}>
+                    {compact(m.tokens.total)}
+                    <span className="sr-only"> tokens</span>
+                  </b>
+                  <span className="u-model-requests">{count(m.requests)}</span>
+                  <span className={priced ? undefined : "u-caption"}>
+                    <span className="sr-only">{costLabel} </span>
+                    {priced ? usd(m.costUsd!) : "Unpriced"}
+                  </span>
+                  <Icon name="chevron" />
+                </summary>
+                <div className="u-model-detail">
+                  <div>
+                    <code>{m.model}</code>
+                    <p>
+                      {full(m.requests)} requests · {pct(fraction)} of team tokens
+                    </p>
+                    {m.topPersonId && (
+                      <p>
+                        Top user{" "}
+                        <a href={personHref(m.topPersonId)} onClick={go}>
+                          <Who id={m.topPersonId} cast={cast} />
+                        </a>
+                      </p>
+                    )}
+                    {isSub && m.listCostUsd !== null && (
+                      <p>
+                        {usd(m.listCostUsd)} at API rates {m.subsidyMultiplier !== null && `· ${m.subsidyMultiplier.toFixed(1)}× subsidy`}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <SplitBar tokens={m.tokens} />
+                    <SplitLegend tokens={m.tokens} />
+                  </div>
+                </div>
+              </details>
+            );
+          })}
+          {pager}
+        </>
       ) : (
-        <ol className="menu">
-          {board.models.map((m) => (
-            <li key={m.model} className="dish">
-              <div className="dish-head">
-                <h3>{m.displayName}</h3>
-                <span className="dish-dots" aria-hidden="true" />
-                {m.priced && m.costUsd !== null ? (
-                  <b
-                    className="dish-price"
-                    title={
-                      isSub
-                        ? m.listCostUsd !== null
-                          ? `Actual subscription spend (${usd(m.listCostUsd)} at public API list rates)`
-                          : "Actual subscription spend"
-                        : "Public API list value (not billed)"
-                    }
-                  >
-                    {usd(m.costUsd)}
-                  </b>
-                ) : (
-                  <b
-                    className="dish-price unpriced"
-                    title={
-                      isSub
-                        ? "No subscription quota data for this model — not the same as free."
-                        : "No public list price known for this model — not the same as free."
-                    }
-                  >
-                    unpriced
-                  </b>
-                )}
-              </div>
-              <div className="dish-bar">
-                <span style={{ width: `${Math.max(1.5, (m.tokens.total / max) * 100)}%` }}>
-                  <SplitBar tokens={m.tokens} />
-                </span>
-                <b title={full(m.tokens.total)}>{compact(m.tokens.total)}</b>
-              </div>
-              <p className="dish-meta">
-                <span className="tag">{m.provider}</span>
-                <code>{m.model}</code>
-                {isSub && m.subsidyMultiplier !== null && m.subsidyMultiplier >= 1.5 ? (
-                  <span
-                    className="tag tag-subsidy"
-                    title={`Public API list value is ${m.subsidyMultiplier.toFixed(1)}× the actual subscription spend`}
-                  >
-                    {m.subsidyMultiplier >= 100 ? `${Math.round(m.subsidyMultiplier)}×` : `${m.subsidyMultiplier.toFixed(1)}×`} subsidy
-                  </span>
-                ) : null}
-                <span>{sum > 0 ? pct(m.tokens.total / sum) : "–"} share</span>
-                <span>
-                  {compact(m.requests)} {m.requests === 1 ? "request" : "requests"}
-                </span>
-                {m.topPersonId ? (
-                  <span>
-                    main culprit: <Who id={m.topPersonId} cast={cast} />
-                  </span>
-                ) : null}
-              </p>
-            </li>
-          ))}
-        </ol>
+        <p className="u-empty">{board.models.length ? "No matching models." : "No model usage in this range."}</p>
       )}
     </section>
   );
 }
 
-const COLLAPSED = 11;
-
 export function Feed({ board }: { board: Board }) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
   const cast = castOf(board);
   const clock = clockFor(board.timezone);
-  const [open, setOpen] = useState(false);
-  const seen = useRef<Set<string> | null>(null);
-  const generated = new Date(board.generatedAt).getTime();
-
-  // Events carry no id, so identify them by their content; identical twins get a counter.
-  const counts = new Map<string, number>();
-  const events = board.recent.map((e) => {
-    const base = `${e.at}|${e.personId}|${e.model}|${e.totalTokens}`;
-    const nth = counts.get(base) ?? 0;
-    counts.set(base, nth + 1);
-    return { e, key: `${base}|${nth}` };
+  const costLabel = board.costMode === "subscription" ? "Spend" : "API value";
+  const matches = board.recent.filter((e) => {
+    if (filter === "failed" && !e.failed) return false;
+    if (filter === "subagents" && !e.subagent) return false;
+    return [cast.name(e.personId), e.model, e.modelName].some((v) => v.toLowerCase().includes(query.trim().toLowerCase()));
   });
-  const keys = events.map((x) => x.key).join("\n");
-  const previous = seen.current;
-  useEffect(() => {
-    seen.current = new Set(keys.split("\n"));
-  }, [keys]);
+  const { visible, pager, reset } = usePage(matches);
 
-  const shown = open ? events : events.slice(0, COLLAPSED);
   return (
-    <section className="feed slab has-art" aria-labelledby="feed-title">
-      <Cutout name="telephone" className="panel-art" />
-      <SectionHead id="feed-title" title="Live" mark="wiretap" note="Every request as it hits the proxy, newest first. Nowhere to hide." />
-      {events.length === 0 ? (
-        <p className="panel-empty">Nothing on the wire yet. Go on, ask it to rewrite the whole codebase.</p>
+    <section className="panel u-list u-requests">
+      <header className="u-heading">
+        <div>
+          <h2>Recent requests</h2>
+          <p className="u-caption">
+            Latest {board.recent.length} across all dates · {board.timezone}
+          </p>
+        </div>
+        <div className="u-controls">
+          <input
+            type="search"
+            placeholder="Developer or model"
+            aria-label="Filter by developer or model"
+            value={query}
+            onChange={(event) => {
+              reset();
+              setQuery(event.target.value);
+            }}
+          />
+          <select
+            aria-label="Request type"
+            value={filter}
+            onChange={(event) => {
+              reset();
+              setFilter(event.target.value);
+            }}
+          >
+            <option value="all">All requests</option>
+            <option value="subagents">Subagents</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+      </header>
+      {matches.length ? (
+        <>
+          <div className="u-request-grid u-columns">
+            <span>Time</span>
+            <span>Developer</span>
+            <span>Model</span>
+            <span>Status</span>
+            <span>Tokens</span>
+            <span>{costLabel}</span>
+          </div>
+          <ol>
+            {visible.map((e, i) => {
+              const today = clock.date(e.at) === clock.date(board.generatedAt);
+              return (
+                <li key={`${e.at}-${i}`} className="u-request-grid">
+                  <time dateTime={e.at} title={clock.stamp(e.at)}>
+                    {today ? clock.timeSec(e.at) : `${clock.date(e.at).slice(4)} ${clock.time(e.at)}`}
+                  </time>
+                  <a href={personHref(e.personId)} onClick={go}>
+                    <Who id={e.personId} cast={cast} />
+                  </a>
+                  <span className="u-request-model" title={e.model}>
+                    {e.modelName || e.model}
+                    {e.subagent && <small>Subagent</small>}
+                  </span>
+                  <span className={`u-state${e.failed ? " u-alert" : ""}`}>{e.failed ? "Failed" : "OK"}</span>
+                  <b title={full(e.totalTokens)}>
+                    {compact(e.totalTokens)}
+                    <span className="u-token-unit"> tokens</span>
+                  </b>
+                  <span className={e.costUsd === null ? "u-caption" : undefined}>
+                    <span className="sr-only">{costLabel} </span>
+                    {e.failed && !e.totalTokens ? "–" : e.costUsd === null ? "Unpriced" : usd(e.costUsd)}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+          {pager}
+        </>
       ) : (
-        <ol className="feed-list">
-          {shown.map(({ e, key }) => {
-            const old = generated - new Date(e.at).getTime() > 20 * 3_600_000;
-            return (
-              <li key={key} className={`feed-item ${previous && !previous.has(key) ? "is-fresh" : ""} ${e.failed ? "is-failed" : ""}`} style={personStyle(e.personId)}>
-                <time dateTime={e.at} title={clock.stamp(e.at)}>
-                  {old ? clock.dayTime(e.at) : clock.timeSec(e.at)}
-                </time>
-                <Who id={e.personId} cast={cast} />
-                <span className="feed-model" title={e.model}>
-                  {e.modelName || e.model}
-                  {e.subagent ? <span className="tag tag-sub">subagent</span> : null}
-                  {e.failed ? <span className="tag tag-bad">failed</span> : null}
-                </span>
-                <b className="feed-tokens" title={`${full(e.totalTokens)} tokens`}>
-                  {e.failed && e.totalTokens === 0 ? "–" : compact(e.totalTokens)}
-                </b>
-                <span className={`feed-cost ${e.costUsd === null ? "unpriced" : ""}`}>{e.costUsd === null ? "unpriced" : e.failed && e.totalTokens === 0 ? "" : usd(e.costUsd)}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <p className="u-empty">{board.recent.length ? "No matching requests in this sample." : "No requests recorded yet."}</p>
       )}
-      {events.length > COLLAPSED ? (
-        <button type="button" className="more" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-          {open ? "Show fewer" : `Show all ${events.length} requests`}
-        </button>
-      ) : null}
     </section>
   );
 }
