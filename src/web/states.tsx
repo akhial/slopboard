@@ -1,9 +1,15 @@
+import type { CSSProperties } from "react";
 import type { Board, RangeKey } from "../shared/api.ts";
 import { go, hrefFor, providerLabel, rangeInfo, RANGES } from "./data.ts";
 
 export function Loading() {
   return (
     <main className="state state-loading" aria-busy="true">
+      <div className="loading-flag" aria-hidden="true">
+        {[0, 1, 2, 3, 4, 5].map((column) => (
+          <i key={column} style={{ "--column": column } as CSSProperties} />
+        ))}
+      </div>
       <h2>Loading Slopboard…</h2>
       <p>Checking the latest usage.</p>
     </main>
