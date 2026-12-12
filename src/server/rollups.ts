@@ -8,6 +8,8 @@
 import type { Db } from "./db.ts";
 
 export const ROLLUP_BUCKET_MS = 15 * 60 * 1000;
+/** Cap merged refresh windows to 24h so even full-history rewrites stay bounded in memory. */
+const MAX_MERGED_RANGE_MS = 24 * 60 * 60 * 1000;
 /** Distinct from MIGRATION_LOCK (7_310_318) in db.ts. */
 const ROLLUP_LOCK = 7_310_319;
 
@@ -31,7 +33,7 @@ function toIso(value: unknown): string | null {
   return null;
 }
 
-/** Merges sorted 15-minute bucket timestamps into non-overlapping [start, end) ranges. */
+/** Merges sorted 15-minute bucket timestamps into non-overlapping [start, end) ranges (capped at 24h each). */
 export function mergeBucketRanges(sortedBucketsMs: readonly number[]): { starts: string[]; ends: string[] } {
   const starts: string[] = [];
   const ends: string[] = [];
@@ -39,8 +41,9 @@ export function mergeBucketRanges(sortedBucketsMs: readonly number[]): { starts:
     const nextEnd = b + ROLLUP_BUCKET_MS;
     if (starts.length > 0) {
       const lastIdx = ends.length - 1;
+      const lastStartMs = Date.parse(starts[lastIdx]!);
       const lastEndMs = Date.parse(ends[lastIdx]!);
-      if (b <= lastEndMs) {
+      if (b <= lastEndMs && nextEnd - lastStartMs <= MAX_MERGED_RANGE_MS) {
         if (nextEnd > lastEndMs) ends[lastIdx] = new Date(nextEnd).toISOString();
         continue;
       }
@@ -103,15 +106,14 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
       }
 
       const { starts, ends } = mergeBucketRanges(bucketMsList);
-      for (let i = 0; i < starts.length; i += 200) {
-        const sBatch = starts.slice(i, i + 200);
-        const eBatch = ends.slice(i, i + 200);
+      // Pass scalar bounds (`ev.ts >= $1 and ev.ts < $2`) per merged range so
+      // Postgres always uses `events_ts_idx` instead of misestimating an opaque
+      // `unnest(...) join events` and falling back to a full seq scan.
+      for (let i = 0; i < starts.length; i++) {
+        const rangeStart = starts[i]!;
+        const rangeEnd = ends[i]!;
 
         await tx`
-          with ranges as (
-            select s, e
-            from unnest((${sBatch}::text[])::timestamptz[], (${eBatch}::text[])::timestamptz[]) as r(s, e)
-          )
           insert into events_bucket_rollup (
             bucket_utc, key_hash, provider, model, requested_model, speed,
             is_subagent, has_unclassified, has_sub_cost, has_quota,
@@ -150,15 +152,11 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
             coalesce(max(ev.input_tokens + ev.cache_read_tokens + ev.cache_write_tokens + ev.unclassified_tokens), 0)::bigint as max_prompt_tokens,
             min(ev.ts) as first_ts,
             max(ev.ts) as last_ts
-          from ranges r
-          join events ev on ev.ts >= r.s and ev.ts < r.e
+          from events ev
+          where ev.ts >= ${rangeStart}::timestamptz and ev.ts < ${rangeEnd}::timestamptz
           group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`;
 
         await tx`
-          with ranges as (
-            select s, e
-            from unnest((${sBatch}::text[])::timestamptz[], (${eBatch}::text[])::timestamptz[]) as r(s, e)
-          )
           insert into events_thread_buckets (
             bucket_utc, thread_id, key_hash, provider, requested_model, is_subagent,
             total_events, ok_events, total_tokens, sub_cost_usd, first_ts, last_ts
@@ -176,16 +174,12 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
             sum(ev.sub_cost_usd)::float8 as sub_cost_usd,
             min(ev.ts) as first_ts,
             max(ev.ts) as last_ts
-          from ranges r
-          join events ev on ev.ts >= r.s and ev.ts < r.e
-          where ev.thread_id is not null
+          from events ev
+          where ev.ts >= ${rangeStart}::timestamptz and ev.ts < ${rangeEnd}::timestamptz
+            and ev.thread_id is not null
           group by 1, 2, 3, 4, 5, 6`;
 
         await tx`
-          with ranges as (
-            select s, e
-            from unnest((${sBatch}::text[])::timestamptz[], (${eBatch}::text[])::timestamptz[]) as r(s, e)
-          )
           insert into events_subagent_buckets (bucket_utc, session_id, key_hash, provider, thread_id)
           select distinct
             events_rollup_bucket_utc(ev.ts) as bucket_utc,
@@ -193,16 +187,12 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
             coalesce(ev.key_hash, '') as key_hash,
             ev.provider,
             coalesce(ev.thread_id, '') as thread_id
-          from ranges r
-          join events ev on ev.ts >= r.s and ev.ts < r.e
-          where ev.is_subagent and ev.session_id is not null`;
+          from events ev
+          where ev.ts >= ${rangeStart}::timestamptz and ev.ts < ${rangeEnd}::timestamptz
+            and ev.is_subagent and ev.session_id is not null`;
 
         await tx`
-          with ranges as (
-            select s, e
-            from unnest((${sBatch}::text[])::timestamptz[], (${eBatch}::text[])::timestamptz[]) as r(s, e)
-          ),
-          scoped as (
+          with scoped as (
             select
               events_rollup_bucket_utc(ev.ts) as bucket_utc,
               lower(ev.provider) as provider,
@@ -216,8 +206,8 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
               ev.sub_cost_usd,
               ev.latency_ms,
               ev.failed
-            from ranges r
-            join events ev on ev.ts >= r.s and ev.ts < r.e
+            from events ev
+            where ev.ts >= ${rangeStart}::timestamptz and ev.ts < ${rangeEnd}::timestamptz
           )
           insert into events_bucket_extremes (
             bucket_utc, provider, kind, ts, key_hash, requested_model,
