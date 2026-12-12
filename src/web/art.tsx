@@ -1,4 +1,4 @@
-// Small line icons share a 24px grid. The helmet uses the same colour as its driver's charts.
+// Small line icons share a 24px grid.
 const ICONS = {
   search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0zM16 16l5.5 5.5",
   close: "m6 6 12 12M6 18 18 6",
@@ -50,21 +50,6 @@ export function Icon({ name, className = "" }: { name: IconName; className?: str
       aria-hidden="true"
     >
       <path d={ICONS[name]} />
-    </svg>
-  );
-}
-
-export function Helmet() {
-  return (
-    <svg viewBox="0 0 48 44" fill="none" stroke="#211e19" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
-      <path fill="var(--pc)" d="M5 31C-1 16 9 3 24 3c12 0 20 9 20 20l-1 5 2 8-11 5-24-3z" />
-      <path fill="#fffcf1" stroke="none" d="M5 29c13-.5 15-10 19-17 2-4 4-6 7-7l4 2c-5 2-6 6-8 10C22 28 16 32 7 33zM7 35l37-2 .5 2-36 2z" />
-      <path fill="#211e19" d="M22 20c1-4 6-5 13-6l8-.5 2 5-1 8-14 1c-6 0-9-3-8-7Z" />
-      <path fill="#fff" stroke="none" d="m29 18 11-2-6 8h-5l5-6-5 1zm9 5 5-6v3l-2 3z" opacity=".55" />
-      <path fill="#fff" stroke="none" d="M8 18c2-9 10-13 19-12-6 2-12 5-15 11z" opacity=".56" />
-      <path strokeWidth="1.6" d="m36 30 6-1m-12 1h2M8 37l33-1" />
-      <circle cx="21" cy="21" r="3.5" fill="#fff8e8" />
-      <circle cx="21" cy="21" r="1.4" fill="#211e19" stroke="none" />
     </svg>
   );
 }

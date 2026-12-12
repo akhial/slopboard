@@ -3,7 +3,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import type { Board, PersonRow, RangeKey, TokenCounts } from "../shared/api.ts";
-import { Helmet } from "./art.tsx";
 import { colourOf } from "./colors.ts";
 import { compact, count, full, pct } from "./format.ts";
 
@@ -86,7 +85,7 @@ export function personStyle(id: string | null | undefined): CSSProperties {
 export function Avatar({ id, ghost = false, className = "" }: { id: string; ghost?: boolean; className?: string }) {
   return (
     <span className={`avatar ${ghost ? "is-ghost" : ""} ${className}`} style={personStyle(id)} aria-hidden="true">
-      {ghost ? "?" : <Helmet />}
+      {ghost && "?"}
     </span>
   );
 }

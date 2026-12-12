@@ -180,9 +180,13 @@ h3 {
   place-items: center;
   width: 2.5rem;
 }
-.avatar svg {
-  display: block;
-  width: 100%;
+/* The Blender render keeps the visor, stripes and reflections over a translucent
+   shell. Paint it with the driver's chart colour and clip to the helmet silhouette. */
+.avatar:not(.is-ghost) {
+  aspect-ratio: 11 / 10;
+  background: var(--pc) url("./helmet.webp") center / contain no-repeat;
+  mask: url("./helmet-mask.webp") center / contain no-repeat;
+  filter: saturate(1.25);
 }
 .avatar.is-ghost {
   aspect-ratio: 1;
