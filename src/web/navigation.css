@@ -43,7 +43,6 @@
 .toolbar,
 .ranges,
 .providers summary,
-.provider-menu a,
 .back-link {
   display: flex;
   align-items: center;
@@ -399,8 +398,9 @@ body:has(.jump[open]) {
   color: var(--hot);
   border-color: currentColor;
 }
-.providers {
+.provider-control {
   position: relative;
+  width: 10rem;
   min-width: 0;
 }
 .providers summary,
@@ -413,8 +413,8 @@ body:has(.jump[open]) {
   gap: 0.55rem;
 }
 .providers summary span {
+  flex: 1;
   white-space: nowrap;
-  max-width: 11rem;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -448,6 +448,9 @@ body:has(.jump[open]) {
   box-shadow: 0 6px 28px #0003;
 }
 .provider-menu a {
+  display: grid;
+  grid-template-columns: 1.15rem minmax(0, 1fr) 1.15rem;
+  align-items: center;
   border-radius: var(--r-s);
   padding: 0.64rem;
   gap: 0.65rem;
@@ -456,12 +459,11 @@ body:has(.jump[open]) {
 .provider-menu a[aria-current] {
   font-weight: 760;
 }
-.provider-menu a .icon:last-child {
-  margin-left: auto;
+.provider-check {
   color: var(--hot);
 }
 .provider-menu .provider-dot {
-  margin-inline: 0.22rem;
+  justify-self: center;
 }
 .footer {
   display: flex;
@@ -656,27 +658,30 @@ body:has(.jump[open]) {
   .toolbar h1 {
     font-size: 1.4rem;
   }
-  .providers summary {
-    width: 2.4rem;
-    display: grid;
-    place-content: center;
-    padding: 0;
+  .provider-control {
+    width: 7.25rem;
   }
-  .providers summary span,
+  .providers summary {
+    padding-inline: 0.45rem;
+    gap: 0.35rem;
+    font-size: 0.81rem;
+    text-align: center;
+  }
+  .providers summary.filtered .icon,
   .providers summary .icon:last-child {
     display: none;
   }
-  .toolbar:has(.clear-providers) {
-    flex-wrap: wrap;
+  .providers summary.filtered {
+    padding-right: 2.25rem;
   }
   .clear-providers {
-    display: block;
-    width: 100%;
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 2.25rem;
+    display: grid;
+    place-items: center;
     color: var(--hot);
-    text-align: right;
-    overflow-wrap: anywhere;
-    font-weight: 640;
-    font-size: 0.84rem;
+    border-radius: var(--r-m);
   }
   .toolbar {
     gap: 0.44rem;
@@ -727,6 +732,15 @@ body:has(.jump[open]) {
   }
   .ranges a {
     padding-inline: 0.24rem;
+  }
+  .providers summary .icon {
+    display: none;
+  }
+  .providers summary.filtered {
+    padding-inline: 0.25rem 2rem;
+  }
+  .clear-providers {
+    width: 2rem;
   }
   .utilities {
     gap: 0;

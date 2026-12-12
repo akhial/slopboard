@@ -385,6 +385,7 @@ function ProviderFilter({ url, meta }: { url: UrlState; meta: PageMeta | null })
   const available = meta?.availableProviders ?? [];
   const providers = [...new Set([...available, ...(url.providers ?? [])])];
   const label = url.providers ? url.providers.map(providerLabel).join(" + ") : "All providers";
+  const summary = url.providers && url.providers.length > 1 ? `${url.providers.length} providers` : label;
   useEffect(() => {
     const dismiss = (event: Event) => {
       const node = menu.current;
@@ -399,47 +400,54 @@ function ProviderFilter({ url, meta }: { url: UrlState; meta: PageMeta | null })
   }, []);
   if (providers.length < 2 && !url.providers) return null;
   return (
-    <details
-      className="providers"
-      ref={menu}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && menu.current) {
-          menu.current.open = false;
-          menu.current.querySelector("summary")?.focus();
-        }
-      }}
-    >
-      <summary title={label} className={url.providers ? "filtered" : undefined} aria-label={`Filter providers: ${label}`}>
-        <Icon name="filter" />
-        <span>{label}</span>
-        <Icon name="chevron" />
-      </summary>
-      <nav className="provider-menu" aria-label="Providers">
-        {[null, ...providers].map((provider) => {
-          const selected = provider ? url.providers?.includes(provider) : !url.providers;
-          const next = provider ? toggleProvider(url.providers, provider, providers) : null;
-          return (
-            <a
-              key={provider ?? ""}
-              data-provider={provider}
-              href={hrefFor({ providers: next })}
-              aria-current={selected || undefined}
-              onClick={(e) => {
-                go(e);
-                if (menu.current && (providers.length <= 2 || !provider)) {
-                  menu.current.open = false;
-                  menu.current.querySelector("summary")?.focus();
-                }
-              }}
-            >
-              {provider ? <i className="provider-dot" /> : <Icon name="layers" />}
-              {provider ? providerLabel(provider) : "All providers"}
-              {selected && <Icon name="check" />}
-            </a>
-          );
-        })}
-      </nav>
-    </details>
+    <div className="provider-control">
+      <details
+        className="providers"
+        ref={menu}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && menu.current) {
+            menu.current.open = false;
+            menu.current.querySelector("summary")?.focus();
+          }
+        }}
+      >
+        <summary title={label} className={url.providers ? "filtered" : undefined} aria-label={`Filter providers: ${label}`}>
+          <Icon name="filter" />
+          <span>{summary}</span>
+          <Icon name="chevron" />
+        </summary>
+        <nav className="provider-menu" aria-label="Providers">
+          {[null, ...providers].map((provider) => {
+            const selected = provider ? url.providers?.includes(provider) : !url.providers;
+            const next = provider ? toggleProvider(url.providers, provider, providers) : null;
+            return (
+              <a
+                key={provider ?? ""}
+                data-provider={provider}
+                href={hrefFor({ providers: next })}
+                aria-current={selected || undefined}
+                onClick={(e) => {
+                  go(e);
+                  if (menu.current && (providers.length <= 2 || !provider)) {
+                    menu.current.open = false;
+                    menu.current.querySelector("summary")?.focus();
+                  }
+                }}
+              >
+                {provider ? <i className="provider-dot" /> : <Icon name="layers" />}
+                {provider ? providerLabel(provider) : "All providers"}
+                {selected && <Icon name="check" className="provider-check" />}
+              </a>
+            );
+          })}
+        </nav>
+      </details>
+      {url.providers && (
+        <a className="clear-providers" href={hrefFor({ providers: null })} onClick={go} aria-label="Clear provider filter">
+          <Icon name="close" />
+        </a>
+      )}
+    </div>
   );
 }
 
@@ -495,11 +503,6 @@ export function Toolbar({
           </button>
         )}
       </div>
-      {url.providers && (
-        <a className="clear-providers" href={hrefFor({ providers: null })} onClick={go} aria-label="Clear provider filter">
-          {url.providers.map(providerLabel).join(" + ")} ×
-        </a>
-      )}
     </div>
   );
 }
