@@ -7,7 +7,14 @@
 // `filterGlitchSamples` and never exposing account identifiers.
 
 import type { PoolPoint, PoolStatus } from "../shared/api.ts";
-import { filterGlitchSamples, isPlanTierChange, type QuotaPoint } from "./subscriptions.ts";
+import {
+  extractTierSegments,
+  filterGlitchSamples,
+  isPlanTierChange,
+  resolveEffectiveBillingDay,
+  subscriptionEndsAtMs,
+  type QuotaPoint,
+} from "./subscriptions.ts";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
@@ -44,6 +51,12 @@ export interface PoolAccountInput {
   /** Explicit plan from `subscriptions`, or null. */
   explicitPlan: string | null;
   ignored: boolean;
+  /** Explicit billing day (1..31) from `subscriptions`, or null. */
+  billingDay?: number | null;
+  /** Timestamp (ms) when the subscription was cancelled, or null. */
+  cancelledAtMs?: number | null;
+  /** Timestamp (ms) when the subscription row was last updated, or null. */
+  subUpdatedAtMs?: number | null;
   /** Raw seven_day samples for this account. */
   samples: QuotaPoint[];
 }
@@ -237,10 +250,11 @@ interface SimAccount {
   remaining: number;
   share: number;
   nextReset: number | null;
+  endsAt: number | null;
 }
 
 function projectPool(
-  accounts: readonly { weight: number; remaining: number; burnRate: number | null; nextReset: number | null }[],
+  accounts: readonly { weight: number; remaining: number; burnRate: number | null; nextReset: number | null; endsAt: number | null }[],
   poolRate: number,
   start: number,
   end: number,
@@ -249,12 +263,18 @@ function projectPool(
   nextReset: { t: number; amount: number } | null;
   emptyAt: number | null;
 } {
-  const sim: SimAccount[] = accounts.map((a) => ({
-    weight: a.weight,
-    remaining: clampPct(a.remaining),
-    share: Math.max(0, a.burnRate ?? 0) * a.weight,
-    nextReset: a.nextReset !== null && a.nextReset > start ? a.nextReset : null,
-  }));
+  const sim: SimAccount[] = accounts.map((a) => {
+    const endsAt = a.endsAt !== null && a.endsAt > start ? a.endsAt : null;
+    const nextReset =
+      a.nextReset !== null && a.nextReset > start && (endsAt === null || a.nextReset < endsAt) ? a.nextReset : null;
+    return {
+      weight: a.weight,
+      remaining: clampPct(a.remaining),
+      share: Math.max(0, a.burnRate ?? 0) * a.weight,
+      nextReset,
+      endsAt,
+    };
+  });
   const poolValue = () => sim.reduce((s, a) => s + a.weight * a.remaining, 0);
   const series: SeriesPoint[] = [{ t: start, v: poolValue() }];
   let nextReset: { t: number; amount: number } | null = null;
@@ -264,7 +284,7 @@ function projectPool(
   let t = start;
 
   for (let guard = 0; guard < 1000 && t < end; guard++) {
-    const nonEmpty = sim.filter((a) => a.remaining > EPSILON);
+    const nonEmpty = sim.filter((a) => a.weight > 0 && a.remaining > EPSILON);
     const ownRate = new Map<SimAccount, number>();
     if (rate > 0 && nonEmpty.length > 0) {
       const withShare = nonEmpty.filter((a) => a.share > 0);
@@ -281,12 +301,15 @@ function projectPool(
     let flowing = 0;
     for (const [a, own] of ownRate) {
       flowing += own * a.weight;
-      if (own > 0 && a.nextReset === null) a.nextReset = t + WEEK_MS;
+      if (own > 0 && a.nextReset === null && (a.endsAt === null || t + WEEK_MS < a.endsAt)) {
+        a.nextReset = t + WEEK_MS;
+      }
     }
 
     let next = end;
     for (const a of sim) {
       if (a.nextReset !== null && a.nextReset < next) next = a.nextReset;
+      if (a.endsAt !== null && a.endsAt < next) next = a.endsAt;
     }
     for (const [a, own] of ownRate) {
       if (own <= 0) continue;
@@ -307,7 +330,22 @@ function projectPool(
       emptyAt = t;
     }
 
-    const due = sim.filter((a) => a.nextReset !== null && a.nextReset <= t + 1);
+    const expired = sim.filter((a) => a.endsAt !== null && a.endsAt <= t + 1);
+    if (expired.length > 0) {
+      for (const a of expired) {
+        a.remaining = 0;
+        a.weight = 0;
+        a.share = 0;
+        a.nextReset = null;
+        a.endsAt = null;
+      }
+      series.push({ t, v: poolValue() });
+      if (emptyAt === null && poolValue() <= EPSILON) {
+        emptyAt = t;
+      }
+    }
+
+    const due = sim.filter((a) => a.weight > 0 && a.nextReset !== null && a.nextReset <= t + 1);
     if (due.length > 0) {
       let amount = 0;
       for (const a of due) {
@@ -315,7 +353,7 @@ function projectPool(
         a.remaining = 100;
         let following = (a.nextReset as number) + WEEK_MS;
         while (following <= t) following += WEEK_MS;
-        a.nextReset = following;
+        a.nextReset = a.endsAt !== null && following >= a.endsAt ? null : following;
       }
       series.push({ t, v: poolValue() });
       if (amount > 0.5) {
@@ -411,7 +449,10 @@ export function buildPoolStatuses(
   providersFilter: readonly string[] | null = null,
 ): PoolStatus[] {
   const filterSet = providersFilter ? new Set(providersFilter.map((p) => p.toLowerCase())) : null;
-  const byProvider = new Map<string, { clean: QuotaPoint[]; currentPlan: string; planChanges: { t: number; plan: string }[] }[]>();
+  const byProvider = new Map<
+    string,
+    { clean: QuotaPoint[]; currentPlan: string; planChanges: { t: number; plan: string }[]; endsAtMs: number | null }[]
+  >();
 
   for (const acc of inputs) {
     if (acc.ignored) continue;
@@ -424,10 +465,15 @@ export function buildPoolStatuses(
     const latest = clean[clean.length - 1]!;
     if (nowMs - latest.tsMs > ACTIVE_SAMPLE_MAX_AGE_MS) continue;
 
+    const segments = extractTierSegments(clean, provider);
+    const { billingDay } = resolveEffectiveBillingDay(acc.billingDay ?? null, acc.subUpdatedAtMs ?? null, segments);
+    const endsAtMs = subscriptionEndsAtMs(acc.cancelledAtMs ?? null, billingDay);
+    if (endsAtMs !== null && nowMs >= endsAtMs) continue;
+
     const { currentPlan, planChanges } = resolvePlans(clean, acc.explicitPlan);
     let list = byProvider.get(provider);
     if (!list) byProvider.set(provider, (list = []));
-    list.push({ clean, currentPlan, planChanges });
+    list.push({ clean, currentPlan, planChanges, endsAtMs });
   }
 
   const recordedFrom = nowMs - RECORDED_WINDOW_DAYS * DAY_MS;
@@ -470,8 +516,9 @@ export function buildPoolStatuses(
           ? consumedBetween(pooled, burnStart, burnEnd) / ((burnEnd - burnStart) / HOUR_MS)
           : null;
       const burnRate = pooledBurn === null ? null : pooledBurn / weight;
-      const nextReset = upcomingReset(latest.resetAtMs, nowMs);
-      return { weight, pooled, remaining, burnRate, nextReset };
+      const rawReset = upcomingReset(latest.resetAtMs, nowMs);
+      const nextReset = rawReset !== null && (acc.endsAtMs === null || rawReset < acc.endsAtMs) ? rawReset : null;
+      return { weight, pooled, remaining, burnRate, nextReset, endsAt: acc.endsAtMs };
     });
 
     const capacity = prepared.reduce((s, a) => s + a.weight * 100, 0);
@@ -487,6 +534,7 @@ export function buildPoolStatuses(
         remaining: a.remaining,
         burnRate: a.burnRate,
         nextReset: a.nextReset,
+        endsAt: a.endsAt,
       })),
       burnRate ?? 0,
       nowMs,

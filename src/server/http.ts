@@ -14,6 +14,7 @@ import { BoardCache, buildBoard, isRangeKey, parseProvidersParam, RANGES } from 
 import type { Collector } from "./collector.ts";
 import { num, type Db } from "./db.ts";
 import { buildPersonDetail, isPersonId, parseMonthParam, PersonCache } from "./person.ts";
+import { ensureRollupsFresh } from "./rollups.ts";
 import { runReadOnly, SqlGate, SqlRequestError } from "./sqlapi.ts";
 
 export interface ServerDeps {
@@ -106,7 +107,8 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     let db = true;
     try {
       if (Date.now() - eventCount.at >= (deps.healthCacheMs ?? 30_000)) {
-        const rows = await deps.sql`select count(*) as n from events`;
+        await ensureRollupsFresh(deps.sql);
+        const rows = await deps.sql`select coalesce(sum(total_events), 0)::bigint as n from events_bucket_rollup`;
         eventCount = { at: Date.now(), value: num(rows[0]?.n) };
       } else {
         await deps.sql`select 1`;
@@ -149,6 +151,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
   return Bun.serve({
     hostname: deps.host,
     port: deps.port,
+    idleTimeout: 60,
     development: deps.development ?? false,
     routes: {
       "/": deps.index,

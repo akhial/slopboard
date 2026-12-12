@@ -44,10 +44,22 @@ const SEVEN_DAY_WINDOW = "seven_day";
 const NUDGE_DEBOUNCE_MS = 60_000;
 /** Keep checkpoints at least this far behind now so transient drops / late headers never cross them. */
 const CHECKPOINT_SAFETY_MS = 2 * 60_000;
-/** How often the background daemon checks whether newly fitted model weights drifted materially. */
-const WEIGHT_REFIT_INTERVAL_MS = 6 * HOUR_MS;
-/** Minimum relative drift in fitted weights before triggering a full-history rewrite in the daemon. */
+/** How often the background daemon checks whether newly fitted rolling model weights drifted materially. */
+const WEIGHT_REFIT_INTERVAL_MS = HOUR_MS;
+/** Minimum relative drift in fitted weights before updating the active epoch in the daemon. */
 const WEIGHT_DRIFT_THRESHOLD = 0.02;
+/** Weekly UTC epochs keep closed historical epochs frozen while new epochs adapt to model/quota shifts. */
+const WEIGHT_EPOCH_MS = WEEK_MS;
+/** Trailing lookback window used to fit per-epoch model weights. */
+const WEIGHT_WINDOW_MS = 14 * DAY_MS;
+/** Exponential recency half-life within the rolling weight window (newer chunks weigh more than 2-week-old chunks). */
+const WEIGHT_HALF_LIFE_MS = 7 * DAY_MS;
+/** Minimum interior ~5% quota chunks required before fitting relative per-model multipliers. */
+const WEIGHT_MIN_CHUNKS = 6;
+/** Recent event fetch span for lightweight periodic weight-drift checks (covers active epoch + full 14d lookback). */
+const WEIGHT_LOOKBACK_FETCH_MS = WEIGHT_WINDOW_MS + WEIGHT_EPOCH_MS;
+/** Schema tag embedded in `subscriptions.applied_weights_v1` so upgrades invalidate pre-rolling cached weights. */
+const APPLIED_WEIGHTS_SCHEMA = "rolling-14d-v1";
 /** Anti-churn thresholds for events still inside an open (un-ticked) trailing batch. */
 const TRAILING_QUOTA_EPSILON = 1e-4;
 const TRAILING_COST_EPSILON = 0.005;
@@ -155,6 +167,15 @@ export function billingCycleFor(tsMs: number, billingDay: number | null): Billin
     days,
     scheduledWeeks: days / 7,
   };
+}
+
+/**
+ * Derives the exclusive UTC end timestamp of a cancelled subscription's final
+ * paid billing cycle. Returns `null` when the subscription is not cancelled.
+ */
+export function subscriptionEndsAtMs(cancelledAtMs: number | null | undefined, billingDay: number | null): number | null {
+  if (cancelledAtMs === null || cancelledAtMs === undefined || !Number.isFinite(cancelledAtMs)) return null;
+  return billingCycleFor(cancelledAtMs, billingDay).endMs;
 }
 
 // ------------------------------------------------------------ reset & cycle analysis
@@ -622,6 +643,8 @@ export function analyzeBillingCycles(
 // ------------------------------------------------------------ empirical model weighting
 
 export interface QuotaChunk {
+  /** Timestamp (ms) when this quota chunk closed (optional for synthetic chunks). */
+  tsMs?: number;
   dqWeeks: number;
   byModelApiUsd: Map<string, number>;
   /** Effective token volume (input + 0.1*cacheRead + 1.25*cacheWrite + 5*output) for unpriced models like Antigravity. */
@@ -637,6 +660,28 @@ export interface ModelWeights {
   multipliers: Map<string, number>;
   /** Per-model multiplier relative to tokenBaselineRate for unpriced/mixed providers (e.g. Antigravity). */
   tokenMultipliers?: Map<string, number>;
+}
+
+export interface FitWeightsOptions {
+  /** Anchor timestamp (ms) for exponential recency weighting (defaults to latest chunk tsMs when halfLifeMs is set). */
+  referenceTsMs?: number;
+  /** Exponential half-life (ms) for recency weighting; omit for uniform chunk weights. */
+  halfLifeMs?: number;
+}
+
+export interface GroupWeightSchedule {
+  /** Latest (active) rolling weights used for incremental tail attribution and drift checks. */
+  current: ModelWeights;
+  /** Frozen per-epoch rolling weights keyed by `Math.floor(tsMs / WEIGHT_EPOCH_MS)`. */
+  byEpoch: Map<number, ModelWeights>;
+  /** Latest epoch key present in `byEpoch`, or null if no timestamped chunks exist. */
+  latestEpoch: number | null;
+}
+
+const EMPTY_WEIGHTS: ModelWeights = { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
+
+function weightEpochOf(tsMs: number): number {
+  return Math.floor(tsMs / WEIGHT_EPOCH_MS);
 }
 
 /** Solves A * x = b via Gaussian elimination with partial pivoting; returns null if singular. */
@@ -667,15 +712,16 @@ function solveLinear(A: number[][], b: number[]): number[] | null {
 
 function fitRelativeMultipliers(
   chunks: readonly QuotaChunk[],
+  chunkWeights: readonly number[],
   volumeOf: (ch: QuotaChunk) => Map<string, number> | undefined,
   baselineRate: number,
   totalVolume: number,
   modelTotals: ReadonlyMap<string, number>,
 ): Map<string, number> {
   const multipliers = new Map<string, number>();
-  if (baselineRate <= 0 || totalVolume <= 0 || chunks.length < 6) return multipliers;
+  if (baselineRate <= 0 || totalVolume <= 0 || chunks.length < WEIGHT_MIN_CHUNKS) return multipliers;
 
-  // Include models accounting for at least 5% of total volume (up to 12 models).
+  // Include models accounting for at least 5% of total (recency-weighted) volume (up to 12 models).
   const major = [...modelTotals.entries()]
     .filter(([, vol]) => vol / totalVolume >= 0.05)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -689,8 +735,10 @@ function fitRelativeMultipliers(
   const XtX: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
   const Xtr: number[] = new Array<number>(k).fill(0);
 
-  for (const ch of chunks) {
-    if (!(ch.dqWeeks > 0)) continue;
+  for (let c = 0; c < chunks.length; c++) {
+    const ch = chunks[c]!;
+    const cw = chunkWeights[c] ?? 1;
+    if (!(ch.dqWeeks > 0) || !(cw > 0)) continue;
     const byModel = volumeOf(ch);
     if (!byModel || byModel.size === 0) continue;
     const x = new Array<number>(k).fill(0);
@@ -708,9 +756,10 @@ function fitRelativeMultipliers(
     const residual = ch.dqWeeks / baselineRate - (majorSum + minorVol);
     for (let i = 0; i < k; i++) {
       if (x[i] === 0) continue;
-      Xtr[i]! += x[i]! * residual;
+      const wxi = cw * x[i]!;
+      Xtr[i]! += wxi * residual;
       for (let j = 0; j < k; j++) {
-        XtX[i]![j]! += x[i]! * x[j]!;
+        XtX[i]![j]! += wxi * x[j]!;
       }
     }
   }
@@ -734,11 +783,23 @@ function fitRelativeMultipliers(
 
 /**
  * Fits relative quota-burn multipliers per model from observed interior ~5%
- * quota chunks using ridge-regularized least squares shrunk gently toward 1.0.
+ * quota chunks using ridge-regularized weighted least squares shrunk gently
+ * toward 1.0. Supports optional exponential recency weighting when chunks carry
+ * timestamps and `opts.halfLifeMs` is set.
  * Fits both API-dollar multipliers (e.g. Claude Fable vs Opus) and
  * effective-token multipliers (for unpriced providers like Antigravity).
  */
-export function fitModelWeights(chunks: readonly QuotaChunk[]): ModelWeights {
+export function fitModelWeights(chunks: readonly QuotaChunk[], opts: FitWeightsOptions = {}): ModelWeights {
+  let refTs = opts.referenceTsMs;
+  if (refTs === undefined && opts.halfLifeMs && opts.halfLifeMs > 0) {
+    let maxTs = -Infinity;
+    for (const ch of chunks) {
+      if (ch.tsMs !== undefined && ch.tsMs > maxTs) maxTs = ch.tsMs;
+    }
+    if (Number.isFinite(maxTs)) refTs = maxTs;
+  }
+
+  const chunkWeights = new Array<number>(chunks.length);
   let totalDq = 0;
   let totalUsd = 0;
   let totalTokenDq = 0;
@@ -746,43 +807,130 @@ export function fitModelWeights(chunks: readonly QuotaChunk[]): ModelWeights {
   const modelTotals = new Map<string, number>();
   const modelTokTotals = new Map<string, number>();
 
-  for (const ch of chunks) {
-    if (!(ch.dqWeeks > 0)) continue;
+  for (let i = 0; i < chunks.length; i++) {
+    const ch = chunks[i]!;
+    const cw =
+      opts.halfLifeMs && opts.halfLifeMs > 0 && refTs !== undefined && ch.tsMs !== undefined
+        ? Math.pow(0.5, Math.max(0, refTs - ch.tsMs) / opts.halfLifeMs)
+        : 1;
+    chunkWeights[i] = cw;
+    if (!(ch.dqWeeks > 0) || !(cw > 0)) continue;
     let sum = 0;
     for (const [m, usd] of ch.byModelApiUsd) {
       if (!(usd > 0)) continue;
       sum += usd;
-      modelTotals.set(m, (modelTotals.get(m) ?? 0) + usd);
+      modelTotals.set(m, (modelTotals.get(m) ?? 0) + cw * usd);
     }
     if (sum > 0) {
-      totalDq += ch.dqWeeks;
-      totalUsd += sum;
+      totalDq += cw * ch.dqWeeks;
+      totalUsd += cw * sum;
     }
     if (ch.byModelEffTokens) {
       let tokSum = 0;
       for (const [m, tok] of ch.byModelEffTokens) {
         if (!(tok > 0)) continue;
         tokSum += tok;
-        modelTokTotals.set(m, (modelTokTotals.get(m) ?? 0) + tok);
+        modelTokTotals.set(m, (modelTokTotals.get(m) ?? 0) + cw * tok);
       }
       if (tokSum > 0) {
-        totalTokenDq += ch.dqWeeks;
-        totalEffTokens += tokSum;
+        totalTokenDq += cw * ch.dqWeeks;
+        totalEffTokens += cw * tokSum;
       }
     }
   }
 
   const baselineRate = totalUsd > 0 ? totalDq / totalUsd : 0;
   const tokenBaselineRate = totalEffTokens > 0 ? totalTokenDq / totalEffTokens : 0;
-  const multipliers = fitRelativeMultipliers(chunks, (ch) => ch.byModelApiUsd, baselineRate, totalUsd, modelTotals);
+  const multipliers = fitRelativeMultipliers(chunks, chunkWeights, (ch) => ch.byModelApiUsd, baselineRate, totalUsd, modelTotals);
   const tokenMultipliers = fitRelativeMultipliers(
     chunks,
+    chunkWeights,
     (ch) => ch.byModelEffTokens,
     tokenBaselineRate,
     totalEffTokens,
     modelTokTotals,
   );
   return { baselineRate, tokenBaselineRate, multipliers, tokenMultipliers };
+}
+
+/**
+ * Builds per-epoch rolling model weights for a `(provider, plan)` group.
+ *
+ * Each weekly UTC epoch fits weights from chunks in a 14-day trailing window
+ * (with a 7-day exponential recency half-life) anchored to the latest chunk in
+ * or before that epoch, expanding backward only when fewer than 6 chunks exist
+ * in the 14-day window (or forward within 14 days during initial cold start).
+ *
+ * This lets newly launched models and in-place quota changes adapt quickly
+ * without retroactively rewriting or distorting closed historical weeks.
+ */
+export function buildWeightSchedule(chunks: readonly QuotaChunk[]): GroupWeightSchedule {
+  const timestamped = chunks.filter((ch): ch is QuotaChunk & { tsMs: number } => ch.tsMs !== undefined);
+  if (timestamped.length === 0) {
+    return { current: fitModelWeights(chunks), byEpoch: new Map(), latestEpoch: null };
+  }
+
+  const sorted = [...timestamped].sort((a, b) => a.tsMs - b.tsMs);
+  const epochs: number[] = [];
+  for (const ch of sorted) {
+    const ep = weightEpochOf(ch.tsMs);
+    if (epochs.length === 0 || epochs[epochs.length - 1] !== ep) epochs.push(ep);
+  }
+
+  const byEpoch = new Map<number, ModelWeights>();
+  let endIdx = 0;
+  for (const ep of epochs) {
+    const epochEndExclusive = (ep + 1) * WEIGHT_EPOCH_MS;
+    while (endIdx < sorted.length && sorted[endIdx]!.tsMs < epochEndExclusive) endIdx++;
+    if (endIdx === 0) continue;
+
+    const refTs = sorted[endIdx - 1]!.tsMs;
+    let slice: (QuotaChunk & { tsMs: number })[];
+    if (endIdx < WEIGHT_MIN_CHUNKS) {
+      // Cold start: borrow up to WEIGHT_MIN_CHUNKS chunks within the initial 14d window
+      // so the first few days of a brand-new deployment aren't split across an epoch seam.
+      const horizon = refTs + WEIGHT_WINDOW_MS;
+      let warmEnd = endIdx;
+      while (warmEnd < sorted.length && warmEnd < WEIGHT_MIN_CHUNKS && sorted[warmEnd]!.tsMs <= horizon) {
+        warmEnd++;
+      }
+      slice = sorted.slice(0, warmEnd);
+    } else {
+      const windowStart = refTs - WEIGHT_WINDOW_MS;
+      let startIdx = endIdx;
+      while (startIdx > 0 && sorted[startIdx - 1]!.tsMs > windowStart) startIdx--;
+      if (endIdx - startIdx < WEIGHT_MIN_CHUNKS) {
+        startIdx = Math.max(0, endIdx - WEIGHT_MIN_CHUNKS);
+      }
+      slice = sorted.slice(startIdx, endIdx);
+    }
+
+    const sliceRefTs = slice[slice.length - 1]!.tsMs;
+    byEpoch.set(ep, fitModelWeights(slice, { referenceTsMs: sliceRefTs, halfLifeMs: WEIGHT_HALF_LIFE_MS }));
+  }
+
+  const latestEpoch = epochs[epochs.length - 1]!;
+  const current = byEpoch.get(latestEpoch) ?? EMPTY_WEIGHTS;
+  return { current, byEpoch, latestEpoch };
+}
+
+/** Resolves the fitted `ModelWeights` applicable to a batch closing at `tsMs`. */
+export function resolveWeightsAt(schedule: GroupWeightSchedule | undefined, tsMs: number): ModelWeights {
+  if (!schedule) return EMPTY_WEIGHTS;
+  if (schedule.byEpoch.size === 0) return schedule.current;
+  const ep = weightEpochOf(tsMs);
+  const exact = schedule.byEpoch.get(ep);
+  if (exact) return exact;
+  if (schedule.latestEpoch !== null && ep >= schedule.latestEpoch) return schedule.current;
+  let best: ModelWeights | null = null;
+  for (const [k, w] of schedule.byEpoch) {
+    if (k <= ep) best = w;
+    else {
+      if (best === null) best = w;
+      break;
+    }
+  }
+  return best ?? schedule.current;
 }
 
 // ------------------------------------------------------------ tick-by-tick attribution
@@ -904,7 +1052,7 @@ export function collectQuotaChunks(
     if (newResetAt !== null) curResetAtMs = newResetAt;
   };
 
-  const absorbDelta = (dq: number) => {
+  const absorbDelta = (dq: number, tsMs: number) => {
     // Skip huge single jumps (> 10%) as they usually indicate an unrecorded gap.
     if (dq > 0 && dq <= 0.1) {
       let batchAllPriced = true;
@@ -931,7 +1079,7 @@ export function collectQuotaChunks(
         chunkByModelTok.set(m, (chunkByModelTok.get(m) ?? 0) + tok);
       }
       if (chunkDq >= 0.045) {
-        chunks.push({ dqWeeks: chunkDq, byModelApiUsd: chunkByModel, byModelEffTokens: chunkByModelTok });
+        chunks.push({ tsMs, dqWeeks: chunkDq, byModelApiUsd: chunkByModel, byModelEffTokens: chunkByModelTok });
         chunkDq = 0;
         chunkByModel = new Map();
         chunkByModelTok = new Map();
@@ -969,7 +1117,7 @@ export function collectQuotaChunks(
       batchEvents = postResetEvents;
       if (it.kind === "event") batchEvents.push(it.ev);
       if (it.usedPct !== null && it.usedPct > 0) {
-        if (batchEvents.length > 0) absorbDelta(it.usedPct / 100);
+        if (batchEvents.length > 0) absorbDelta(it.usedPct / 100, it.tsMs);
         hw = it.usedPct;
       }
       continue;
@@ -991,7 +1139,7 @@ export function collectQuotaChunks(
         hw = it.usedPct;
         batchEvents = [];
       } else if (it.usedPct > hw) {
-        absorbDelta((it.usedPct - hw) / 100);
+        absorbDelta((it.usedPct - hw) / 100, it.tsMs);
         hw = it.usedPct;
       }
     }
@@ -1012,6 +1160,8 @@ export function attributeAccountEventsWithState(
   samples: readonly QuotaPoint[],
   opts: {
     weights: ModelWeights;
+    /** Optional per-timestamp rolling weight resolver (defaults to `opts.weights`). */
+    weightsAt?: (tsMs: number) => ModelWeights;
     costPerWeekAt: (tsMs: number) => number | null;
     ignored: boolean;
     initial?: AttributionCheckpoint | null;
@@ -1087,16 +1237,21 @@ export function attributeAccountEventsWithState(
     return cpw === null ? null : quotaWeeks * cpw;
   };
 
-  const apiWeight = (ev: AttrEvent): number => {
-    const api = ev.apiCostUsd ?? 0;
-    if (api <= 0) return 0;
-    return api * (opts.weights.multipliers.get(ev.model) ?? 1);
+  const weightsFor = (evs: readonly AttrEvent[]): ModelWeights => {
+    if (!opts.weightsAt || evs.length === 0) return opts.weights;
+    return opts.weightsAt(evs[evs.length - 1]!.tsMs);
   };
 
-  const tokenWeight = (ev: AttrEvent): number => {
+  const apiWeight = (ev: AttrEvent, w: ModelWeights): number => {
+    const api = ev.apiCostUsd ?? 0;
+    if (api <= 0) return 0;
+    return api * (w.multipliers.get(ev.model) ?? 1);
+  };
+
+  const tokenWeight = (ev: AttrEvent, w: ModelWeights): number => {
     const tok = effectiveTokensOf(ev);
     if (tok <= 0) return 0;
-    return tok * (opts.weights.tokenMultipliers?.get(ev.model) ?? 1);
+    return tok * (w.tokenMultipliers?.get(ev.model) ?? 1);
   };
 
   const batchCanUseApiCost = (evs: readonly AttrEvent[]): boolean => {
@@ -1121,14 +1276,15 @@ export function attributeAccountEventsWithState(
     // Only weight by API list cost when every token-bearing event in the batch has a list
     // price; mixed or unpriced batches (e.g. Antigravity) use effectiveTokens so unpriced
     // models still receive their fair share of the observed quota burn.
+    const batchW = weightsFor(batch);
     const useApiCost = batchCanUseApiCost(batch);
     let totalW = 0;
     for (const ev of batch) {
-      totalW += useApiCost ? apiWeight(ev) : tokenWeight(ev);
+      totalW += useApiCost ? apiWeight(ev, batchW) : tokenWeight(ev, batchW);
     }
     if (totalW > 0) {
       for (const ev of batch) {
-        const w = useApiCost ? apiWeight(ev) : tokenWeight(ev);
+        const w = useApiCost ? apiWeight(ev, batchW) : tokenWeight(ev, batchW);
         const q = dqWeeks * (w / totalW);
         out.set(ev.eventId, { quotaWeeks: q, subCostUsd: priceOf(ev.tsMs, q) });
       }
@@ -1146,14 +1302,15 @@ export function attributeAccountEventsWithState(
   };
 
   const estimateBatchQuota = (evs: readonly AttrEvent[]): number => {
-    if (batchCanUseApiCost(evs) && opts.weights.baselineRate > 0) {
+    const batchW = weightsFor(evs);
+    if (batchCanUseApiCost(evs) && batchW.baselineRate > 0) {
       let sum = 0;
-      for (const ev of evs) sum += apiWeight(ev) * opts.weights.baselineRate;
+      for (const ev of evs) sum += apiWeight(ev, batchW) * batchW.baselineRate;
       return sum;
     }
-    if (opts.weights.tokenBaselineRate > 0) {
+    if (batchW.tokenBaselineRate > 0) {
       let sum = 0;
-      for (const ev of evs) sum += tokenWeight(ev) * opts.weights.tokenBaselineRate;
+      for (const ev of evs) sum += tokenWeight(ev, batchW) * batchW.tokenBaselineRate;
       return sum;
     }
     return 0;
@@ -1280,6 +1437,7 @@ export function attributeAccountEvents(
   samples: readonly QuotaPoint[],
   opts: {
     weights: ModelWeights;
+    weightsAt?: (tsMs: number) => ModelWeights;
     costPerWeekAt: (tsMs: number) => number | null;
     ignored: boolean;
   },
@@ -1412,6 +1570,8 @@ export interface SubscriptionRow {
   monthly_cost_usd: number | null;
   billing_day: number | null;
   ignored: boolean;
+  cancelled_at: string | null;
+  cancelled_at_ms?: number | null;
   note: string | null;
   updated_at_ms?: number | null;
 }
@@ -1428,6 +1588,8 @@ export interface AccountSummary {
   plan: string | null;
   configured: boolean;
   ignored: boolean;
+  cancelledAt: string | null;
+  endsAt: string | null;
   monthlyCostUsd: number | null;
   billingDay: number | null;
   billingDayInferred?: boolean;
@@ -1542,6 +1704,7 @@ function parseSubscriptions(rows: readonly Record<string, unknown>[]): Map<strin
   for (const r of rows) {
     const provider = String(r.provider).toLowerCase();
     const source = String(r.source);
+    const cancelledAtMs = toMsOrNull(r.cancelled_at);
     subs.set(accountKey(provider, source), {
       provider,
       source,
@@ -1549,6 +1712,8 @@ function parseSubscriptions(rows: readonly Record<string, unknown>[]): Map<strin
       monthly_cost_usd: numOrNull(r.monthly_cost_usd),
       billing_day: r.billing_day === null || r.billing_day === undefined ? null : num(r.billing_day),
       ignored: r.ignored === true,
+      cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
+      cancelled_at_ms: cancelledAtMs,
       note: r.note ? String(r.note) : null,
       updated_at_ms: toMsOrNull(r.updated_at),
     });
@@ -1633,6 +1798,7 @@ function buildAccountCostFn(
   const explicitPlan = sub?.plan ?? null;
   const explicitMonthlyCost = sub ? sub.monthly_cost_usd : null;
   const ignored = sub?.ignored ?? false;
+  const endsAtMs = subscriptionEndsAtMs(sub?.cancelled_at_ms ?? null, billingDay);
 
   const cycles = analyzeBillingCycles(sortedMerged, {
     provider,
@@ -1705,6 +1871,7 @@ function buildAccountCostFn(
 
   const costPerWeekAt = (tsMs: number): number | null => {
     if (ignored) return 0;
+    if (endsAtMs !== null && tsMs >= endsAtMs) return 0;
     if (proratedSegments.length > 0 && tsMs < proratedSegments[proratedSegments.length - 1]!.endMs) {
       let matched = proratedSegments[0]!;
       for (const pseg of proratedSegments) {
@@ -1736,7 +1903,7 @@ function buildAccountCostFn(
     return fallbackMonthly !== null && effectiveWeeks > 0 ? fallbackMonthly / effectiveWeeks : null;
   };
 
-  const upgradeSig = `${billingDay ?? ""}|${segments.map((s) => `${s.plan}:${s.startMs}:${s.endMs ?? ""}`).join(",")}`;
+  const upgradeSig = `${billingDay ?? ""}|${endsAtMs ?? ""}|${segments.map((s) => `${s.plan}:${s.startMs}:${s.endMs ?? ""}`).join(",")}`;
   return { cycles, costPerWeekAt, ignored, upgradeSig };
 }
 
@@ -1779,7 +1946,7 @@ async function applyEventCostUpdates(
 export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResult> {
   const [subRows, sampleRows, rates, eventRows] = await Promise.all([
     sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note, updated_at
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note, updated_at
       from subscriptions`,
     sql<Record<string, unknown>[]>`
       select provider, source, ts, used_pct, reset_at, plan
@@ -1834,9 +2001,9 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
     }
   }
 
-  const weightsByGroup = new Map<string, ModelWeights>();
+  const schedulesByGroup = new Map<string, GroupWeightSchedule>();
   for (const [group, chunks] of chunksByGroup) {
-    weightsByGroup.set(group, fitModelWeights(chunks));
+    schedulesByGroup.set(group, buildWeightSchedule(chunks));
   }
 
   // Step 2: Analyze billing cycles & attribute quota + real USD per account.
@@ -1859,8 +2026,14 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
     );
 
     const group = planGroupOf(key, provider);
-    const weights = weightsByGroup.get(group) ?? { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
-    const attributed = attributeAccountEvents(evs, samples, { weights, costPerWeekAt, ignored });
+    const schedule = schedulesByGroup.get(group);
+    const weights = schedule?.current ?? EMPTY_WEIGHTS;
+    const attributed = attributeAccountEvents(evs, samples, {
+      weights,
+      weightsAt: schedule ? (tsMs) => resolveWeightsAt(schedule, tsMs) : undefined,
+      costPerWeekAt,
+      ignored,
+    });
 
     for (const ev of evs) {
       const res = attributed.get(ev.eventId) ?? { quotaWeeks: null, subCostUsd: null };
@@ -1915,8 +2088,9 @@ export async function upsertSubscription(
       ignored = excluded.ignored,
       note = coalesce(excluded.note, subscriptions.note),
       updated_at = now()
-    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note`;
+    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
 
+  const cancelledAtMs = toMsOrNull(row!.cancelled_at);
   return {
     provider: String(row!.provider),
     source: String(row!.source),
@@ -1924,6 +2098,8 @@ export async function upsertSubscription(
     monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
     billing_day: row!.billing_day === null ? null : num(row!.billing_day),
     ignored: row!.ignored === true,
+    cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
+    cancelled_at_ms: cancelledAtMs,
     note: row!.note ? String(row!.note) : null,
   };
 }
@@ -1938,13 +2114,14 @@ export async function setSubscriptionIgnored(
   const s = source.trim();
   if (!p || !s) throw new Error("provider and account are required");
   const existing = await sql<Record<string, unknown>[]>`
-    select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note
+    select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note
     from subscriptions where provider = ${p} and source = ${s}`;
   if (existing.length > 0) {
     const [row] = await sql<Record<string, unknown>[]>`
       update subscriptions set ignored = ${ignored}, updated_at = now()
       where provider = ${p} and source = ${s}
-      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note`;
+      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
+    const cancelledAtMs = toMsOrNull(row!.cancelled_at);
     return {
       provider: String(row!.provider),
       source: String(row!.source),
@@ -1952,11 +2129,65 @@ export async function setSubscriptionIgnored(
       monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
       billing_day: row!.billing_day === null ? null : num(row!.billing_day),
       ignored: row!.ignored === true,
+      cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
+      cancelled_at_ms: cancelledAtMs,
       note: row!.note ? String(row!.note) : null,
     };
   }
   // Leave monthly_cost_usd null so unignoring later automatically resolves the discovered plan default.
   return await upsertSubscription(sql, { provider: p, source: s, monthlyCostUsd: null, ignored });
+}
+
+export async function setSubscriptionCancelled(
+  sql: Db,
+  provider: string,
+  source: string,
+  cancelledAt: Date | null,
+): Promise<SubscriptionRow> {
+  const p = provider.trim().toLowerCase();
+  const s = source.trim();
+  if (!p || !s) throw new Error("provider and account are required");
+  if (cancelledAt !== null && Number.isNaN(cancelledAt.getTime())) {
+    throw new Error("invalid cancellation timestamp");
+  }
+  const existing = await sql<Record<string, unknown>[]>`
+    select provider from subscriptions where provider = ${p} and source = ${s}`;
+  if (existing.length > 0) {
+    // Keep `updated_at` untouched so cancelling an account does not override an
+    // upgrade-inferred billing day (`resolveEffectiveBillingDay`).
+    const [row] = await sql<Record<string, unknown>[]>`
+      update subscriptions set cancelled_at = ${cancelledAt}
+      where provider = ${p} and source = ${s}
+      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
+    const cancelledAtMs = toMsOrNull(row!.cancelled_at);
+    return {
+      provider: String(row!.provider),
+      source: String(row!.source),
+      plan: row!.plan ? String(row!.plan) : null,
+      monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
+      billing_day: row!.billing_day === null ? null : num(row!.billing_day),
+      ignored: row!.ignored === true,
+      cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
+      cancelled_at_ms: cancelledAtMs,
+      note: row!.note ? String(row!.note) : null,
+    };
+  }
+  const [row] = await sql<Record<string, unknown>[]>`
+    insert into subscriptions (provider, source, cancelled_at, updated_at)
+    values (${p}, ${s}, ${cancelledAt}, now())
+    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
+  const cancelledAtMs = toMsOrNull(row!.cancelled_at);
+  return {
+    provider: String(row!.provider),
+    source: String(row!.source),
+    plan: row!.plan ? String(row!.plan) : null,
+    monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
+    billing_day: row!.billing_day === null ? null : num(row!.billing_day),
+    ignored: row!.ignored === true,
+    cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
+    cancelled_at_ms: cancelledAtMs,
+    note: row!.note ? String(row!.note) : null,
+  };
 }
 
 export async function deleteSubscription(sql: Db, provider: string, source: string): Promise<boolean> {
@@ -1970,7 +2201,7 @@ export async function deleteSubscription(sql: Db, provider: string, source: stri
 export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<AccountSummary[]> {
   const [subRows, sampleRows, eventAggRows] = await Promise.all([
     sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, updated_at
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, updated_at
       from subscriptions`,
     sql<Record<string, unknown>[]>`
       select provider, source, ts, used_pct, reset_at, plan
@@ -1990,7 +2221,16 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
 
   const subs = new Map<
     string,
-    { provider: string; source: string; plan: string | null; cost: number | null; billingDay: number | null; ignored: boolean; updatedAtMs: number | null }
+    {
+      provider: string;
+      source: string;
+      plan: string | null;
+      cost: number | null;
+      billingDay: number | null;
+      ignored: boolean;
+      cancelledAtMs: number | null;
+      updatedAtMs: number | null;
+    }
   >();
   const allKeys = new Map<string, { provider: string; source: string }>();
 
@@ -2005,6 +2245,7 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       cost: numOrNull(r.monthly_cost_usd),
       billingDay: r.billing_day === null ? null : num(r.billing_day),
       ignored: r.ignored === true,
+      cancelledAtMs: toMsOrNull(r.cancelled_at),
       updatedAtMs: toMsOrNull(r.updated_at),
     });
     allKeys.set(key, { provider, source });
@@ -2078,12 +2319,16 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
         resets: [],
       };
     }
+    const cancelledAtMs = sub?.cancelledAtMs ?? null;
+    const endsAtMs = subscriptionEndsAtMs(cancelledAtMs, billingDay);
     out.push({
       provider,
       source,
       plan: currentCycle.plan,
       configured: sub !== undefined,
       ignored: sub?.ignored ?? false,
+      cancelledAt: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
+      endsAt: endsAtMs !== null ? new Date(endsAtMs).toISOString() : null,
       monthlyCostUsd: currentCycle.monthlyCostUsd,
       billingDay,
       billingDayInferred: inferredFromUpgrade,
@@ -2101,6 +2346,7 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
 // ------------------------------------------------------------ background scheduler (incremental & cached)
 
 interface SerializedWeightsEntry {
+  schema?: string;
   provider: string;
   plan: string;
   baselineRate: number;
@@ -2116,6 +2362,7 @@ function serializeWeightsMap(map: ReadonlyMap<string, ModelWeights>): Serialized
     const provider = sep === -1 ? k : k.slice(0, sep);
     const plan = sep === -1 ? "" : k.slice(sep + 1);
     out.push({
+      schema: APPLIED_WEIGHTS_SCHEMA,
       provider,
       plan,
       baselineRate: w.baselineRate,
@@ -2135,6 +2382,7 @@ function deserializeWeightsMap(raw: unknown): Map<string, ModelWeights> | null {
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
+    if (obj.schema !== APPLIED_WEIGHTS_SCHEMA) return null;
     if (typeof obj.provider !== "string") continue;
     const plan = typeof obj.plan === "string" ? obj.plan : "";
     const baselineRate = typeof obj.baselineRate === "number" && Number.isFinite(obj.baselineRate) ? obj.baselineRate : 0;
@@ -2239,9 +2487,9 @@ interface AccountCacheState {
  *      checkpoints in memory.
  *   2. Querying only the un-settled tail of dirty accounts via
  *      `events_provider_source_ts_idx` (`ts >= checkpoint.boundaryTsMs`).
- *   3. Suppressing micro-churn on open trailing batches and only refitting
- *      weights every 6 hours (rewriting history only on >2% relative drift or
- *      explicit subscription/price changes).
+ *   3. Suppressing micro-churn on open trailing batches and checking rolling
+ *      14-day model weights hourly (rewriting only the active epoch on >2%
+ *      relative drift, or recomputing on explicit subscription/price changes).
  */
 export class SubscriptionSyncEngine {
   private initialized = false;
@@ -2253,6 +2501,7 @@ export class SubscriptionSyncEngine {
   private planByAccount = new Map<string, string>();
   private rates = new Map<string, ModelRate>();
   private weightsByGroup = new Map<string, ModelWeights>();
+  private weightSchedulesByGroup = new Map<string, GroupWeightSchedule>();
   private accounts = new Map<string, AccountCacheState>();
 
   constructor(private readonly sql: Db) {}
@@ -2262,10 +2511,14 @@ export class SubscriptionSyncEngine {
       select
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscriptions) as sub_at,
         (select count(*) from subscriptions) as sub_n,
+        (select to_char(max(cancelled_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscriptions) as sub_cancel_at,
+        (select count(cancelled_at) from subscriptions) as sub_cancel_n,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_prices) as price_at,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_price_overrides) as ovr_at,
         (select count(*) from model_price_overrides) as ovr_n`;
-    return [row?.sub_at, row?.sub_n, row?.price_at, row?.ovr_at, row?.ovr_n].map((v) => String(v ?? "")).join("|");
+    return [row?.sub_at, row?.sub_n, row?.sub_cancel_at, row?.sub_cancel_n, row?.price_at, row?.ovr_at, row?.ovr_n]
+      .map((v) => String(v ?? ""))
+      .join("|");
   }
 
   private planGroupOf(key: string, provider: string): string {
@@ -2284,7 +2537,7 @@ export class SubscriptionSyncEngine {
     const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw] = await Promise.all([
       this.fetchConfigStamp(),
       this.sql<Record<string, unknown>[]>`
-        select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, note, updated_at
+        select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note, updated_at
         from subscriptions`,
       this.sql<Record<string, unknown>[]>`
         select provider, source, ts, used_pct, reset_at, plan
@@ -2338,9 +2591,12 @@ export class SubscriptionSyncEngine {
       }
     }
 
+    const candidateSchedules = new Map<string, GroupWeightSchedule>();
     const candidateWeights = new Map<string, ModelWeights>();
     for (const [group, chunks] of chunksByGroup) {
-      candidateWeights.set(group, fitModelWeights(chunks));
+      const schedule = buildWeightSchedule(chunks);
+      candidateSchedules.set(group, schedule);
+      candidateWeights.set(group, schedule.current);
     }
 
     const existingWeights = this.initialized ? this.weightsByGroup : deserializeWeightsMap(persistedRaw);
@@ -2352,8 +2608,17 @@ export class SubscriptionSyncEngine {
 
     if (keepExisting) {
       this.weightsByGroup = existingWeights;
+      const pinnedSchedules = new Map<string, GroupWeightSchedule>();
+      for (const [group, schedule] of candidateSchedules) {
+        const pinned = existingWeights.get(group) ?? schedule.current;
+        const byEpoch = new Map(schedule.byEpoch);
+        if (schedule.latestEpoch !== null) byEpoch.set(schedule.latestEpoch, pinned);
+        pinnedSchedules.set(group, { current: pinned, byEpoch, latestEpoch: schedule.latestEpoch });
+      }
+      this.weightSchedulesByGroup = pinnedSchedules;
     } else {
       this.weightsByGroup = candidateWeights;
+      this.weightSchedulesByGroup = candidateSchedules;
       if (candidateWeights.size > 0) {
         await setMeta(this.sql, APPLIED_WEIGHTS_KEY, serializeWeightsMap(candidateWeights)).catch(() => {});
       }
@@ -2382,9 +2647,11 @@ export class SubscriptionSyncEngine {
       );
 
       const group = this.planGroupOf(key, provider);
-      const weights = this.weightsByGroup.get(group) ?? { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
+      const schedule = this.weightSchedulesByGroup.get(group);
+      const weights = schedule?.current ?? EMPTY_WEIGHTS;
       const { results, trailingIds, checkpoint } = attributeAccountEventsWithState(evs, cleanSamples, {
         weights,
+        weightsAt: schedule ? (tsMs) => resolveWeightsAt(schedule, tsMs) : undefined,
         costPerWeekAt,
         ignored,
         samplesAlreadyCleaned: true,
@@ -2441,6 +2708,70 @@ export class SubscriptionSyncEngine {
   }
 
   /**
+   * Lightweight drift check that reads only the recent 21-day window (`events_ts_idx`)
+   * to test whether any active `(provider, plan)` group's rolling 14-day weights
+   * drifted beyond `WEIGHT_DRIFT_THRESHOLD`. Avoids full-table scans when weights
+   * are stable.
+   */
+  private async hasRecentWeightDrift(nowMs: number): Promise<boolean> {
+    const fetchSinceMs = nowMs - WEIGHT_LOOKBACK_FETCH_MS;
+    const rows = await this.sql<Record<string, unknown>[]>`
+      select event_id, provider, source, ts, model, speed,
+             input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+             output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
+             failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
+      from events
+      where source is not null
+        and ts >= ${new Date(fetchSinceMs).toISOString()}`;
+
+    const eventsByAccount = new Map<string, StoredEvent[]>();
+    for (const r of rows) {
+      const ev = parseStoredEvent(r, this.rates);
+      const key = accountKey(ev.provider, ev.source);
+      let list = eventsByAccount.get(key);
+      if (!list) eventsByAccount.set(key, (list = []));
+      list.push(ev);
+    }
+    for (const list of eventsByAccount.values()) sortStoredEvents(list);
+
+    const chunksByGroup = new Map<string, QuotaChunk[]>();
+    for (const [key, evs] of eventsByAccount) {
+      const provider = evs[0]!.provider;
+      const samples = (this.cleanSamplesByAccount.get(key) ?? []).filter((s) => s.tsMs >= fetchSinceMs);
+      const group = this.planGroupOf(key, provider);
+      const chunks = collectQuotaChunks(evs, samples);
+      if (chunks.length > 0) {
+        let arr = chunksByGroup.get(group);
+        if (!arr) chunksByGroup.set(group, (arr = []));
+        arr.push(...chunks);
+      }
+    }
+
+    // Require the group's latest chunk to be recent enough that its full 14-day window
+    // (+1 day anchor margin) sits strictly inside `fetchSinceMs`.
+    const minLatestChunkTs = fetchSinceMs + WEIGHT_WINDOW_MS + DAY_MS;
+    for (const [group, chunks] of chunksByGroup) {
+      let latestTs = -Infinity;
+      for (const ch of chunks) {
+        if (ch.tsMs !== undefined && ch.tsMs > latestTs) latestTs = ch.tsMs;
+      }
+      if (latestTs < minLatestChunkTs) continue;
+      const recentCount = chunks.filter((ch) => ch.tsMs !== undefined && ch.tsMs > latestTs - WEIGHT_WINDOW_MS).length;
+      const applied = this.weightsByGroup.get(group);
+      if (!applied) {
+        if (recentCount > 0) return true;
+        continue;
+      }
+      if (recentCount < WEIGHT_MIN_CHUNKS) continue;
+      const candidate = buildWeightSchedule(chunks).current;
+      if (!weightsWithinTolerance(new Map([[group, applied]]), new Map([[group, candidate]]), WEIGHT_DRIFT_THRESHOLD)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Incremental tail-only sync for a set of dirty accounts. Only reads events
    * since each account's last closed-tick checkpoint using
    * `events_provider_source_ts_idx`, and automatically falls back to a full
@@ -2462,7 +2793,10 @@ export class SubscriptionSyncEngine {
     }
 
     if (opts.checkWeightRefit && nowMs - this.lastWeightFitAt >= WEIGHT_REFIT_INTERVAL_MS) {
-      return await this.syncFull({ forceWeights: false, nowMs });
+      if (await this.hasRecentWeightDrift(nowMs)) {
+        return await this.syncFull({ forceWeights: true, nowMs });
+      }
+      this.lastWeightFitAt = nowMs;
     }
 
     if (dirty.length === 0) {
@@ -2581,9 +2915,11 @@ export class SubscriptionSyncEngine {
       state.upgradeSig = costFn.upgradeSig;
 
       const group = this.planGroupOf(key, state.provider);
-      const weights = this.weightsByGroup.get(group) ?? { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() };
+      const schedule = this.weightSchedulesByGroup.get(group);
+      const weights = schedule?.current ?? EMPTY_WEIGHTS;
       const { results, trailingIds, checkpoint } = attributeAccountEventsWithState(tailEvents, cleanSamples, {
         weights,
+        weightsAt: schedule ? (tsMs) => resolveWeightsAt(schedule, tsMs) : undefined,
         costPerWeekAt: costFn.costPerWeekAt,
         ignored: costFn.ignored,
         initial: initialCheckpoint,

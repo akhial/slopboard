@@ -19,6 +19,7 @@ import { buildAwards, buildRecords, type PersonStats, type RecordInputs } from "
 import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
 import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
+import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 
 export const RANGES: readonly RangeKey[] = ["today", "7d", "30d", "all"];
 export const SHARED_ID = "shared";
@@ -90,22 +91,9 @@ async function query(sql: Db, text: string, params: unknown[] = []): Promise<Row
   return (await sql.unsafe(text, params)) as unknown as Row[];
 }
 
-// One usage event is one upstream attempt, and all attempts of an inbound
-// request share its trace_id. So a request is a successful attempt, or a trace
-// in which no attempt succeeded. Counting successes one by one (instead of
-// counting traces) is what keeps Codex websocket connections honest: every
-// turn on such a connection carries the trace_id of the connection.
-const FAILED_REQUESTS = `(count(distinct trace_id) - count(distinct trace_id) filter (where not failed))`;
-const REQUESTS = `(count(*) filter (where not failed) + ${FAILED_REQUESTS})`;
-
-// Unclassified tokens have no bucket; they are shown as plain input so that
-// totals stay complete. They are never priced (see events_v).
-const TOKEN_SUMS = `
-  coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
-  coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
-  coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
-  coalesce(sum(output_tokens), 0)::float8 as output,
-  coalesce(sum(reasoning_tokens), 0)::float8 as reasoning`;
+function asJson<T>(value: unknown): T {
+  return (typeof value === "string" ? JSON.parse(value) : value) as T;
+}
 
 function tokenCounts(row: Row | undefined): TokenCounts {
   const input = num(row?.input);
@@ -152,7 +140,7 @@ const SLOW_TTL_MS = 300_000;
 const SLOW_MAX_ENTRIES = 32;
 const slowCache = new WeakMap<Db, Map<string, Promise<SlowFacts>>>();
 
-/** Lightweight `events` + `api_keys` join for queries that only need `person_id` (skips `model_pricing`). */
+/** Lightweight `events` + `api_keys` join for live queries (recent feed). */
 const EVENTS_WITH_PERSON = `events e left join api_keys k on k.key_hash = e.key_hash`;
 const PERSON_ID = `coalesce(k.person_id, 'shared')`;
 
@@ -162,26 +150,45 @@ async function loadSlowFacts(
   providers: readonly string[] | null,
   keysSig: string,
 ): Promise<SlowFacts> {
-  const dayWhere = providers ? `where lower(e.provider) = any($2::text[])` : "";
+  const dayWhere = providers ? `where lower(r.provider) = any($2::text[])` : "";
   const dayParams: unknown[] = providers ? [tz, providers] : [tz];
   const heatAnd = providers ? `and lower(provider) = any($2::text[])` : "";
   const [dayRows, heatRows, todayRows] = await Promise.all([
     query(
       sql,
-      `select ${PERSON_ID} as person_id, to_char((e.ts at time zone $1)::date, 'YYYY-MM-DD') as day, max(e.ts) as last_seen
-       from ${EVENTS_WITH_PERSON} ${dayWhere} group by 1, 2`,
+      `select ${PERSON_ID} as person_id,
+              to_char((r.bucket_utc at time zone $1)::date, 'YYYY-MM-DD') as day,
+              max(r.last_ts) as last_seen
+       from events_bucket_rollup r
+       left join api_keys k on k.key_hash = r.key_hash
+       ${dayWhere}
+       group by 1, 2`,
       dayParams,
     ),
     query(
       sql,
-      `select extract(isodow from ts at time zone $1)::int - 1 as weekday,
-              extract(hour from ts at time zone $1)::int as hour,
-              sum(total_tokens)::float8 as tokens,
-              ${REQUESTS}::int as requests
-       from events
-       where ts >= (date_trunc('day', now() at time zone $1) - interval '27 days') at time zone $1
-       ${heatAnd}
-       group by 1, 2
+      `with ok as (
+         select extract(isodow from bucket_utc at time zone $1)::int - 1 as weekday,
+                extract(hour from bucket_utc at time zone $1)::int as hour,
+                sum(total_tokens)::float8 as tokens,
+                sum(ok_events)::int as ok_reqs
+         from events_bucket_rollup
+         where bucket_utc >= (date_trunc('day', now() at time zone $1) - interval '27 days') at time zone $1
+         ${heatAnd}
+         group by 1, 2
+       ),
+       fail as (
+         select extract(isodow from bucket_utc at time zone $1)::int - 1 as weekday,
+                extract(hour from bucket_utc at time zone $1)::int as hour,
+                (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as failed_reqs
+         from events_failed_trace_buckets
+         where bucket_utc >= (date_trunc('day', now() at time zone $1) - interval '27 days') at time zone $1
+         ${heatAnd}
+         group by 1, 2
+       )
+       select ok.weekday, ok.hour, ok.tokens, (ok.ok_reqs + coalesce(fail.failed_reqs, 0))::int as requests
+       from ok
+       left join fail on fail.weekday = ok.weekday and fail.hour = ok.hour
        order by 1, 2`,
       dayParams,
     ),
@@ -265,6 +272,40 @@ export function streakDays(days: Set<string> | undefined, today: string): number
   return streak;
 }
 
+// ------------------------------------------------------------ rollup JSON payload shapes
+
+interface RangeRollupPayload {
+  people: Row[];
+  totals: Row | null;
+  personModels: Row[];
+  personHours: Row[];
+  timeline: Row[];
+  models: Row[];
+  providers: Row[];
+  busiestHour: Row | null;
+  biggestDay: Row | null;
+}
+
+interface RangeFailedPayload {
+  total: number;
+  byPerson: { person_id: string; n: number }[];
+  byModel: { model: string; n: number }[];
+  byProvider: { provider: string; n: number }[];
+  byThread: { thread_id: string; n: number }[];
+  byHour: { person_id: string; bucket: string; n: number }[];
+  byDay: { person_id: string; bucket: string; n: number }[];
+}
+
+interface RangeThreadsPayload {
+  totalThreads: number;
+  personThreads: { person_id: string; n: number }[];
+  providerThreads: { provider: string; n: number }[];
+  providerThreadStats: Row[];
+  topThreads: Row[];
+  totalSubagents: number;
+  personSubagents: { person_id: string; n: number }[];
+}
+
 // ------------------------------------------------------------ the board
 
 export async function buildBoard(
@@ -276,6 +317,9 @@ export async function buildBoard(
 ): Promise<Board> {
   const providers = normalizeProviders(rawProviders);
   const days = range === "all" ? 0 : DAYS_BACK[range];
+
+  await ensureRollupsFresh(sql);
+
   const [boundsRows, providerRows] = await Promise.all([
     query(
       sql,
@@ -285,7 +329,7 @@ export async function buildBoard(
               (select coalesce(string_agg(key_hash || ':' || person_id, ',' order by key_hash), '') from api_keys) as keys_sig,
               (select max(ts) from events) as last_event_at,
               (exists (select 1 from subscriptions where not ignored and monthly_cost_usd is not null)
-               or exists (select 1 from events where sub_cost_usd is not null)) as has_sub
+               or exists (select 1 from events_bucket_rollup where has_sub_cost)) as has_sub
        from (select date_trunc('day', now() at time zone $1) as today) b`,
       [tz, days],
     ),
@@ -315,7 +359,7 @@ export async function buildBoard(
       : range === "all"
         ? `select g at time zone $1 as bucket
            from generate_series(
-             coalesce((select date_trunc('day', min(ts) at time zone $1) from events ${whereP(2)}),
+             coalesce((select date_trunc('day', min(first_ts) at time zone $1) from events_bucket_rollup ${whereP(2)}),
                       date_trunc('day', now() at time zone $1)),
              date_trunc('day', now() at time zone $1), interval '1 day') g`
         : `select g at time zone $1 as bucket
@@ -325,147 +369,408 @@ export async function buildBoard(
 
   const [
     registered,
-    personRows,
-    totalRows,
-    personModelRows,
-    personHourRows,
+    rangeRollupRows,
+    rangeFailedRows,
+    rangeThreadsRows,
+    extremesRows,
+    listPriciestRows,
     bucketRows,
-    timelineRows,
-    modelRows,
-    providerEconRows,
-    providerThreadRows,
     recentRows,
     nowRows,
     prevRows,
-    threadRows,
-    biggestRequest,
-    priciestRequest,
-    slowestRequest,
-    busiestHour,
-    biggestDay,
     slow,
     monthlyRows,
     poolSampleRows,
     poolSubRows,
   ] = await Promise.all([
     query(sql, `select id, name from people order by id`),
+    // 1. Single scan of compact 15-min bucket rollup for all range aggregates.
     query(
       sql,
-      `select person_id,
-              ${REQUESTS}::int as requests,
-              ${FAILED_REQUESTS}::int as failed_requests,
-              ${TOKEN_SUMS},
-              sum(${costCol})::float8 as cost,
-              sum(api_cost_usd)::float8 as list_cost,
-              count(distinct thread_id)::int as threads,
-              count(distinct session_id) filter (where is_subagent)::int as subagents,
-              coalesce(sum(total_tokens) filter (where is_subagent), 0)::float8 as subagent_tokens,
-              count(distinct (ts at time zone $2)::date)::int as active_days,
-              max(ts) as last_seen,
-              coalesce(sum(total_tokens) filter (where extract(hour from ts at time zone $2) < 5), 0)::float8 as night_tokens,
-              coalesce(sum(total_tokens) filter (where extract(hour from ts at time zone $2) between 5 and 8), 0)::float8 as dawn_tokens,
-              coalesce(sum(total_tokens) filter (where extract(isodow from ts at time zone $2) >= 6), 0)::float8 as weekend_tokens,
-              count(*) filter (where status_code = 429)::int as rate_limits,
-              count(distinct requested_model)::int as models_used,
-              avg(ttft_ms) filter (where not failed and ttft_ms > 0)::float8 as avg_ttft_ms,
-              coalesce(max(input_tokens + cache_read_tokens + cache_write_tokens + unclassified_tokens), 0)::float8 as biggest_prompt
-       from events_v
-       where ts >= $1 ${andP(3)}
-       group by person_id`,
-      withP([since, tz]),
-    ),
-    query(
-      sql,
-      `select ${REQUESTS}::int as requests,
-              ${FAILED_REQUESTS}::int as failed_requests,
-              ${TOKEN_SUMS},
-              sum(${costCol})::float8 as cost,
-              sum(api_cost_usd)::float8 as list_cost,
-              count(distinct thread_id)::int as threads,
-              count(distinct session_id) filter (where is_subagent)::int as subagents
-       from events_v
-       where ts >= $1 ${andP(2)}`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `select ${PERSON_ID} as person_id, e.requested_model as model, sum(e.total_tokens)::float8 as tokens
-       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(2, "e.provider")} group by 1, 2`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `select ${PERSON_ID} as person_id, extract(hour from e.ts at time zone $2)::int as hour, sum(e.total_tokens)::float8 as tokens
-       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")} group by 1, 2`,
-      withP([since, tz]),
-    ),
-    query(sql, bucketSql, bucketParams),
-    query(
-      sql,
-      `select ${PERSON_ID} as person_id,
-              date_trunc('${unit}', e.ts at time zone $2) at time zone $2 as bucket,
-              sum(e.total_tokens)::float8 as tokens
-       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")} group by 1, 2`,
-      withP([since, tz]),
-    ),
-    query(
-      sql,
-      `select requested_model as model,
-              mode() within group (order by provider) as provider,
-              ${REQUESTS}::int as requests,
-              ${TOKEN_SUMS},
-              coalesce(sum(input_tokens + 0.1 * cache_read_tokens + 1.25 * cache_write_tokens + 5.0 * output_tokens + unclassified_tokens), 0)::float8 as eff_tokens,
-              sum(${costCol})::float8 as cost,
-              sum(api_cost_usd)::float8 as list_cost,
-              sum(api_cost_usd) filter (where sub_cost_usd is not null and api_cost_usd is not null)::float8 as paired_api_cost,
-              sum(sub_cost_usd) filter (where sub_cost_usd is not null and api_cost_usd is not null)::float8 as paired_sub_cost,
-              ${costMode === "subscription" ? "bool_or(sub_cost_usd is not null)" : "bool_or(price_source is not null)"} as priced,
-              bool_or(price_source is not null) as list_priced
-       from events_v
-       where ts >= $1 ${andP(2)}
-       group by requested_model`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `select lower(provider) as provider,
-              ${REQUESTS}::int as requests,
-              count(distinct thread_id)::int as threads,
-              ${TOKEN_SUMS},
-              coalesce(sum(input_tokens + 0.1 * cache_read_tokens + 1.25 * cache_write_tokens + 5.0 * output_tokens + unclassified_tokens), 0)::float8 as eff_tokens,
-              coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
-              sum(sub_cost_usd)::float8 as sub_cost,
-              sum(api_cost_usd)::float8 as list_cost,
-              bool_or(sub_cost_usd is not null) as has_sub,
-              bool_or(price_source is not null) as has_list,
-              sum(api_cost_usd) filter (where sub_cost_usd is not null and api_cost_usd is not null)::float8 as paired_api_cost,
-              sum(sub_cost_usd) filter (where sub_cost_usd is not null and api_cost_usd is not null)::float8 as paired_sub_cost,
-              sum(quota_weeks) filter (where quota_weeks is not null and api_cost_usd is not null)::float8 as paired_quota_weeks,
-              sum(api_cost_usd) filter (where quota_weeks is not null and api_cost_usd is not null)::float8 as paired_quota_api_cost
-       from events_v
-       where ts >= $1 and provider is not null ${andP(2)}
-       group by lower(provider)`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `with t as (
-         select thread_id,
-                mode() within group (order by lower(provider)) as provider,
-                count(*) filter (where not failed) as ok_reqs,
-                sum(sub_cost_usd)::float8 as sub_cost
-         from events
-         where ts >= $1 and thread_id is not null and provider is not null ${andP(2)}
-         group by thread_id
+      `with base as materialized (
+         select
+           coalesce(k.person_id, 'shared') as person_id,
+           r.bucket_utc,
+           r.provider,
+           lower(r.provider) as provider_lower,
+           r.requested_model,
+           r.is_subagent,
+           r.has_sub_cost,
+           r.has_quota,
+           (mp.price_source is not null) as has_list,
+           r.total_events,
+           r.ok_events,
+           r.rate_limits,
+           r.input_tokens,
+           r.cache_read_tokens,
+           r.cache_write_tokens,
+           r.output_tokens,
+           r.reasoning_tokens,
+           r.unclassified_tokens,
+           r.total_tokens,
+           r.sub_cost_usd,
+           ${ROLLUP_API_COST_SQL} as api_cost_usd,
+           r.quota_weeks,
+           r.ttft_sum_ms,
+           r.ttft_count,
+           r.max_prompt_tokens,
+           r.last_ts,
+           (r.bucket_utc at time zone $2) as local_ts
+         from events_bucket_rollup r
+         left join api_keys k on k.key_hash = r.key_hash
+         left join model_pricing mp on mp.model = r.model
+         where r.bucket_utc >= $1 ${andP(3, "r.provider")}
        )
-       select provider,
-              count(*) filter (where ok_reqs >= 5)::int as substantial_threads,
-              percentile_cont(0.5) within group (order by sub_cost) filter (where ok_reqs >= 5 and sub_cost is not null)::float8 as median_sub_cost,
-              avg(sub_cost) filter (where ok_reqs >= 5 and sub_cost is not null)::float8 as avg_sub_cost
-       from t
-       group by provider`,
+       select json_build_object(
+         'people', coalesce((
+           select json_agg(t) from (
+             select
+               person_id,
+               coalesce(sum(ok_events), 0)::int as ok_reqs,
+               coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(output_tokens), 0)::float8 as output,
+               coalesce(sum(reasoning_tokens), 0)::float8 as reasoning,
+               sum(${costCol})::float8 as cost,
+               sum(api_cost_usd)::float8 as list_cost,
+               coalesce(sum(total_tokens) filter (where is_subagent), 0)::float8 as subagent_tokens,
+               count(distinct local_ts::date)::int as active_days,
+               max(last_ts) as last_seen,
+               coalesce(sum(total_tokens) filter (where extract(hour from local_ts) < 5), 0)::float8 as night_tokens,
+               coalesce(sum(total_tokens) filter (where extract(hour from local_ts) between 5 and 8), 0)::float8 as dawn_tokens,
+               coalesce(sum(total_tokens) filter (where extract(isodow from local_ts) >= 6), 0)::float8 as weekend_tokens,
+               coalesce(sum(rate_limits), 0)::int as rate_limits,
+               count(distinct requested_model)::int as models_used,
+               case when sum(ttft_count) > 0 then (sum(ttft_sum_ms) / sum(ttft_count))::float8 else null end as avg_ttft_ms,
+               coalesce(max(max_prompt_tokens), 0)::float8 as biggest_prompt
+             from base
+             group by person_id
+           ) t
+         ), '[]'::json),
+         'totals', (
+           select row_to_json(t) from (
+             select
+               coalesce(sum(ok_events), 0)::int as ok_reqs,
+               coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(output_tokens), 0)::float8 as output,
+               coalesce(sum(reasoning_tokens), 0)::float8 as reasoning,
+               sum(${costCol})::float8 as cost,
+               sum(api_cost_usd)::float8 as list_cost
+             from base
+           ) t
+         ),
+         'personModels', coalesce((
+           select json_agg(t) from (
+             select person_id, requested_model as model, sum(total_tokens)::float8 as tokens
+             from base group by 1, 2
+           ) t
+         ), '[]'::json),
+         'personHours', coalesce((
+           select json_agg(t) from (
+             select person_id, extract(hour from local_ts)::int as hour, sum(total_tokens)::float8 as tokens
+             from base group by 1, 2
+           ) t
+         ), '[]'::json),
+         'timeline', coalesce((
+           select json_agg(t) from (
+             select person_id, date_trunc('${unit}', local_ts) at time zone $2 as bucket, sum(total_tokens)::float8 as tokens
+             from base group by 1, 2
+           ) t
+         ), '[]'::json),
+         'models', coalesce((
+           select json_agg(t) from (
+             with dom as (
+               select distinct on (requested_model)
+                 requested_model, provider
+               from (
+                 select requested_model, provider, sum(total_events) as n
+                 from base group by 1, 2
+               ) s
+               order by requested_model, n desc, provider asc
+             )
+             select
+               b.requested_model as model,
+               d.provider,
+               coalesce(sum(b.ok_events), 0)::int as ok_reqs,
+               coalesce(sum(b.input_tokens + b.unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(b.cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(b.cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(b.output_tokens), 0)::float8 as output,
+               coalesce(sum(b.reasoning_tokens), 0)::float8 as reasoning,
+               coalesce(sum(b.input_tokens + 0.1 * b.cache_read_tokens + 1.25 * b.cache_write_tokens + 5.0 * b.output_tokens + b.unclassified_tokens), 0)::float8 as eff_tokens,
+               sum(b.${costCol})::float8 as cost,
+               sum(b.api_cost_usd)::float8 as list_cost,
+               sum(b.api_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(b.sub_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_sub_cost,
+               ${costMode === "subscription" ? "bool_or(b.has_sub_cost)" : "bool_or(b.has_list)"} as priced,
+               bool_or(b.has_list) as list_priced
+             from base b
+             join dom d on d.requested_model = b.requested_model
+             group by b.requested_model, d.provider
+           ) t
+         ), '[]'::json),
+         'providers', coalesce((
+           select json_agg(t) from (
+             select
+               provider_lower as provider,
+               coalesce(sum(ok_events), 0)::int as ok_reqs,
+               coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(output_tokens), 0)::float8 as output,
+               coalesce(sum(reasoning_tokens), 0)::float8 as reasoning,
+               coalesce(sum(input_tokens + 0.1 * cache_read_tokens + 1.25 * cache_write_tokens + 5.0 * output_tokens + unclassified_tokens), 0)::float8 as eff_tokens,
+               coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
+               sum(sub_cost_usd)::float8 as sub_cost,
+               sum(api_cost_usd)::float8 as list_cost,
+               bool_or(has_sub_cost) as has_sub,
+               bool_or(has_list) as has_list,
+               sum(api_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(sub_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_sub_cost,
+               sum(quota_weeks) filter (where has_quota and api_cost_usd is not null)::float8 as paired_quota_weeks,
+               sum(api_cost_usd) filter (where has_quota and api_cost_usd is not null)::float8 as paired_quota_api_cost
+             from base
+             group by provider_lower
+           ) t
+         ), '[]'::json),
+         'busiestHour', (
+           select row_to_json(t) from (
+             select person_id, date_trunc('hour', local_ts) at time zone $2 as bucket,
+                    sum(total_tokens)::float8 as tokens, coalesce(sum(ok_events), 0)::int as ok_reqs
+             from base group by 1, 2 order by tokens desc, bucket asc limit 1
+           ) t
+         ),
+         'biggestDay', (
+           select row_to_json(t) from (
+             select person_id, date_trunc('day', local_ts) at time zone $2 as bucket,
+                    sum(total_tokens)::float8 as tokens, coalesce(sum(ok_events), 0)::int as ok_reqs
+             from base group by 1, 2 order by tokens desc, bucket asc limit 1
+           ) t
+         )
+       ) as data`,
+      withP([since, tz]),
+    ),
+    // 2. Single scan of compact failed-trace buckets for exact failed request counts.
+    query(
+      sql,
+      `with fb as materialized (
+         select
+           f.trace_id,
+           coalesce(k.person_id, 'shared') as person_id,
+           lower(f.provider) as provider,
+           f.requested_model as model,
+           f.thread_id,
+           f.has_ok,
+           (f.bucket_utc at time zone $2) as local_ts
+         from events_failed_trace_buckets f
+         left join api_keys k on k.key_hash = f.key_hash
+         where f.bucket_utc >= $1 ${andP(3, "f.provider")}
+       )
+       select json_build_object(
+         'total', coalesce((select (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int from fb), 0),
+         'byPerson', coalesce((
+           select json_agg(t) from (
+             select person_id, (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byModel', coalesce((
+           select json_agg(t) from (
+             select model, (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byProvider', coalesce((
+           select json_agg(t) from (
+             select provider, (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byThread', coalesce((
+           select json_agg(t) from (
+             select thread_id, (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb where thread_id <> '' group by 1 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byHour', coalesce((
+           select json_agg(t) from (
+             select person_id, date_trunc('hour', local_ts) at time zone $2 as bucket,
+                    (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1, 2 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byDay', coalesce((
+           select json_agg(t) from (
+             select person_id, date_trunc('day', local_ts) at time zone $2 as bucket,
+                    (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1, 2 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json)
+       ) as data`,
+      withP([since, tz]),
+    ),
+    // 3. Single scan of thread + subagent rollups for all thread/subagent metrics and records.
+    query(
+      sql,
+      `with tb as materialized (
+         select
+           t.thread_id,
+           coalesce(k.person_id, 'shared') as person_id,
+           lower(t.provider) as provider,
+           t.requested_model,
+           t.is_subagent,
+           t.total_events,
+           t.ok_events,
+           t.total_tokens,
+           t.sub_cost_usd,
+           t.first_ts,
+           t.last_ts
+         from events_thread_buckets t
+         left join api_keys k on k.key_hash = t.key_hash
+         where t.bucket_utc >= $1 ${andP(2, "t.provider")}
+       ),
+       sb as materialized (
+         select
+           s.session_id,
+           coalesce(k.person_id, 'shared') as person_id,
+           s.thread_id
+         from events_subagent_buckets s
+         left join api_keys k on k.key_hash = s.key_hash
+         where s.bucket_utc >= $1 ${andP(2, "s.provider")}
+       ),
+       thread_base as materialized (
+         select
+           thread_id,
+           sum(total_tokens)::float8 as tokens,
+           coalesce(sum(ok_events), 0)::int as ok_reqs,
+           sum(sub_cost_usd)::float8 as sub_cost,
+           min(first_ts) as started_at,
+           extract(epoch from max(last_ts) - min(first_ts))::float8 * 1000 as duration_ms
+         from tb
+         group by thread_id
+       ),
+       thread_person_counts as materialized (
+         select thread_id, person_id, sum(total_events) as n from tb group by 1, 2
+       ),
+       thread_provider_counts as materialized (
+         select thread_id, provider, sum(total_events) as n from tb group by 1, 2
+       ),
+       thread_person as materialized (
+         select distinct on (thread_id) thread_id, person_id
+         from thread_person_counts
+         order by thread_id, n desc, person_id asc
+       ),
+       thread_provider as materialized (
+         select distinct on (thread_id) thread_id, provider
+         from thread_provider_counts
+         order by thread_id, n desc, provider asc
+       ),
+       thread_subagents as materialized (
+         select thread_id, count(distinct session_id)::int as subagents
+         from sb where thread_id <> '' group by thread_id
+       ),
+       ranked_threads as materialized (
+         select
+           b.thread_id,
+           tp.person_id,
+           b.tokens,
+           b.ok_reqs,
+           coalesce(tsub.subagents, 0)::int as subagents,
+           b.started_at,
+           b.duration_ms,
+           row_number() over (partition by tp.person_id order by b.tokens desc, b.thread_id) as rn_tokens,
+           row_number() over (partition by tp.person_id order by b.duration_ms desc, b.thread_id) as rn_duration,
+           row_number() over (partition by tp.person_id order by coalesce(tsub.subagents, 0) desc, b.thread_id) as rn_subagents
+         from thread_base b
+         join thread_person tp on tp.thread_id = b.thread_id
+         left join thread_subagents tsub on tsub.thread_id = b.thread_id
+       ),
+       winners as materialized (
+         select * from ranked_threads where rn_tokens = 1 or rn_duration = 1 or rn_subagents = 1
+       ),
+       winner_model_main as (
+         select distinct on (tb.thread_id) tb.thread_id, tb.requested_model as model
+         from tb
+         join (select distinct thread_id from winners) w on w.thread_id = tb.thread_id
+         where not tb.is_subagent
+         group by tb.thread_id, tb.requested_model
+         order by tb.thread_id, sum(tb.total_events) desc, tb.requested_model asc
+       ),
+       winner_model_any as (
+         select distinct on (tb.thread_id) tb.thread_id, tb.requested_model as model
+         from tb
+         join (select distinct thread_id from winners) w on w.thread_id = tb.thread_id
+         group by tb.thread_id, tb.requested_model
+         order by tb.thread_id, sum(tb.total_events) desc, tb.requested_model asc
+       )
+       select json_build_object(
+         'totalThreads', (select count(*)::int from thread_base),
+         'personThreads', coalesce((
+           select json_agg(t) from (select person_id, count(*)::int as n from thread_person_counts group by 1) t
+         ), '[]'::json),
+         'providerThreads', coalesce((
+           select json_agg(t) from (select provider, count(*)::int as n from thread_provider_counts group by 1) t
+         ), '[]'::json),
+         'providerThreadStats', coalesce((
+           select json_agg(t) from (
+             select
+               tpr.provider,
+               count(*) filter (where b.ok_reqs >= 5)::int as substantial_threads,
+               percentile_cont(0.5) within group (order by b.sub_cost) filter (where b.ok_reqs >= 5 and b.sub_cost is not null)::float8 as median_sub_cost,
+               avg(b.sub_cost) filter (where b.ok_reqs >= 5 and b.sub_cost is not null)::float8 as avg_sub_cost
+             from thread_base b
+             join thread_provider tpr on tpr.thread_id = b.thread_id
+             group by tpr.provider
+           ) t
+         ), '[]'::json),
+         'topThreads', coalesce((
+           select json_agg(t) from (
+             select w.*, coalesce(wm.model, wa.model) as model
+             from winners w
+             left join winner_model_main wm on wm.thread_id = w.thread_id
+             join winner_model_any wa on wa.thread_id = w.thread_id
+           ) t
+         ), '[]'::json),
+         'totalSubagents', (select count(distinct session_id)::int from sb),
+         'personSubagents', coalesce((
+           select json_agg(t) from (select person_id, count(distinct session_id)::int as n from sb group by 1) t
+         ), '[]'::json)
+       ) as data`,
       withP([since]),
     ),
+    // 4. Single scan of compact per-bucket extremes for top-1 request records.
+    query(
+      sql,
+      `with ex as (
+         select e.kind, e.ts, coalesce(k.person_id, 'shared') as person_id,
+                e.requested_model as model, e.total_tokens::float8 as tokens,
+                e.cache_read_tokens::float8 as cache_read, e.prompt_tokens::float8 as prompt,
+                e.sub_cost_usd as cost_usd, e.latency_ms::float8 as latency_ms
+         from events_bucket_extremes e
+         left join api_keys k on k.key_hash = e.key_hash
+         where e.bucket_utc >= $1 ${andP(2, "e.provider")}
+       )
+       select json_build_object(
+         'biggest', (select row_to_json(t) from (select ts, person_id, model, tokens, cache_read, prompt from ex where kind = 'tokens' order by tokens desc, ts asc limit 1) t),
+         'priciest', (select row_to_json(t) from (select ts, person_id, model, tokens, cost_usd from ex where kind = 'sub_cost' order by cost_usd desc, ts asc limit 1) t),
+         'slowest', (select row_to_json(t) from (select ts, person_id, model, tokens, latency_ms from ex where kind = 'latency' order by latency_ms desc, ts asc limit 1) t)
+       ) as data`,
+      withP([since]),
+    ),
+    // In list-price mode (no subscriptions), priciest request depends on dynamic model_pricing.
+    costMode === "subscription"
+      ? Promise.resolve([] as Row[])
+      : query(
+          sql,
+          `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, api_cost_usd as cost_usd
+           from events_v where ts >= $1 and api_cost_usd > 0 ${andP(2)}
+           order by api_cost_usd desc, ts limit 1`,
+          withP([since]),
+        ),
+    query(sql, bucketSql, bucketParams),
     costMode === "subscription"
       ? query(
           sql,
@@ -487,101 +792,44 @@ export async function buildBoard(
     prevStart
       ? query(
           sql,
-          `select ${PERSON_ID} as person_id, sum(e.total_tokens)::float8 as tokens
-           from ${EVENTS_WITH_PERSON} where e.ts >= $1 and e.ts < $2 ${andP(3, "e.provider")} group by 1`,
+          `select coalesce(k.person_id, 'shared') as person_id, sum(r.total_tokens)::float8 as tokens
+           from events_bucket_rollup r
+           left join api_keys k on k.key_hash = r.key_hash
+           where r.bucket_utc >= $1 and r.bucket_utc < $2 ${andP(3, "r.provider")}
+           group by 1`,
           withP([prevStart, since]),
         )
       : Promise.resolve([] as Row[]),
-    // Per person, their thread with the most tokens, the longest span and the most subagents.
-    query(
-      sql,
-      `with t as (
-         select e.thread_id,
-                mode() within group (order by ${PERSON_ID}) as person_id,
-                sum(e.total_tokens)::float8 as tokens,
-                (count(*) filter (where not e.failed) + (count(distinct e.trace_id) - count(distinct e.trace_id) filter (where not e.failed)))::int as requests,
-                count(distinct e.session_id) filter (where e.is_subagent)::int as subagents,
-                min(e.ts) as started_at,
-                extract(epoch from max(e.ts) - min(e.ts))::float8 * 1000 as duration_ms,
-                -- The model of the main conversation; subagents often run something cheaper.
-                coalesce(mode() within group (order by e.requested_model) filter (where not e.is_subagent),
-                         mode() within group (order by e.requested_model)) as model
-         from ${EVENTS_WITH_PERSON}
-         where e.ts >= $1 and e.thread_id is not null ${andP(2, "e.provider")}
-         group by e.thread_id
-       ), r as (
-         select t.*,
-                row_number() over (partition by person_id order by tokens desc, thread_id) as rn_tokens,
-                row_number() over (partition by person_id order by duration_ms desc, thread_id) as rn_duration,
-                row_number() over (partition by person_id order by subagents desc, thread_id) as rn_subagents
-         from t
-       )
-       select * from r where rn_tokens = 1 or rn_duration = 1 or rn_subagents = 1`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens,
-              e.cache_read_tokens::float8 as cache_read,
-              (e.input_tokens + e.cache_read_tokens + e.cache_write_tokens)::float8 as prompt
-       from ${EVENTS_WITH_PERSON} where e.ts >= $1 and e.total_tokens > 0 ${andP(2, "e.provider")}
-       order by e.total_tokens desc, e.ts limit 1`,
-      withP([since]),
-    ),
-    costMode === "subscription"
-      ? query(
-          sql,
-          `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd
-           from ${EVENTS_WITH_PERSON} where e.ts >= $1 and e.sub_cost_usd > 0 ${andP(2, "e.provider")}
-           order by e.sub_cost_usd desc, e.ts limit 1`,
-          withP([since]),
-        )
-      : query(
-          sql,
-          `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, api_cost_usd as cost_usd
-           from events_v where ts >= $1 and api_cost_usd > 0 ${andP(2)}
-           order by api_cost_usd desc, ts limit 1`,
-          withP([since]),
-        ),
-    query(
-      sql,
-      `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens, e.latency_ms::float8 as latency_ms
-       from ${EVENTS_WITH_PERSON} where e.ts >= $1 and not e.failed and e.latency_ms > 0 ${andP(2, "e.provider")}
-       order by e.latency_ms desc, e.ts limit 1`,
-      withP([since]),
-    ),
-    query(
-      sql,
-      `select ${PERSON_ID} as person_id,
-              date_trunc('hour', e.ts at time zone $2) at time zone $2 as bucket,
-              sum(e.total_tokens)::float8 as tokens,
-              (count(*) filter (where not e.failed) + (count(distinct e.trace_id) - count(distinct e.trace_id) filter (where not e.failed)))::int as requests
-       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")}
-       group by 1, 2 order by tokens desc, bucket limit 1`,
-      withP([since, tz]),
-    ),
-    query(
-      sql,
-      `select ${PERSON_ID} as person_id,
-              date_trunc('day', e.ts at time zone $2) at time zone $2 as bucket,
-              sum(e.total_tokens)::float8 as tokens,
-              (count(*) filter (where not e.failed) + (count(distinct e.trace_id) - count(distinct e.trace_id) filter (where not e.failed)))::int as requests
-       from ${EVENTS_WITH_PERSON} where e.ts >= $1 ${andP(3, "e.provider")}
-       group by 1, 2 order by tokens desc, bucket limit 1`,
-      withP([since, tz]),
-    ),
     slowFacts(sql, tz, providers, keysSig),
     query(
       sql,
-      `select to_char(date_trunc('month', ts at time zone $1), 'YYYY-MM') as month,
-              person_id,
-              ${REQUESTS}::int as requests,
-              coalesce(sum(total_tokens), 0)::float8 as tokens,
-              sum(sub_cost_usd)::float8 as sub_cost,
-              sum(api_cost_usd)::float8 as list_cost
-       from events_v
-       ${whereP(2)}
-       group by 1, 2`,
+      `with m as (
+         select to_char(date_trunc('month', r.bucket_utc at time zone $1), 'YYYY-MM') as month,
+                coalesce(k.person_id, 'shared') as person_id,
+                coalesce(sum(r.ok_events), 0)::int as ok_reqs,
+                coalesce(sum(r.total_tokens), 0)::float8 as tokens,
+                sum(r.sub_cost_usd)::float8 as sub_cost,
+                sum(${ROLLUP_API_COST_SQL})::float8 as list_cost
+         from events_bucket_rollup r
+         left join api_keys k on k.key_hash = r.key_hash
+         left join model_pricing mp on mp.model = r.model
+         ${whereP(2, "r.provider")}
+         group by 1, 2
+       ),
+       f as (
+         select to_char(date_trunc('month', fb.bucket_utc at time zone $1), 'YYYY-MM') as month,
+                coalesce(k.person_id, 'shared') as person_id,
+                (count(distinct fb.trace_id) - count(distinct fb.trace_id) filter (where fb.has_ok))::int as failed_reqs
+         from events_failed_trace_buckets fb
+         left join api_keys k on k.key_hash = fb.key_hash
+         ${whereP(2, "fb.provider")}
+         group by 1, 2
+       )
+       select m.month, m.person_id,
+              (m.ok_reqs + coalesce(f.failed_reqs, 0))::int as requests,
+              m.tokens, m.sub_cost, m.list_cost
+       from m
+       left join f on f.month = m.month and f.person_id = m.person_id`,
       withP([tz]),
     ),
     query(
@@ -596,11 +844,60 @@ export async function buildBoard(
     ),
     query(
       sql,
-      `select lower(provider) as provider, source, plan, ignored
+      `select lower(provider) as provider, source, plan, ignored, billing_day, cancelled_at, updated_at
        from subscriptions ${whereP(1)}`,
       withP([]),
     ),
   ]);
+
+  const rollup = asJson<RangeRollupPayload>(rangeRollupRows[0]?.data);
+  const failed = asJson<RangeFailedPayload>(rangeFailedRows[0]?.data);
+  const threadsData = asJson<RangeThreadsPayload>(rangeThreadsRows[0]?.data);
+  const extremes = asJson<{ biggest: Row | null; priciest: Row | null; slowest: Row | null }>(extremesRows[0]?.data);
+
+  const failedByPerson = new Map<string, number>(failed.byPerson.map((r) => [String(r.person_id), num(r.n)]));
+  const failedByModel = new Map<string, number>(failed.byModel.map((r) => [String(r.model), num(r.n)]));
+  const failedByProvider = new Map<string, number>(failed.byProvider.map((r) => [String(r.provider), num(r.n)]));
+  const failedByThread = new Map<string, number>(failed.byThread.map((r) => [String(r.thread_id), num(r.n)]));
+  const failedByHour = new Map<string, number>(
+    failed.byHour.map((r) => [`${r.person_id}\0${iso(r.bucket) ?? ""}`, num(r.n)]),
+  );
+  const failedByDay = new Map<string, number>(
+    failed.byDay.map((r) => [`${r.person_id}\0${iso(r.bucket) ?? ""}`, num(r.n)]),
+  );
+
+  const threadsByPerson = new Map<string, number>(threadsData.personThreads.map((r) => [String(r.person_id), num(r.n)]));
+  const threadsByProvider = new Map<string, number>(threadsData.providerThreads.map((r) => [String(r.provider), num(r.n)]));
+  const subagentsByPerson = new Map<string, number>(threadsData.personSubagents.map((r) => [String(r.person_id), num(r.n)]));
+
+  const personRows = rollup.people ?? [];
+  const personModelRows = rollup.personModels ?? [];
+  const personHourRows = rollup.personHours ?? [];
+  const timelineRows = rollup.timeline ?? [];
+  const modelRows = rollup.models ?? [];
+  const providerEconRows = rollup.providers ?? [];
+  const providerThreadRows = threadsData.providerThreadStats ?? [];
+  const threadRows: Row[] = (threadsData.topThreads ?? []).map((t) => ({
+    ...t,
+    requests: num(t.ok_reqs) + (failedByThread.get(String(t.thread_id)) ?? 0),
+  }));
+
+  const busiestHourRow = rollup.busiestHour
+    ? {
+        ...rollup.busiestHour,
+        requests:
+          num(rollup.busiestHour.ok_reqs) +
+          (failedByHour.get(`${rollup.busiestHour.person_id}\0${iso(rollup.busiestHour.bucket) ?? ""}`) ?? 0),
+      }
+    : undefined;
+  const biggestDayRow = rollup.biggestDay
+    ? {
+        ...rollup.biggestDay,
+        requests:
+          num(rollup.biggestDay.ok_reqs) +
+          (failedByDay.get(`${rollup.biggestDay.person_id}\0${iso(rollup.biggestDay.bucket) ?? ""}`) ?? 0),
+      }
+    : undefined;
 
   // ---- timeline
   const buckets = bucketRows.map((r) => iso(r.bucket)).filter((b): b is string => b !== null);
@@ -668,19 +965,21 @@ export async function buildBoard(
     const inputSide = tokens.input + tokens.cacheRead + tokens.cacheWrite;
     const rangeLastSeen = iso(row?.last_seen);
     const allTimeLastSeen = slow.lastSeen.get(id) ?? null;
+    const failedReqs = failedByPerson.get(id) ?? 0;
+    const requests = num(row?.ok_reqs) + failedReqs;
     const person: PersonRow = {
       id,
       name: names.get(id) ?? SHARED_NAME,
       unassigned,
       rank: 0,
       previousRank: range === "all" || unassigned ? null : (previousRank.get(id) ?? null),
-      requests: num(row?.requests),
-      failedRequests: num(row?.failed_requests),
+      requests,
+      failedRequests: failedReqs,
       tokens,
       costUsd: costOf(tokens, row?.cost),
       listCostUsd: costOf(tokens, row?.list_cost),
-      threads: num(row?.threads),
-      subagents: num(row?.subagents),
+      threads: threadsByPerson.get(id) ?? 0,
+      subagents: subagentsByPerson.get(id) ?? 0,
       subagentTokenShare: ratio(num(row?.subagent_tokens), tokens.total),
       cacheHitRate: ratio(tokens.cacheRead, inputSide),
       topModel: topModel.has(id) && tokens.total > 0 ? displayModelName(topModel.get(id)!.model) : null,
@@ -735,7 +1034,7 @@ export async function buildBoard(
         model,
         displayName: displayModelName(model),
         provider: String(r.provider ?? "unknown"),
-        requests: num(r.requests),
+        requests: num(r.ok_reqs) + (failedByModel.get(model) ?? 0),
         tokens: tokenCounts(r),
         effectiveTokens: num(r.eff_tokens),
         costUsd: priced ? numOrNull(r.cost) : null,
@@ -782,8 +1081,8 @@ export async function buildBoard(
       const inputSide = tokens.input + tokens.cacheRead + tokens.cacheWrite;
       return {
         provider,
-        requests: num(r.requests),
-        threads: num(r.threads),
+        requests: num(r.ok_reqs) + (failedByProvider.get(provider) ?? 0),
+        threads: threadsByProvider.get(provider) ?? 0,
         substantialThreads: num(tRow?.substantial_threads),
         tokens,
         effectiveTokens,
@@ -809,16 +1108,17 @@ export async function buildBoard(
     });
 
   // ---- totals
-  const totalRow = totalRows[0];
+  const totalRow = rollup.totals ?? undefined;
   const totalTokens = tokenCounts(totalRow);
+  const totalFailed = num(failed.total);
   const totals: BoardTotals = {
-    requests: num(totalRow?.requests),
-    failedRequests: num(totalRow?.failed_requests),
+    requests: num(totalRow?.ok_reqs) + totalFailed,
+    failedRequests: totalFailed,
     tokens: totalTokens,
     costUsd: costOf(totalTokens, totalRow?.cost),
     listCostUsd: costOf(totalTokens, totalRow?.list_cost),
-    threads: num(totalRow?.threads),
-    subagents: num(totalRow?.subagents),
+    threads: num(threadsData.totalThreads),
+    subagents: num(threadsData.totalSubagents),
     people: people.filter((p) => !p.unassigned && p.requests > 0).length,
     tokensPerMinuteNow: Math.round(num(nowRows[0]?.tpm)),
   };
@@ -839,20 +1139,28 @@ export async function buildBoard(
     // A weekday alone names a moment only within the last week.
     withDate: range === "30d" || range === "all",
     threads: threadRows,
-    biggestRequest: biggestRequest[0],
-    priciestRequest: priciestRequest[0],
-    slowestRequest: slowestRequest[0],
-    busiestHour: busiestHour[0],
-    biggestDay: biggestDay[0],
+    biggestRequest: extremes.biggest ?? undefined,
+    priciestRequest: costMode === "subscription" ? (extremes.priciest ?? undefined) : listPriciestRows[0],
+    slowestRequest: extremes.slowest ?? undefined,
+    busiestHour: busiestHourRow,
+    biggestDay: biggestDayRow,
   };
 
-  const poolSubs = new Map<string, { plan: string | null; ignored: boolean }>();
+  const poolSubs = new Map<
+    string,
+    { plan: string | null; ignored: boolean; billingDay: number | null; cancelledAtMs: number | null; updatedAtMs: number | null }
+  >();
   for (const r of poolSubRows) {
     const provider = String(r.provider).toLowerCase();
     const source = String(r.source);
+    const cancelledDate = date(r.cancelled_at);
+    const updatedDate = date(r.updated_at);
     poolSubs.set(`${provider}\0${source}`, {
       plan: r.plan ? String(r.plan) : null,
       ignored: r.ignored === true,
+      billingDay: r.billing_day === null || r.billing_day === undefined ? null : num(r.billing_day),
+      cancelledAtMs: cancelledDate ? cancelledDate.getTime() : null,
+      updatedAtMs: updatedDate ? updatedDate.getTime() : null,
     });
   }
   const poolInputs = new Map<string, PoolAccountInput>();
@@ -868,6 +1176,9 @@ export async function buildBoard(
         source,
         explicitPlan: sub?.plan ?? null,
         ignored: sub?.ignored ?? false,
+        billingDay: sub?.billingDay ?? null,
+        cancelledAtMs: sub?.cancelledAtMs ?? null,
+        subUpdatedAtMs: sub?.updatedAtMs ?? null,
         samples: [],
       };
       poolInputs.set(key, acc);
@@ -1026,7 +1337,8 @@ export class BoardCache {
       // A failed background refresh must not become an unhandled rejection.
       entry.inflight.catch(() => {});
     }
-    if (cached && age < this.ttlMs * 6) return cached;
+    const staleWindowMs = this.ttlMs > 0 ? Math.max(this.ttlMs * 20, 600_000) : 0;
+    if (cached && age < staleWindowMs) return cached;
     return await entry.inflight;
   }
 

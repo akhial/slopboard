@@ -10,12 +10,16 @@ import {
   attributeAccountEvents,
   attributeAccountEventsWithState,
   billingCycleFor,
+  buildWeightSchedule,
   extractTierSegments,
   fitModelWeights,
   isPlanTierChange,
   listSubscriptions,
   recomputeSubscriptionCosts,
   resolveEffectiveBillingDay,
+  resolveWeightsAt,
+  setSubscriptionCancelled,
+  subscriptionEndsAtMs,
   SubscriptionSyncEngine,
   syncQuotaHistory,
   upsertSubscription,
@@ -267,6 +271,117 @@ describe("empirical model weighting and tick attribution", () => {
     const neonM = weights.tokenMultipliers!.get("gemini-4-neon-high")!;
     expect(neonM / flashM).toBeGreaterThan(2.6);
     expect(neonM / flashM).toBeLessThan(3.3);
+  });
+
+  test("rolling per-epoch weight schedule learns a newly launched 3x-cheaper model quickly without rewriting closed epochs", () => {
+    // 6 weeks of deep historical Codex Pro traffic:
+    //   gpt-6.2-sol = 1/1000 wk/$, gpt-6.2-astra = 1/1000 wk/$ (1:1).
+    // Then today (day 42), gpt-6.3-astra launches at 1/3000 wk/$ (3x more usage per quota).
+    // Across all time, gpt-6.3-astra is < 4% of volume (would be ignored by an all-time fitter!),
+    // but in the 14-day rolling recency-weighted window it is well above 5%.
+    const baseEpochStart = Math.floor(Date.UTC(2026, 9, 1, 0, 0) / (7 * DAY)) * (7 * DAY);
+    const oldChunks: QuotaChunk[] = [];
+    for (let day = 0; day < 42; day++) {
+      for (let k = 0; k < 2; k++) {
+        const tsMs = baseEpochStart + day * DAY + (k + 1) * 6 * HOUR;
+        const solUsd = 35 + ((day + k) % 3) * 5;
+        const astra62Usd = 50 - solUsd; // total $50 -> 0.05 wk at 1/1000 wk/$
+        oldChunks.push({
+          tsMs,
+          dqWeeks: 0.05,
+          byModelApiUsd: new Map([
+            ["gpt-6.2-sol", solUsd],
+            ["gpt-6.2-astra", astra62Usd],
+          ]),
+        });
+      }
+    }
+
+    const beforeLaunch = buildWeightSchedule(oldChunks);
+    const oldEpochTs = baseEpochStart + 10 * DAY;
+    const oldEpochWeightsBefore = resolveWeightsAt(beforeLaunch, oldEpochTs);
+
+    // Day 42 (new weekly epoch): add 2 chunks containing gpt-6.3-astra ($150 total -> only ~3.3% of all-time $4350!).
+    const launchDay = baseEpochStart + 42 * DAY;
+    const newChunks: QuotaChunk[] = [
+      ...oldChunks,
+      {
+        tsMs: launchDay + 4 * HOUR,
+        dqWeeks: 0.05,
+        byModelApiUsd: new Map([
+          ["gpt-6.2-sol", 25], // burns 0.025 wk
+          ["gpt-6.3-astra", 75], // burns 0.025 wk (3x cheaper per API $)
+        ]),
+      },
+      {
+        tsMs: launchDay + 8 * HOUR,
+        dqWeeks: 0.05,
+        byModelApiUsd: new Map([
+          ["gpt-6.2-sol", 25],
+          ["gpt-6.3-astra", 75],
+        ]),
+      },
+    ];
+
+    // All-time unweighted fit misses gpt-6.3-astra (< 5% of all-time volume).
+    const allTime = fitModelWeights(newChunks);
+    expect(allTime.multipliers.has("gpt-6.3-astra")).toBe(false);
+
+    // Rolling schedule learns gpt-6.3-astra's ~1/3 relative burn rate immediately in the current epoch.
+    const afterLaunch = buildWeightSchedule(newChunks);
+    const cur = resolveWeightsAt(afterLaunch, launchDay + 9 * HOUR);
+    const solM = cur.multipliers.get("gpt-6.2-sol")!;
+    const astra63M = cur.multipliers.get("gpt-6.3-astra")!;
+    expect(astra63M).toBeDefined();
+    expect(astra63M / solM).toBeGreaterThan(0.28);
+    expect(astra63M / solM).toBeLessThan(0.4);
+
+    // Closed historical epoch from 32 days earlier stays bit-for-bit identical!
+    const oldEpochWeightsAfter = resolveWeightsAt(afterLaunch, oldEpochTs);
+    expect(oldEpochWeightsAfter.baselineRate).toBe(oldEpochWeightsBefore.baselineRate);
+    expect(oldEpochWeightsAfter.multipliers).toEqual(oldEpochWeightsBefore.multipliers);
+  });
+
+  test("rolling per-epoch weight schedule adapts to an in-place quota rate change on an existing model ID", () => {
+    const baseEpochStart = Math.floor(Date.UTC(2026, 9, 1, 0, 0) / (7 * DAY)) * (7 * DAY);
+    const chunks: QuotaChunk[] = [];
+    // Weeks 0..3: model-a = 1/1000 wk/$, model-b = 1/1000 wk/$ (1:1).
+    for (let day = 0; day < 28; day++) {
+      const tsMs = baseEpochStart + day * DAY + 12 * HOUR;
+      const aUsd = 15 + (day % 4) * 10;
+      const bUsd = 50 - aUsd;
+      chunks.push({
+        tsMs,
+        dqWeeks: 0.05,
+        byModelApiUsd: new Map([
+          ["model-a", aUsd],
+          ["model-b", bUsd],
+        ]),
+      });
+    }
+    // Weeks 4..5: model-a gets 3x more quota (1/3000 wk/$), model-b stays at 1/1000 wk/$.
+    for (let day = 28; day < 42; day++) {
+      const tsMs = baseEpochStart + day * DAY + 12 * HOUR;
+      const bUsd = 10 + (day % 4) * 10;
+      const aUsd = (0.05 - bUsd / 1000) * 3000;
+      chunks.push({
+        tsMs,
+        dqWeeks: 0.05,
+        byModelApiUsd: new Map([
+          ["model-a", aUsd],
+          ["model-b", bUsd],
+        ]),
+      });
+    }
+
+    const schedule = buildWeightSchedule(chunks);
+    const earlyW = resolveWeightsAt(schedule, baseEpochStart + 18 * DAY);
+    expect(earlyW.multipliers.get("model-a")! / earlyW.multipliers.get("model-b")!).toBeCloseTo(1.0, 1);
+
+    const lateW = resolveWeightsAt(schedule, baseEpochStart + 41 * DAY);
+    const lateRatio = lateW.multipliers.get("model-a")! / lateW.multipliers.get("model-b")!;
+    expect(lateRatio).toBeGreaterThan(0.28);
+    expect(lateRatio).toBeLessThan(0.4);
   });
 
   test("conserves exact quota across ticks and ignores out-of-order jitter and stale post-reset headers", () => {
@@ -1091,6 +1206,127 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(afterConfigChange.eventsUpdated).toBeGreaterThanOrEqual(4);
   });
 
+  test("SubscriptionSyncEngine detects rolling weight drift hourly and updates only the active epoch without touching closed epochs", async () => {
+    await db.sql`truncate events, sessions, models, quota_samples, subscriptions, meta, model_prices, model_price_overrides restart identity cascade`;
+
+    // All three models priced identically: $10/M input, $0 output -> 1M input = $10 API cost.
+    await db.sql`
+      insert into model_prices (id, provider, mode, input_cost_per_token, output_cost_per_token, cache_read_input_token_cost, raw)
+      values
+        ('gpt-6.2-sol', 'openai', 'chat', 0.00001, 0.00001, 0.00001, '{}'::jsonb),
+        ('gpt-6.2-astra', 'openai', 'chat', 0.00001, 0.00001, 0.00001, '{}'::jsonb),
+        ('gpt-6.3-astra', 'openai', 'chat', 0.00001, 0.00001, 0.00001, '{}'::jsonb)
+    `;
+    await upsertSubscription(db.sql, { provider: "codex", source: "roll@example.com", monthlyCostUsd: 200, billingDay: 1, plan: "pro" });
+
+    // Anchor on a clean UTC weekly epoch boundary so historical vs active epochs are distinct.
+    const activeEpochStart = Math.floor(Date.now() / (7 * DAY)) * (7 * DAY);
+    const oldEpochStart = activeEpochStart - 21 * DAY; // 3 weeks ago (closed historical epoch)
+    const now1 = activeEpochStart + 2 * DAY;
+
+    const codexHdr = (pct: number, resetMs: number) => ({
+      "X-Codex-Primary-Used-Percent": [String(pct)],
+      "X-Codex-Primary-Window-Minutes": ["10080"],
+      "X-Codex-Primary-Reset-At": [String(Math.floor(resetMs / 1000))],
+      "X-Codex-Active-Limit": ["premium"],
+    });
+    const tokensForUsd = (usd: number) => ({ input: Math.round(usd * 100_000), cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 });
+
+    const initialEvents = [];
+    // Historical closed epoch (3 weeks ago): 8 chunks of 5% each mixing gpt-6.2-sol and gpt-6.2-astra (1:1 burn rate).
+    const oldReset = oldEpochStart + 7 * DAY;
+    initialEvents.push({
+      ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(oldEpochStart + HOUR), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(1), responseHeaders: codexHdr(0, oldReset) }))!,
+      event_id: "old-anchor",
+    });
+    for (let i = 0; i < 8; i++) {
+      const t = oldEpochStart + (i + 2) * HOUR;
+      const solUsd = 20 + (i % 3) * 10;
+      const astraUsd = 50 - solUsd;
+      initialEvents.push(
+        {
+          ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(t), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(solUsd), responseHeaders: codexHdr(i * 5, oldReset) }))!,
+          event_id: `old-sol-${i}`,
+        },
+        {
+          ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(t + 10_000), apiKey: KEY_BOB, model: "gpt-6.2-astra", source: "roll@example.com", usage: tokensForUsd(astraUsd), responseHeaders: codexHdr((i + 1) * 5, oldReset) }))!,
+          event_id: `old-a62-${i}`,
+        },
+      );
+    }
+
+    // Active epoch (before 6.3 launch): 6 chunks of 5% pure gpt-6.2-sol ($50 per 5% = 1/1000 wk/$).
+    const curReset = activeEpochStart + 7 * DAY;
+    initialEvents.push({
+      ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(activeEpochStart + HOUR), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(1), responseHeaders: codexHdr(0, curReset) }))!,
+      event_id: "cur-anchor",
+    });
+    for (let i = 0; i < 6; i++) {
+      const t = activeEpochStart + (i + 2) * HOUR;
+      initialEvents.push({
+        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(t), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(50), responseHeaders: codexHdr((i + 1) * 5, curReset) }))!,
+        event_id: `cur-sol-${i}`,
+      });
+    }
+    await insertEvents(db.sql, initialEvents);
+
+    const engine = new SubscriptionSyncEngine(db.sql);
+    await engine.syncFull({ nowMs: now1 });
+
+    // Snapshot historical closed epoch costs so we can prove they never change after 6.3 launches.
+    const oldBefore = await db.sql<{ event_id: string; quota_weeks: string | null; sub_cost_usd: string | null }[]>`
+      select event_id, quota_weeks, sub_cost_usd from events where event_id like 'old-%' order by event_id`;
+
+    // Now gpt-6.3-astra launches in the active epoch at 3x lower quota burn ($150 per 5% vs $50 for sol).
+    // Insert 2 mixed chunks (each 5% = $25 sol + $75 gpt-6.3-astra).
+    const launchTs = now1 + 30 * 60_000;
+    await insertEvents(db.sql, [
+      {
+        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(25), responseHeaders: codexHdr(30, curReset) }))!,
+        event_id: "cur-mix-sol-1",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs + 10_000), apiKey: KEY_BOB, model: "gpt-6.3-astra", source: "roll@example.com", usage: tokensForUsd(75), responseHeaders: codexHdr(35, curReset) }))!,
+        event_id: "cur-mix-a63-1",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs + 60_000), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(25), responseHeaders: codexHdr(35, curReset) }))!,
+        event_id: "cur-mix-sol-2",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs + 70_000), apiKey: KEY_BOB, model: "gpt-6.3-astra", source: "roll@example.com", usage: tokensForUsd(75), responseHeaders: codexHdr(40, curReset) }))!,
+        event_id: "cur-mix-a63-2",
+      },
+    ]);
+
+    // First incremental sync (before 1h refit): splits mixed ticks 25:75 (1:1 weights).
+    await engine.syncDirtyAccounts([{ provider: "codex", source: "roll@example.com" }], { checkWeightRefit: true, nowMs: launchTs + 5 * 60_000 });
+    const [preRefit] = await db.sql<{ quota_weeks: string }[]>`select quota_weeks from events where event_id = 'cur-mix-a63-1'`;
+    expect(Number(preRefit!.quota_weeks)).toBeCloseTo(0.0375, 4); // 75/100 of 0.05 before weight refit
+
+    // Next hourly refit check (> 1h after lastWeightFitAt) detects >2% drift and refits rolling weights!
+    const refitRes = await engine.syncDirtyAccounts([], { checkWeightRefit: true, nowMs: now1 + 65 * 60_000 });
+    expect(refitRes.eventsUpdated).toBe(4); // ONLY the 4 mixed-tick events in the active epoch!
+
+    // After refit: $25 sol and $75 gpt-6.3-astra each caused ~0.025 wk (50/50 split)!
+    const [postSol] = await db.sql<{ quota_weeks: string }[]>`select quota_weeks from events where event_id = 'cur-mix-sol-1'`;
+    const [postA63] = await db.sql<{ quota_weeks: string }[]>`select quota_weeks from events where event_id = 'cur-mix-a63-1'`;
+    expect(Number(postSol!.quota_weeks)).toBeGreaterThan(0.022);
+    expect(Number(postSol!.quota_weeks)).toBeLessThan(0.028);
+    expect(Number(postA63!.quota_weeks)).toBeGreaterThan(0.022);
+    expect(Number(postA63!.quota_weeks)).toBeLessThan(0.028);
+    expect(Number(postSol!.quota_weeks) + Number(postA63!.quota_weeks)).toBeCloseTo(0.05, 10);
+
+    // Closed historical epoch (3 weeks ago) was completely untouched!
+    const oldAfter = await db.sql<{ event_id: string; quota_weeks: string | null; sub_cost_usd: string | null }[]>`
+      select event_id, quota_weeks, sub_cost_usd from events where event_id like 'old-%' order by event_id`;
+    expect(oldAfter).toEqual(oldBefore);
+
+    // Full recompute matches bit-for-bit (0 further updates).
+    const fullCheck = await recomputeSubscriptionCosts(db.sql);
+    expect(fullCheck.eventsUpdated).toBe(0);
+  });
+
   test("attributeAccountEventsWithState checkpointing and weightsWithinTolerance", () => {
     const t0 = Date.UTC(2026, 10, 20, 10, 0, 0);
     const reset = t0 + 5 * DAY;
@@ -1126,5 +1362,69 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const wLargeDrift = new Map([["claude\0max20", { baselineRate: 0.0006, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.2]]) }]]);
     expect(weightsWithinTolerance(wA, wSmallDrift, 0.02)).toBe(true);
     expect(weightsWithinTolerance(wA, wLargeDrift, 0.02)).toBe(false);
+  });
+
+  test("cancelled_at derives cycle end, leaves historical spend untouched, and zeroes post-expiry events", async () => {
+    const cancelledAt = new Date("2026-12-11T22:00:00.000Z"); // 23:00 Africa/Algiers
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 15)!).toISOString()).toBe("2026-12-15T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 18)!).toISOString()).toBe("2026-12-18T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 20)!).toISOString()).toBe("2026-12-20T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 22)!).toISOString()).toBe("2026-12-22T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 7)!).toISOString()).toBe("2027-01-07T00:00:00.000Z");
+    expect(subscriptionEndsAtMs(null, 15)).toBeNull();
+
+    await upsertSubscription(db.sql, {
+      provider: "claude",
+      source: "cancel-test@example.com",
+      monthlyCostUsd: 200,
+      billingDay: 15,
+      plan: "max20",
+    });
+
+    const usage = { input: 1_000_000, cacheRead: 0, cacheWrite: 0, answer: 100_000, reasoning: 0 };
+    const hdr = (util: number, resetUnix: number) => ({
+      "anthropic-ratelimit-unified-7d-utilization": [String(util)],
+      "anthropic-ratelimit-unified-7d-reset": [String(resetUnix)],
+    });
+    const resetBefore = Math.floor(Date.parse("2026-12-16T07:00:00Z") / 1000);
+
+    await insertEvents(db.sql, [
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date("2026-12-10T10:00:00Z"), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "cancel-test@example.com", usage, responseHeaders: hdr(0.10, resetBefore) }))!,
+        event_id: "cancel-hist-1",
+      },
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date("2026-12-10T10:05:00Z"), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "cancel-test@example.com", usage, responseHeaders: hdr(0.20, resetBefore) }))!,
+        event_id: "cancel-hist-2",
+      },
+    ]);
+
+    await recomputeSubscriptionCosts(db.sql);
+    const beforeRows = await db.sql<{ event_id: string; sub_cost_usd: number }[]>`
+      select event_id, sub_cost_usd::float8 as sub_cost_usd from events where event_id in ('cancel-hist-1', 'cancel-hist-2') order by event_id`;
+    expect(beforeRows[1]!.sub_cost_usd).toBeGreaterThan(0);
+
+    // Cancelling at Dec 11 22:00Z must NOT change any historical event before Dec 15 00:00Z.
+    await setSubscriptionCancelled(db.sql, "claude", "cancel-test@example.com", cancelledAt);
+    const afterCancel = await recomputeSubscriptionCosts(db.sql);
+    expect(afterCancel.eventsUpdated).toBe(0);
+
+    const listed = await listSubscriptions(db.sql, Date.parse("2026-12-12T00:00:00Z"));
+    const item = listed.find((r) => r.source === "cancel-test@example.com")!;
+    expect(item.cancelledAt).toBe("2026-12-11T22:00:00.000Z");
+    expect(item.endsAt).toBe("2026-12-15T00:00:00.000Z");
+
+    // A stray event after Dec 15 00:00Z must be priced at $0, while historical events stay identical.
+    await insertEvents(db.sql, [
+      {
+        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date("2026-12-15T01:00:00Z"), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "cancel-test@example.com", usage, responseHeaders: hdr(0.25, resetBefore) }))!,
+        event_id: "cancel-post-1",
+      },
+    ]);
+    await recomputeSubscriptionCosts(db.sql);
+    const afterRows = await db.sql<{ event_id: string; sub_cost_usd: number }[]>`
+      select event_id, sub_cost_usd::float8 as sub_cost_usd from events where event_id in ('cancel-hist-1', 'cancel-hist-2', 'cancel-post-1') order by event_id`;
+    expect(afterRows.find((r) => r.event_id === "cancel-hist-2")!.sub_cost_usd).toBeCloseTo(beforeRows[1]!.sub_cost_usd, 10);
+    expect(afterRows.find((r) => r.event_id === "cancel-post-1")!.sub_cost_usd).toBe(0);
   });
 });

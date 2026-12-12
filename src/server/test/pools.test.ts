@@ -223,4 +223,82 @@ describe("buildPoolStatuses", () => {
     expect(pools[0]!.capacity).toBe(100);
     expect(pools[0]!.remaining).toBeCloseTo(54, 1);
   });
+
+  test("excludes expired cancelled accounts immediately and drops upcoming expirations from projections", () => {
+    const cancelledAt = Date.parse("2026-12-11T22:00:00.000Z");
+
+    // 1. Before Dec 15: account with billingDay=15 is still active, but its Dec 16 reset
+    //    must NOT be projected and its remaining quota must drop to 0 at Dec 15 00:00Z.
+    const beforeExpiry = Date.parse("2026-12-12T12:00:00.000Z");
+    const dec15 = Date.parse("2026-12-15T00:00:00.000Z");
+    const dec16Reset = Date.parse("2026-12-16T07:00:00.000Z");
+    const dec17Reset = Date.parse("2026-12-17T07:00:00.000Z");
+
+    const beforePools = buildPoolStatuses(
+      [
+        {
+          provider: "claude",
+          source: "cancelling",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 15,
+          cancelledAtMs: cancelledAt,
+          samples: [{ tsMs: beforeExpiry - 10 * MIN, usedPct: 20, resetAtMs: dec16Reset }],
+        },
+        {
+          provider: "claude",
+          source: "active",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 26,
+          samples: [{ tsMs: beforeExpiry - 10 * MIN, usedPct: 40, resetAtMs: dec17Reset }],
+        },
+      ],
+      beforeExpiry,
+    );
+
+    expect(beforePools).toHaveLength(1);
+    const before = beforePools[0]!;
+    expect(before.accounts).toBe(2);
+    expect(before.capacity).toBe(200);
+    expect(before.remaining).toBeCloseTo(140, 1);
+    // Next refill must be the active account on Dec 17 (60%), NOT the cancelled account on Dec 16!
+    expect(before.nextResetAt).toBe(new Date(dec17Reset).toISOString());
+    expect(before.nextResetAmount).toBeCloseTo(40, 1);
+    // At Dec 15 00:00Z, projected remaining steps down from 140 to 60 (dropping the 80% left on the cancelled account).
+    const atDec15 = before.projected.filter((p) => p.at === new Date(dec15).toISOString());
+    expect(atDec15.length).toBeGreaterThanOrEqual(2);
+    expect(atDec15[0]!.remaining).toBeCloseTo(140, 1);
+    expect(atDec15[atDec15.length - 1]!.remaining).toBeCloseTo(60, 1);
+
+    // 2. After Dec 15 (even with a fresh sample < 7d old and resetAt passed): immediately excluded!
+    const afterExpiry = Date.parse("2026-12-16T12:00:00.000Z");
+    const afterPools = buildPoolStatuses(
+      [
+        {
+          provider: "claude",
+          source: "cancelling",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 15,
+          cancelledAtMs: cancelledAt,
+          samples: [{ tsMs: Date.parse("2026-12-14T23:00:00.000Z"), usedPct: 90, resetAtMs: dec16Reset }],
+        },
+        {
+          provider: "claude",
+          source: "active",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 26,
+          samples: [{ tsMs: afterExpiry - 10 * MIN, usedPct: 40, resetAtMs: dec17Reset }],
+        },
+      ],
+      afterExpiry,
+    );
+
+    expect(afterPools).toHaveLength(1);
+    expect(afterPools[0]!.accounts).toBe(1);
+    expect(afterPools[0]!.capacity).toBe(100);
+    expect(afterPools[0]!.remaining).toBeCloseTo(60, 1);
+  });
 });

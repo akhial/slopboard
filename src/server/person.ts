@@ -21,6 +21,7 @@ import {
 } from "./board.ts";
 import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
+import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 
 const PERSON_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const MONTH_RE = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
@@ -46,15 +47,9 @@ async function query(sql: Db, text: string, params: unknown[] = []): Promise<Row
   return (await sql.unsafe(text, params)) as unknown as Row[];
 }
 
-const FAILED_REQUESTS = `(count(distinct e.trace_id) - count(distinct e.trace_id) filter (where not e.failed))`;
-const REQUESTS = `(count(*) filter (where not e.failed) + ${FAILED_REQUESTS})`;
-
-const TOKEN_SUMS = `
-  coalesce(sum(e.input_tokens + e.unclassified_tokens), 0)::float8 as input,
-  coalesce(sum(e.cache_read_tokens), 0)::float8 as cache_read,
-  coalesce(sum(e.cache_write_tokens), 0)::float8 as cache_write,
-  coalesce(sum(e.output_tokens), 0)::float8 as output,
-  coalesce(sum(e.reasoning_tokens), 0)::float8 as reasoning`;
+function asJson<T>(value: unknown): T {
+  return (typeof value === "string" ? JSON.parse(value) : value) as T;
+}
 
 function tokenCounts(row: Row | undefined): TokenCounts {
   const input = num(row?.input);
@@ -112,6 +107,35 @@ function subsidyOf(pairedApi: number | null, pairedSub: number | null): number |
     : null;
 }
 
+interface AllTimeRollupPayload {
+  days: Row[];
+  months: Row[];
+}
+
+interface PeriodRollupPayload {
+  summary: Row | null;
+  peakHour: Row | null;
+  daily: Row[];
+  models: Row[];
+  byProvider: Row[];
+  heatmap: Row[];
+}
+
+interface PeriodFailedPayload {
+  summary: number;
+  byDay: { day: string; n: number }[];
+  byModel: { model: string; n: number }[];
+  byProvider: { provider: string; n: number }[];
+  byHeat: { weekday: number; hour: number; n: number }[];
+}
+
+interface PeriodThreadSubPayload {
+  summaryThreads: number;
+  summarySubagents: number;
+  dailyThreads: { day: string; n: number }[];
+  dailySubagents: { day: string; n: number }[];
+}
+
 /**
  * Builds the full detail payload for a single person (or "shared").
  * Returns `null` when the person does not exist (or "shared" has no traffic).
@@ -127,6 +151,8 @@ export async function buildPersonDetail(
   const providers = normalizeProviders(rawProviders);
   const isShared = personId === SHARED_ID;
 
+  await ensureRollupsFresh(sql);
+
   const [registered, keyRows, boundsRows, providerRows] = await Promise.all([
     query(sql, `select id, name from people order by name, id`),
     isShared
@@ -138,10 +164,10 @@ export async function buildPersonDetail(
               to_char((now() at time zone $1)::date, 'YYYY-MM-DD') as today,
               to_char(date_trunc('month', now() at time zone $1), 'YYYY-MM') as current_month,
               (exists (select 1 from subscriptions where not ignored and monthly_cost_usd is not null)
-               or exists (select 1 from events where sub_cost_usd is not null)) as has_sub,
+               or exists (select 1 from events_bucket_rollup where has_sub_cost)) as has_sub,
               exists (
-                select 1 from events e
-                left join api_keys k on k.key_hash = e.key_hash
+                select 1 from events_bucket_rollup r
+                left join api_keys k on k.key_hash = r.key_hash
                 where k.person_id is null
               ) as shared_exists,
               (select min(ts) from events) as first_event_ts,
@@ -162,7 +188,7 @@ export async function buildPersonDetail(
   const today = String(bounds?.today ?? now.toISOString().slice(0, 10));
   const currentMonth = String(bounds?.current_month ?? today.slice(0, 7));
   const costMode: CostMode = bounds?.has_sub === true ? "subscription" : "list";
-  const costCol = costMode === "subscription" ? "e.sub_cost_usd" : "e.api_cost_usd";
+  const costCol = costMode === "subscription" ? "sub_cost_usd" : "api_cost_usd";
   const availableProviders = sortAvailableProviders(providerRows.map((r) => String(r.provider)));
 
   const people: PersonRef[] = registered.map((r) => ({
@@ -194,8 +220,8 @@ export async function buildPersonDetail(
           )
         : await query(
             sql,
-            `select distinct to_char(date_trunc('month', ts at time zone $1), 'YYYY-MM') as month
-             from events
+            `select distinct to_char(date_trunc('month', bucket_utc at time zone $1), 'YYYY-MM') as month
+             from events_bucket_rollup
              order by 1 desc`,
             [tz],
           );
@@ -205,8 +231,6 @@ export async function buildPersonDetail(
   const selectedMonth = requestedMonth ?? availableMonths[0] ?? currentMonth;
   const keyHashes = keyRows.map((r) => String(r.key_hash));
 
-  // Build reusable WHERE clause fragments.
-  // For named people, filtering directly by `e.key_hash = any($...)` pushes into events_key_ts_idx.
   interface FilterSpec {
     where: string;
     params: unknown[];
@@ -214,31 +238,39 @@ export async function buildPersonDetail(
   }
 
   function makeFilter(opts: {
+    alias: string;
+    tsCol: string;
+    rollupKey: boolean;
     includePerson: boolean;
     since?: Date | null;
     until?: Date | null;
   }): FilterSpec {
+    const a = opts.alias;
     const clauses: string[] = [];
     const params: unknown[] = [];
     let idx = 1;
     if (opts.includePerson) {
       if (isShared) {
-        clauses.push(`(e.key_hash is null or not exists (select 1 from api_keys ak where ak.key_hash = e.key_hash))`);
+        clauses.push(
+          opts.rollupKey
+            ? `(${a}.key_hash = '' or not exists (select 1 from api_keys ak where ak.key_hash = ${a}.key_hash))`
+            : `(${a}.key_hash is null or not exists (select 1 from api_keys ak where ak.key_hash = ${a}.key_hash))`,
+        );
       } else {
-        clauses.push(`e.key_hash = any($${idx++}::text[])`);
+        clauses.push(`${a}.key_hash = any($${idx++}::text[])`);
         params.push(keyHashes);
       }
     }
     if (opts.since) {
-      clauses.push(`e.ts >= $${idx++}`);
+      clauses.push(`${a}.${opts.tsCol} >= $${idx++}`);
       params.push(opts.since);
     }
     if (opts.until) {
-      clauses.push(`e.ts < $${idx++}`);
+      clauses.push(`${a}.${opts.tsCol} < $${idx++}`);
       params.push(opts.until);
     }
     if (providers) {
-      clauses.push(`lower(e.provider) = any($${idx++}::text[])`);
+      clauses.push(`lower(${a}.provider) = any($${idx++}::text[])`);
       params.push(providers);
     }
     return {
@@ -261,174 +293,415 @@ export async function buildPersonDetail(
     periodUntil = date(spanRows[0]?.until);
   }
 
-  const allPerson = makeFilter({ includePerson: true });
-  const periodPerson = makeFilter({ includePerson: true, since: periodSince, until: periodUntil });
-  const periodTeam = makeFilter({ includePerson: false, since: periodSince, until: periodUntil });
+  const allRollup = makeFilter({ alias: "r", tsCol: "bucket_utc", rollupKey: true, includePerson: true });
+  const periodRollup = makeFilter({
+    alias: "r",
+    tsCol: "bucket_utc",
+    rollupKey: true,
+    includePerson: true,
+    since: periodSince,
+    until: periodUntil,
+  });
+  const periodTeam = makeFilter({
+    alias: "r",
+    tsCol: "bucket_utc",
+    rollupKey: true,
+    includePerson: false,
+    since: periodSince,
+    until: periodUntil,
+  });
+  const periodEvents = makeFilter({
+    alias: "e",
+    tsCol: "ts",
+    rollupKey: false,
+    includePerson: true,
+    since: periodSince,
+    until: periodUntil,
+  });
 
   const [
-    allTimeDayRows,
-    monthRows,
-    summaryRows,
-    peakHourRows,
-    dailyRows,
-    modelRows,
-    byProviderRows,
-    heatmapRows,
+    allTimeRollupRows,
+    allTimeFailedMonthRows,
+    allTimeMonthThreadRows,
+    allTimeMonthSubagentRows,
+    periodRollupRows,
+    periodFailedRows,
+    periodThreadSubRows,
     recentRows,
     teamRows,
   ] = await Promise.all([
+    // 1. All-time active days + monthly history from 15-min bucket rollup.
     query(
       sql,
-      `select to_char((e.ts at time zone $${allPerson.nextIdx})::date, 'YYYY-MM-DD') as day,
-              min(e.ts) as first_seen,
-              max(e.ts) as last_seen
-       from events e
-       ${allPerson.where}
+      `with base as materialized (
+         select
+           r.bucket_utc,
+           r.ok_events,
+           r.input_tokens,
+           r.cache_read_tokens,
+           r.cache_write_tokens,
+           r.output_tokens,
+           r.reasoning_tokens,
+           r.unclassified_tokens,
+           r.sub_cost_usd,
+           ${ROLLUP_API_COST_SQL} as api_cost_usd,
+           r.quota_weeks,
+           r.first_ts,
+           r.last_ts,
+           (r.bucket_utc at time zone $${allRollup.nextIdx}) as local_ts
+         from events_bucket_rollup r
+         left join model_pricing mp on mp.model = r.model
+         ${allRollup.where}
+       )
+       select json_build_object(
+         'days', coalesce((
+           select json_agg(t) from (
+             select to_char(local_ts::date, 'YYYY-MM-DD') as day,
+                    min(first_ts) as first_seen,
+                    max(last_ts) as last_seen
+             from base group by 1
+           ) t
+         ), '[]'::json),
+         'months', coalesce((
+           select json_agg(t) from (
+             select to_char(date_trunc('month', local_ts), 'YYYY-MM') as month,
+                    coalesce(sum(ok_events), 0)::int as ok_reqs,
+                    coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
+                    coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
+                    coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
+                    coalesce(sum(output_tokens), 0)::float8 as output,
+                    coalesce(sum(reasoning_tokens), 0)::float8 as reasoning,
+                    sum(${costCol})::float8 as cost,
+                    sum(api_cost_usd)::float8 as list_cost,
+                    coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
+                    count(distinct local_ts::date)::int as active_days,
+                    to_char(max(local_ts::date), 'YYYY-MM-DD') as max_day
+             from base
+             group by 1
+             order by 1 desc
+           ) t
+         ), '[]'::json)
+       ) as data`,
+      [...allRollup.params, tz],
+    ),
+    // 2. All-time failed request counts per month.
+    query(
+      sql,
+      `select to_char(date_trunc('month', r.bucket_utc at time zone $${allRollup.nextIdx}), 'YYYY-MM') as month,
+              (count(distinct r.trace_id) - count(distinct r.trace_id) filter (where r.has_ok))::int as failed_reqs
+       from events_failed_trace_buckets r
+       ${allRollup.where}
        group by 1`,
-      [...allPerson.params, tz],
+      [...allRollup.params, tz],
     ),
+    // 3. All-time distinct thread counts per month.
     query(
       sql,
-      `select to_char(date_trunc('month', e.ts at time zone $${allPerson.nextIdx}), 'YYYY-MM') as month,
-              ${REQUESTS}::int as requests,
-              ${FAILED_REQUESTS}::int as failed_requests,
-              ${TOKEN_SUMS},
-              sum(${costCol})::float8 as cost,
-              sum(e.api_cost_usd)::float8 as list_cost,
-              coalesce(sum(e.quota_weeks), 0)::float8 as quota_weeks,
-              count(distinct e.thread_id)::int as threads,
-              count(distinct e.session_id) filter (where e.is_subagent)::int as subagents,
-              count(distinct (e.ts at time zone $${allPerson.nextIdx})::date)::int as active_days,
-              to_char(max((e.ts at time zone $${allPerson.nextIdx})::date), 'YYYY-MM-DD') as max_day
-       from events_v e
-       ${allPerson.where}
-       group by 1
-       order by 1 desc`,
-      [...allPerson.params, tz],
+      `select to_char(date_trunc('month', r.bucket_utc at time zone $${allRollup.nextIdx}), 'YYYY-MM') as month,
+              count(distinct r.thread_id)::int as threads
+       from events_thread_buckets r
+       ${allRollup.where}
+       group by 1`,
+      [...allRollup.params, tz],
     ),
+    // 4. All-time distinct subagent session counts per month.
     query(
       sql,
-      `select ${REQUESTS}::int as requests,
-              ${FAILED_REQUESTS}::int as failed_requests,
-              ${TOKEN_SUMS},
-              sum(${costCol})::float8 as cost,
-              sum(e.api_cost_usd)::float8 as list_cost,
-              coalesce(sum(e.quota_weeks), 0)::float8 as quota_weeks,
-              sum(e.api_cost_usd) filter (where e.sub_cost_usd is not null and e.api_cost_usd is not null)::float8 as paired_api_cost,
-              sum(e.sub_cost_usd) filter (where e.sub_cost_usd is not null and e.api_cost_usd is not null)::float8 as paired_sub_cost,
-              count(distinct e.thread_id)::int as threads,
-              count(distinct e.session_id) filter (where e.is_subagent)::int as subagents,
-              coalesce(sum(e.total_tokens) filter (where e.is_subagent), 0)::float8 as subagent_tokens,
-              count(distinct (e.ts at time zone $${periodPerson.nextIdx})::date)::int as active_days
-       from events_v e
-       ${periodPerson.where}`,
-      [...periodPerson.params, tz],
+      `select to_char(date_trunc('month', r.bucket_utc at time zone $${allRollup.nextIdx}), 'YYYY-MM') as month,
+              count(distinct r.session_id)::int as subagents
+       from events_subagent_buckets r
+       ${allRollup.where}
+       group by 1`,
+      [...allRollup.params, tz],
     ),
+    // 5. Period summary, peak hour, daily, models, providers, heatmap in one rollup scan.
     query(
       sql,
-      `select extract(hour from e.ts at time zone $${periodPerson.nextIdx})::int as hour,
-              sum(e.total_tokens)::float8 as tokens
-       from events e
-       ${periodPerson.where}
-       group by 1
-       order by tokens desc, hour asc
-       limit 1`,
-      [...periodPerson.params, tz],
+      `with base as materialized (
+         select
+           r.bucket_utc,
+           lower(r.provider) as provider_lower,
+           r.requested_model,
+           r.is_subagent,
+           r.has_sub_cost,
+           (mp.price_source is not null) as has_list,
+           r.total_events,
+           r.ok_events,
+           r.input_tokens,
+           r.cache_read_tokens,
+           r.cache_write_tokens,
+           r.output_tokens,
+           r.reasoning_tokens,
+           r.unclassified_tokens,
+           r.total_tokens,
+           r.sub_cost_usd,
+           ${ROLLUP_API_COST_SQL} as api_cost_usd,
+           r.quota_weeks,
+           (r.bucket_utc at time zone $${periodRollup.nextIdx}) as local_ts
+         from events_bucket_rollup r
+         left join model_pricing mp on mp.model = r.model
+         ${periodRollup.where}
+       )
+       select json_build_object(
+         'summary', (
+           select row_to_json(t) from (
+             select
+               coalesce(sum(ok_events), 0)::int as ok_reqs,
+               coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(output_tokens), 0)::float8 as output,
+               coalesce(sum(reasoning_tokens), 0)::float8 as reasoning,
+               sum(${costCol})::float8 as cost,
+               sum(api_cost_usd)::float8 as list_cost,
+               coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
+               sum(api_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(sub_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_sub_cost,
+               coalesce(sum(total_tokens) filter (where is_subagent), 0)::float8 as subagent_tokens,
+               count(distinct local_ts::date)::int as active_days
+             from base
+           ) t
+         ),
+         'peakHour', (
+           select row_to_json(t) from (
+             select extract(hour from local_ts)::int as hour, sum(total_tokens)::float8 as tokens
+             from base group by 1 order by tokens desc, hour asc limit 1
+           ) t
+         ),
+         'daily', coalesce((
+           select json_agg(t) from (
+             select
+               to_char(local_ts::date, 'YYYY-MM-DD') as day,
+               date_trunc('day', local_ts) at time zone $${periodRollup.nextIdx} as at,
+               coalesce(sum(ok_events), 0)::int as ok_reqs,
+               coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(output_tokens), 0)::float8 as output,
+               coalesce(sum(reasoning_tokens), 0)::float8 as reasoning,
+               sum(${costCol})::float8 as cost,
+               sum(api_cost_usd)::float8 as list_cost
+             from base
+             group by 1, 2
+             order by 1 asc
+           ) t
+         ), '[]'::json),
+         'models', coalesce((
+           select json_agg(t) from (
+             with dom as (
+               select distinct on (requested_model)
+                 requested_model, provider_lower as dom_provider
+               from (
+                 select requested_model, provider_lower, sum(total_events) as n
+                 from base group by 1, 2
+               ) s
+               order by requested_model, n desc, provider_lower asc
+             )
+             select
+               b.requested_model as model,
+               case
+                 when count(distinct b.provider_lower) > 1 then 'mixed'
+                 else coalesce(d.dom_provider, 'unknown')
+               end as provider,
+               coalesce(sum(b.ok_events), 0)::int as ok_reqs,
+               coalesce(sum(b.input_tokens + b.unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(b.cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(b.cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(b.output_tokens), 0)::float8 as output,
+               coalesce(sum(b.reasoning_tokens), 0)::float8 as reasoning,
+               coalesce(sum(b.input_tokens + 0.1 * b.cache_read_tokens + 1.25 * b.cache_write_tokens + 5.0 * b.output_tokens + b.unclassified_tokens), 0)::float8 as eff_tokens,
+               sum(b.${costCol})::float8 as cost,
+               sum(b.api_cost_usd)::float8 as list_cost,
+               coalesce(sum(b.quota_weeks), 0)::float8 as quota_weeks,
+               sum(b.api_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(b.sub_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_sub_cost,
+               ${costMode === "subscription" ? "bool_or(b.has_sub_cost)" : "bool_or(b.has_list)"} as priced,
+               bool_or(b.has_list) as list_priced
+             from base b
+             join dom d on d.requested_model = b.requested_model
+             group by b.requested_model, d.dom_provider
+           ) t
+         ), '[]'::json),
+         'byProvider', coalesce((
+           select json_agg(t) from (
+             select
+               provider_lower as provider,
+               coalesce(sum(ok_events), 0)::int as ok_reqs,
+               coalesce(sum(input_tokens + unclassified_tokens), 0)::float8 as input,
+               coalesce(sum(cache_read_tokens), 0)::float8 as cache_read,
+               coalesce(sum(cache_write_tokens), 0)::float8 as cache_write,
+               coalesce(sum(output_tokens), 0)::float8 as output,
+               coalesce(sum(reasoning_tokens), 0)::float8 as reasoning,
+               sum(${costCol})::float8 as cost,
+               sum(api_cost_usd)::float8 as list_cost,
+               coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
+               sum(api_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(sub_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_sub_cost
+             from base
+             group by provider_lower
+           ) t
+         ), '[]'::json),
+         'heatmap', coalesce((
+           select json_agg(t) from (
+             select
+               extract(isodow from local_ts)::int - 1 as weekday,
+               extract(hour from local_ts)::int as hour,
+               sum(total_tokens)::float8 as tokens,
+               coalesce(sum(ok_events), 0)::int as ok_reqs
+             from base
+             group by 1, 2
+             order by 1, 2
+           ) t
+         ), '[]'::json)
+       ) as data`,
+      [...periodRollup.params, tz],
     ),
+    // 6. Period failed request breakdowns in one compact scan.
     query(
       sql,
-      `select to_char((e.ts at time zone $${periodPerson.nextIdx})::date, 'YYYY-MM-DD') as day,
-              date_trunc('day', e.ts at time zone $${periodPerson.nextIdx}) at time zone $${periodPerson.nextIdx} as at,
-              ${REQUESTS}::int as requests,
-              ${FAILED_REQUESTS}::int as failed_requests,
-              ${TOKEN_SUMS},
-              sum(${costCol})::float8 as cost,
-              sum(e.api_cost_usd)::float8 as list_cost,
-              count(distinct e.thread_id)::int as threads,
-              count(distinct e.session_id) filter (where e.is_subagent)::int as subagents
-       from events_v e
-       ${periodPerson.where}
-       group by 1, 2
-       order by 1 asc`,
-      [...periodPerson.params, tz],
+      `with fb as materialized (
+         select
+           r.trace_id,
+           lower(r.provider) as provider,
+           r.requested_model as model,
+           r.has_ok,
+           (r.bucket_utc at time zone $${periodRollup.nextIdx}) as local_ts
+         from events_failed_trace_buckets r
+         ${periodRollup.where}
+       )
+       select json_build_object(
+         'summary', coalesce((select (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int from fb), 0),
+         'byDay', coalesce((
+           select json_agg(t) from (
+             select to_char(local_ts::date, 'YYYY-MM-DD') as day,
+                    (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byModel', coalesce((
+           select json_agg(t) from (
+             select model, (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byProvider', coalesce((
+           select json_agg(t) from (
+             select provider, (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json),
+         'byHeat', coalesce((
+           select json_agg(t) from (
+             select extract(isodow from local_ts)::int - 1 as weekday,
+                    extract(hour from local_ts)::int as hour,
+                    (count(distinct trace_id) - count(distinct trace_id) filter (where has_ok))::int as n
+             from fb group by 1, 2 having count(distinct trace_id) > count(distinct trace_id) filter (where has_ok)
+           ) t
+         ), '[]'::json)
+       ) as data`,
+      [...periodRollup.params, tz],
     ),
+    // 7. Period thread & subagent counts (summary + daily).
     query(
       sql,
-      `select e.requested_model as model,
-              case
-                when count(distinct lower(e.provider)) filter (where e.provider is not null) > 1 then 'mixed'
-                else coalesce(mode() within group (order by lower(e.provider)), 'unknown')
-              end as provider,
-              ${REQUESTS}::int as requests,
-              ${FAILED_REQUESTS}::int as failed_requests,
-              ${TOKEN_SUMS},
-              coalesce(sum(e.input_tokens + 0.1 * e.cache_read_tokens + 1.25 * e.cache_write_tokens + 5.0 * e.output_tokens + e.unclassified_tokens), 0)::float8 as eff_tokens,
-              sum(${costCol})::float8 as cost,
-              sum(e.api_cost_usd)::float8 as list_cost,
-              coalesce(sum(e.quota_weeks), 0)::float8 as quota_weeks,
-              sum(e.api_cost_usd) filter (where e.sub_cost_usd is not null and e.api_cost_usd is not null)::float8 as paired_api_cost,
-              sum(e.sub_cost_usd) filter (where e.sub_cost_usd is not null and e.api_cost_usd is not null)::float8 as paired_sub_cost,
-              ${costMode === "subscription" ? "bool_or(e.sub_cost_usd is not null)" : "bool_or(e.price_source is not null)"} as priced,
-              bool_or(e.price_source is not null) as list_priced
-       from events_v e
-       ${periodPerson.where}
-       group by e.requested_model`,
-      periodPerson.params,
+      `with tb as materialized (
+         select r.thread_id, (r.bucket_utc at time zone $${periodRollup.nextIdx})::date as local_day
+         from events_thread_buckets r
+         ${periodRollup.where}
+       ),
+       sb as materialized (
+         select r.session_id, (r.bucket_utc at time zone $${periodRollup.nextIdx})::date as local_day
+         from events_subagent_buckets r
+         ${periodRollup.where}
+       )
+       select json_build_object(
+         'summaryThreads', (select count(distinct thread_id)::int from tb),
+         'summarySubagents', (select count(distinct session_id)::int from sb),
+         'dailyThreads', coalesce((
+           select json_agg(t) from (
+             select to_char(local_day, 'YYYY-MM-DD') as day, count(distinct thread_id)::int as n
+             from tb group by 1
+           ) t
+         ), '[]'::json),
+         'dailySubagents', coalesce((
+           select json_agg(t) from (
+             select to_char(local_day, 'YYYY-MM-DD') as day, count(distinct session_id)::int as n
+             from sb group by 1
+           ) t
+         ), '[]'::json)
+       ) as data`,
+      [...periodRollup.params, tz],
     ),
-    query(
-      sql,
-      `select lower(e.provider) as provider,
-              ${REQUESTS}::int as requests,
-              ${TOKEN_SUMS},
-              sum(${costCol})::float8 as cost,
-              sum(e.api_cost_usd)::float8 as list_cost,
-              coalesce(sum(e.quota_weeks), 0)::float8 as quota_weeks,
-              sum(e.api_cost_usd) filter (where e.sub_cost_usd is not null and e.api_cost_usd is not null)::float8 as paired_api_cost,
-              sum(e.sub_cost_usd) filter (where e.sub_cost_usd is not null and e.api_cost_usd is not null)::float8 as paired_sub_cost
-       from events_v e
-       ${periodPerson.where ? `${periodPerson.where} and e.provider is not null` : `where e.provider is not null`}
-       group by lower(e.provider)`,
-      periodPerson.params,
-    ),
-    query(
-      sql,
-      `select extract(isodow from e.ts at time zone $${periodPerson.nextIdx})::int - 1 as weekday,
-              extract(hour from e.ts at time zone $${periodPerson.nextIdx})::int as hour,
-              sum(e.total_tokens)::float8 as tokens,
-              ${REQUESTS}::int as requests
-       from events e
-       ${periodPerson.where}
-       group by 1, 2
-       order by 1, 2`,
-      [...periodPerson.params, tz],
-    ),
+    // 8. Recent 30 events for this person in the period.
     costMode === "subscription"
       ? query(
           sql,
           `select e.ts, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd, e.is_subagent, e.failed
            from events e
-           ${periodPerson.where}
+           ${periodEvents.where}
            order by e.ts desc limit 30`,
-          periodPerson.params,
+          periodEvents.params,
         )
       : query(
           sql,
           `select e.ts, e.requested_model as model, e.total_tokens::float8 as tokens, e.api_cost_usd as cost_usd, e.is_subagent, e.failed
            from events_v e
-           ${periodPerson.where}
+           ${periodEvents.where}
            order by e.ts desc limit 30`,
-          periodPerson.params,
+          periodEvents.params,
         ),
+    // 9. Team totals for the selected period (for share-of-team comparison).
     query(
       sql,
-      `select ${REQUESTS}::int as requests,
-              coalesce(sum(e.total_tokens), 0)::float8 as tokens,
-              sum(${costCol})::float8 as cost
-       from events_v e
-       ${periodTeam.where}`,
+      `with ok as (
+         select coalesce(sum(r.ok_events), 0)::int as ok_reqs,
+                coalesce(sum(r.total_tokens), 0)::float8 as tokens,
+                sum(${costMode === "subscription" ? "r.sub_cost_usd" : ROLLUP_API_COST_SQL})::float8 as cost
+         from events_bucket_rollup r
+         left join model_pricing mp on mp.model = r.model
+         ${periodTeam.where}
+       ),
+       f as (
+         select coalesce((count(distinct r.trace_id) - count(distinct r.trace_id) filter (where r.has_ok))::int, 0) as failed_reqs
+         from events_failed_trace_buckets r
+         ${periodTeam.where}
+       )
+       select (ok.ok_reqs + f.failed_reqs)::int as requests, ok.tokens, ok.cost
+       from ok, f`,
       periodTeam.params,
     ),
   ]);
+
+  const allTimeData = asJson<AllTimeRollupPayload>(allTimeRollupRows[0]?.data);
+  const periodData = asJson<PeriodRollupPayload>(periodRollupRows[0]?.data);
+  const periodFailed = asJson<PeriodFailedPayload>(periodFailedRows[0]?.data);
+  const periodThreadSub = asJson<PeriodThreadSubPayload>(periodThreadSubRows[0]?.data);
+
+  const allTimeDayRows = allTimeData.days ?? [];
+  const monthRows = allTimeData.months ?? [];
+  const failedByMonth = new Map<string, number>(
+    allTimeFailedMonthRows.map((r) => [String(r.month), num(r.failed_reqs)]),
+  );
+  const threadsByMonth = new Map<string, number>(
+    allTimeMonthThreadRows.map((r) => [String(r.month), num(r.threads)]),
+  );
+  const subagentsByMonth = new Map<string, number>(
+    allTimeMonthSubagentRows.map((r) => [String(r.month), num(r.subagents)]),
+  );
+
+  const failedByDay = new Map<string, number>(periodFailed.byDay.map((r) => [String(r.day), num(r.n)]));
+  const failedByModel = new Map<string, number>(periodFailed.byModel.map((r) => [String(r.model), num(r.n)]));
+  const failedByProvider = new Map<string, number>(periodFailed.byProvider.map((r) => [String(r.provider), num(r.n)]));
+  const failedByHeat = new Map<string, number>(
+    periodFailed.byHeat.map((r) => [`${r.weekday}:${r.hour}`, num(r.n)]),
+  );
+  const threadsByDay = new Map<string, number>(periodThreadSub.dailyThreads.map((r) => [String(r.day), num(r.n)]));
+  const subagentsByDay = new Map<string, number>(periodThreadSub.dailySubagents.map((r) => [String(r.day), num(r.n)]));
+
+  const dailyRows = periodData.daily ?? [];
+  const modelRows = periodData.models ?? [];
+  const byProviderRows = periodData.byProvider ?? [];
+  const heatmapRows = periodData.heatmap ?? [];
 
   // ---- person all-time metadata
   const activeDaySet = new Set<string>();
@@ -481,34 +754,38 @@ export async function buildPersonDetail(
       daily = bucketRows.map((b) => {
         const day = String(b.day);
         const r = dailyMap.get(day);
+        const failedReqs = failedByDay.get(day) ?? 0;
+        const requests = num(r?.ok_reqs) + failedReqs;
         const tokens = tokenCounts(r);
         return {
           day,
           at: iso(b.at) ?? `${day}T00:00:00.000Z`,
-          requests: num(r?.requests),
-          failedRequests: num(r?.failed_requests),
+          requests,
+          failedRequests: failedReqs,
           tokens,
-          costUsd: costOf(num(r?.requests), r?.cost),
-          listCostUsd: costOf(num(r?.requests), r?.list_cost),
-          threads: num(r?.threads),
-          subagents: num(r?.subagents),
+          costUsd: costOf(requests, r?.cost),
+          listCostUsd: costOf(requests, r?.list_cost),
+          threads: threadsByDay.get(day) ?? 0,
+          subagents: subagentsByDay.get(day) ?? 0,
         };
       });
     } else {
       // Sparse fallback when timestamps span > 5 years so we never materialize hundreds of thousands of empty days.
       daily = dailyRows.map((r) => {
         const day = String(r.day);
+        const failedReqs = failedByDay.get(day) ?? 0;
+        const requests = num(r.ok_reqs) + failedReqs;
         const tokens = tokenCounts(r);
         return {
           day,
           at: iso(r.at) ?? `${day}T00:00:00.000Z`,
-          requests: num(r.requests),
-          failedRequests: num(r.failed_requests),
+          requests,
+          failedRequests: failedReqs,
           tokens,
-          costUsd: costOf(num(r.requests), r.cost),
-          listCostUsd: costOf(num(r.requests), r.list_cost),
-          threads: num(r.threads),
-          subagents: num(r.subagents),
+          costUsd: costOf(requests, r.cost),
+          listCostUsd: costOf(requests, r.list_cost),
+          threads: threadsByDay.get(day) ?? 0,
+          subagents: subagentsByDay.get(day) ?? 0,
         };
       });
     }
@@ -517,7 +794,8 @@ export async function buildPersonDetail(
   // ---- monthly history for this person
   const months: PersonMonthSummary[] = monthRows.map((r) => {
     const month = String(r.month);
-    const requests = num(r.requests);
+    const failedReqs = failedByMonth.get(month) ?? 0;
+    const requests = num(r.ok_reqs) + failedReqs;
     const tokens = tokenCounts(r);
     const costUsd = costOf(requests, r.cost);
     const listCostUsd = costOf(requests, r.list_cost);
@@ -526,14 +804,14 @@ export async function buildPersonDetail(
     const daysInPeriod = Math.max(activeDays, daysInMonthPeriod(month, today), maxDayNum);
     return {
       month,
-      requests: num(r.requests),
-      failedRequests: num(r.failed_requests),
+      requests,
+      failedRequests: failedReqs,
       tokens,
       costUsd,
       listCostUsd,
       quotaWeeks: num(r.quota_weeks),
-      threads: num(r.threads),
-      subagents: num(r.subagents),
+      threads: threadsByMonth.get(month) ?? 0,
+      subagents: subagentsByMonth.get(month) ?? 0,
       activeDays,
       daysInPeriod,
       avgDailyCostUsd: costUsd !== null && activeDays > 0 ? costUsd / activeDays : null,
@@ -542,30 +820,31 @@ export async function buildPersonDetail(
   });
 
   // ---- period summary
-  const sRow = summaryRows[0];
-  const sRequests = num(sRow?.requests);
+  const sRow = periodData.summary ?? undefined;
+  const sFailed = num(periodFailed.summary);
+  const sRequests = num(sRow?.ok_reqs) + sFailed;
   const sTokens = tokenCounts(sRow);
   const sCost = costOf(sRequests, sRow?.cost);
   const sListCost = costOf(sRequests, sRow?.list_cost);
   const sInputSide = sTokens.input + sTokens.cacheRead + sTokens.cacheWrite;
   const sActiveDays = num(sRow?.active_days);
   const sDaysInPeriod = Math.max(sActiveDays, spanDays);
-  const peakRow = peakHourRows[0];
+  const peakRow = periodData.peakHour ?? undefined;
   const peakHour = peakRow && num(peakRow.tokens) > 0 ? num(peakRow.hour) : null;
   const teamRequests = num(teamRows[0]?.requests);
   const teamTokens = num(teamRows[0]?.tokens);
   const teamCostUsd = costOf(teamRequests, teamRows[0]?.cost);
 
   const summary = {
-    requests: num(sRow?.requests),
-    failedRequests: num(sRow?.failed_requests),
+    requests: sRequests,
+    failedRequests: sFailed,
     tokens: sTokens,
     costUsd: sCost,
     listCostUsd: sListCost,
     quotaWeeks: num(sRow?.quota_weeks),
     subsidyMultiplier: subsidyOf(numOrNull(sRow?.paired_api_cost), numOrNull(sRow?.paired_sub_cost)),
-    threads: num(sRow?.threads),
-    subagents: num(sRow?.subagents),
+    threads: num(periodThreadSub.summaryThreads),
+    subagents: num(periodThreadSub.summarySubagents),
     subagentTokenShare: ratio(num(sRow?.subagent_tokens), sTokens.total),
     cacheHitRate: ratio(sTokens.cacheRead, sInputSide),
     activeDays: sActiveDays,
@@ -581,7 +860,8 @@ export async function buildPersonDetail(
   const models: PersonModelRow[] = modelRows
     .map((r) => {
       const model = String(r.model);
-      const requests = num(r.requests);
+      const failedReqs = failedByModel.get(model) ?? 0;
+      const requests = num(r.ok_reqs) + failedReqs;
       const tokens = tokenCounts(r);
       const priced = r.priced === true;
       const listPriced = r.list_priced === true;
@@ -591,8 +871,8 @@ export async function buildPersonDetail(
         model,
         displayName: displayModelName(model),
         provider: String(r.provider ?? "unknown"),
-        requests: num(r.requests),
-        failedRequests: num(r.failed_requests),
+        requests,
+        failedRequests: failedReqs,
         tokens,
         effectiveTokens: num(r.eff_tokens),
         costUsd,
@@ -615,10 +895,11 @@ export async function buildPersonDetail(
   // ---- per-provider breakdown
   const byProvider: PersonProviderRow[] = byProviderRows
     .map((r) => {
-      const requests = num(r.requests);
+      const provider = String(r.provider).toLowerCase();
+      const requests = num(r.ok_reqs) + (failedByProvider.get(provider) ?? 0);
       const tokens = tokenCounts(r);
       return {
-        provider: String(r.provider).toLowerCase(),
+        provider,
         requests,
         tokens,
         costUsd: costOf(requests, r.cost),
@@ -634,12 +915,16 @@ export async function buildPersonDetail(
         a.provider.localeCompare(b.provider),
     );
 
-  const heatmap: HeatCell[] = heatmapRows.map((r) => ({
-    weekday: num(r.weekday),
-    hour: num(r.hour),
-    tokens: num(r.tokens),
-    requests: num(r.requests),
-  }));
+  const heatmap: HeatCell[] = heatmapRows.map((r) => {
+    const weekday = num(r.weekday);
+    const hour = num(r.hour);
+    return {
+      weekday,
+      hour,
+      tokens: num(r.tokens),
+      requests: num(r.ok_reqs) + (failedByHeat.get(`${weekday}:${hour}`) ?? 0),
+    };
+  });
 
   const recent: LiveEvent[] = recentRows.map((r) => ({
     at: iso(r.ts) ?? now.toISOString(),
@@ -741,7 +1026,8 @@ export class PersonCache {
         });
       entry.inflight.catch(() => {});
     }
-    if (cached && age < this.ttlMs * 6) return cached;
+    const staleWindowMs = this.ttlMs > 0 ? Math.max(this.ttlMs * 20, 600_000) : 0;
+    if (cached && age < staleWindowMs) return cached;
     return await entry.inflight;
   }
 

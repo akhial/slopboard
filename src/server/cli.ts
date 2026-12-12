@@ -24,7 +24,9 @@ import {
   deleteSubscription,
   listSubscriptions,
   recomputeSubscriptionCosts,
+  setSubscriptionCancelled,
   setSubscriptionIgnored,
+  subscriptionEndsAtMs,
   syncQuotaHistory,
   upsertSubscription,
 } from "./subscriptions.ts";
@@ -54,6 +56,10 @@ const USAGE = `slopboard admin
                              Exclude an account from real spend ($0) and recompute.
   subscriptions unignore <provider> <account>
                              Include an ignored account in real spend again and recompute.
+  subscriptions cancel <provider> <account> [--at <iso-timestamp>]
+                             Record cancellation time (default: now); expires at cycle end.
+  subscriptions uncancel <provider> <account>
+                             Clear cancellation time for an account.
   subscriptions delete <provider> <account>
                              Remove an explicit subscription entry (falls back to plan defaults).
   subscriptions sync         Pull quota history from the proxy and recompute real spend now.
@@ -100,7 +106,7 @@ function needArgs(args: string[], n: number, usage: string): void {
   if (args.length !== n) throw new UsageError(`usage: ${usage}`);
 }
 
-const VALUE_OPTIONS = new Set(["--cost", "--billing-day", "--plan", "--note"]);
+const VALUE_OPTIONS = new Set(["--cost", "--billing-day", "--plan", "--note", "--at"]);
 
 function parseArgv(argv: string[]): { flags: Set<string>; options: Map<string, string>; positional: string[] } {
   const flags = new Set<string>();
@@ -290,8 +296,17 @@ async function run(argv: string[]): Promise<number> {
       }
       case "subscriptions list": {
         needArgs(args, 0, "subscriptions list");
-        const rows = await listSubscriptions(sql);
+        const nowMs = Date.now();
+        const rows = await listSubscriptions(sql, nowMs);
         const fmtMoney = (v: number | null) => (v === null ? "-" : `$${v.toFixed(2)}`);
+        const fmtStatus = (r: (typeof rows)[number]) => {
+          if (r.ignored) return "ignored";
+          if (r.endsAt !== null) {
+            const endDate = r.endsAt.slice(0, 10);
+            return nowMs >= Date.parse(r.endsAt) ? `expired ${endDate}` : `cancels ${endDate}`;
+          }
+          return r.configured ? "configured" : r.monthlyCostUsd !== null ? "auto" : "unpriced";
+        };
         table(
           ["PROVIDER", "ACCOUNT", "PLAN", "COST/MO", "BILL DAY", "CYCLE WKS", "$/WEEK", "EVENTS", "REAL SPEND", "STATUS"],
           rows.map((r) => [
@@ -304,7 +319,7 @@ async function run(argv: string[]): Promise<number> {
             r.currentCycle ? fmtMoney(r.currentCycle.costPerWeek) : "-",
             String(r.events),
             fmtMoney(r.subCostUsd),
-            r.ignored ? "ignored" : r.configured ? "configured" : r.monthlyCostUsd !== null ? "auto" : "unpriced",
+            fmtStatus(r),
           ]),
         );
         return 0;
@@ -363,6 +378,29 @@ async function run(argv: string[]): Promise<number> {
         const res = await recomputeSubscriptionCosts(sql);
         const label = sub.monthly_cost_usd !== null ? `$${sub.monthly_cost_usd.toFixed(2)}/mo` : "auto plan default";
         out(`Included ${sub.provider} ${sub.source} (${label}). Recomputed ${res.eventsUpdated} event(s).`);
+        return 0;
+      }
+      case "subscriptions cancel": {
+        needArgs(args, 2, "subscriptions cancel <provider> <account> [--at <iso-timestamp>]");
+        const atRaw = options.get("--at");
+        const cancelledAt = atRaw !== undefined ? new Date(atRaw) : new Date();
+        if (Number.isNaN(cancelledAt.getTime())) {
+          throw new UsageError(`--at must be a valid timestamp, got "${atRaw}"`);
+        }
+        const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, cancelledAt);
+        const res = await recomputeSubscriptionCosts(sql);
+        const endsAtMs = subscriptionEndsAtMs(cancelledAt.getTime(), sub.billing_day);
+        const endsLabel = endsAtMs !== null ? ` (ends ${new Date(endsAtMs).toISOString().slice(0, 10)})` : "";
+        out(
+          `Cancelled ${sub.provider} ${sub.source} at ${cancelledAt.toISOString()}${endsLabel}. Recomputed ${res.eventsUpdated} event(s).`,
+        );
+        return 0;
+      }
+      case "subscriptions uncancel": {
+        needArgs(args, 2, "subscriptions uncancel <provider> <account>");
+        const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, null);
+        const res = await recomputeSubscriptionCosts(sql);
+        out(`Uncancelled ${sub.provider} ${sub.source}. Recomputed ${res.eventsUpdated} event(s).`);
         return 0;
       }
       case "subscriptions delete": {
