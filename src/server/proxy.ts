@@ -4,6 +4,26 @@
 const QUEUE_PATH = "/v8/management/observability/usage/queue";
 const API_KEYS_PATH = "/v8/management/config/access/api-keys";
 const QUOTA_HISTORY_PATH = "/v8/management/quota/history";
+const CREDENTIALS_PATH = "/v8/management/credentials";
+const CREDENTIAL_FIELDS_PATH = "/v8/management/credentials/fields";
+
+export interface QuotaHistoryRouting {
+  deadline?: number;
+  session_limited?: boolean;
+  session_share?: number;
+  drain?: number;
+  subscription_ends_at?: number;
+}
+
+export interface ProxyCredential {
+  id: string;
+  name: string;
+  provider: string;
+  email?: string;
+  label?: string;
+  runtime_only?: boolean;
+  subscription_ends_at?: string | null;
+}
 
 export interface QuotaHistoryWindowSeries {
   id: string;
@@ -24,6 +44,7 @@ export interface QuotaHistoryAccount {
   /** [t_ms, plan] oldest first */
   plans?: [number, string][];
   windows: QuotaHistoryWindowSeries[];
+  routing?: QuotaHistoryRouting;
 }
 
 export interface QuotaHistoryResponse {
@@ -134,6 +155,33 @@ export class ProxyClient {
       throw new ProxyError("quota history: unexpected response shape", res.status);
     }
     return body as QuotaHistoryResponse;
+  }
+
+  /** Lists live credentials registered on the proxy. */
+  async listCredentials(): Promise<ProxyCredential[]> {
+    const res = await this.request(CREDENTIALS_PATH);
+    if (!res.ok) await ProxyClient.fail(res, "list credentials");
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch (error) {
+      throw new ProxyError(`list credentials: unreadable response: ${(error as Error).message}`, res.status);
+    }
+    const files = typeof body === "object" && body !== null ? (body as { files?: unknown }).files : undefined;
+    if (!Array.isArray(files)) {
+      throw new ProxyError("list credentials: unexpected response shape", res.status);
+    }
+    return files as ProxyCredential[];
+  }
+
+  /** Updates arbitrary metadata fields on a file-backed credential (`null` clears the field value). */
+  async patchCredentialFields(name: string, fields: Record<string, unknown>): Promise<void> {
+    const res = await this.request(CREDENTIAL_FIELDS_PATH, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, ...fields }),
+    });
+    if (!res.ok) await ProxyClient.fail(res, "patch credential fields");
   }
 
   /** The client API keys the proxy accepts. */

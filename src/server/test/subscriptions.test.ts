@@ -22,6 +22,7 @@ import {
   subscriptionEndsAtMs,
   SubscriptionSyncEngine,
   syncQuotaHistory,
+  syncSubscriptionEndDatesToProxy,
   upsertSubscription,
   weightsWithinTolerance,
   type AttrEvent,
@@ -1426,5 +1427,84 @@ describe("end-to-end subscription sync, board and CLI", () => {
       select event_id, sub_cost_usd::float8 as sub_cost_usd from events where event_id in ('cancel-hist-1', 'cancel-hist-2', 'cancel-post-1') order by event_id`;
     expect(afterRows.find((r) => r.event_id === "cancel-hist-2")!.sub_cost_usd).toBeCloseTo(beforeRows[1]!.sub_cost_usd, 10);
     expect(afterRows.find((r) => r.event_id === "cancel-post-1")!.sub_cost_usd).toBe(0);
+  });
+
+  test("syncSubscriptionEndDatesToProxy patches by ID, preserves unmanaged credentials, clears failed uncancels via live credential state, and scopes onlyAccounts", async () => {
+    const fake = new FakeProxy();
+    try {
+      const client = new ProxyClient(fake.url, fake.managementKey);
+      const cancelledAt = new Date("2026-12-11T22:00:00.000Z");
+      const wantIso = "2026-12-15T00:00:00.000Z";
+
+      await upsertSubscription(db.sql, {
+        provider: "claude",
+        source: "edu.appdev@example.com",
+        monthlyCostUsd: 200,
+        billingDay: 15,
+        plan: "max20",
+      });
+      await setSubscriptionCancelled(db.sql, "claude", "edu.appdev@example.com", cancelledAt);
+
+      await upsertSubscription(db.sql, {
+        provider: "claude",
+        source: "other-cancelled@example.com",
+        monthlyCostUsd: 200,
+        billingDay: 18,
+        plan: "max20",
+      });
+      await setSubscriptionCancelled(db.sql, "claude", "other-cancelled@example.com", cancelledAt);
+
+      fake.credentials = [
+        // Distinct ID vs basename filename: must patch by unique id ("sub/shared.json").
+        { id: "sub/shared.json", name: "shared.json", provider: "claude", email: "edu.appdev@example.com" },
+        { id: "other/shared.json", name: "shared.json", provider: "claude", email: "other-cancelled@example.com" },
+        // Unmanaged credential with its own externally-set subscription_ends_at: must NOT be cleared.
+        {
+          id: "external.json",
+          name: "external.json",
+          provider: "claude",
+          email: "unmanaged@example.com",
+          subscription_ends_at: "2026-12-20T00:00:00.000Z",
+        },
+        { id: "config-key", name: "config-key", provider: "claude", email: "edu.appdev@example.com", runtime_only: true },
+      ];
+
+      // 1. Targeted CLI sync (`onlyAccounts`) touches ONLY edu.appdev, never other-cancelled or unmanaged.
+      const rOnly = await syncSubscriptionEndDatesToProxy(db.sql, client, {
+        onlyAccounts: [{ provider: "claude", source: "edu.appdev@example.com" }],
+      });
+      expect(rOnly.errors).toEqual([]);
+      expect(rOnly.checked).toBe(1);
+      expect(rOnly.updated).toBe(1);
+      expect(fake.credentialPatches).toEqual([{ name: "sub/shared.json", subscription_ends_at: wantIso }]);
+
+      // 2. Full daemon sync patches other-cancelled and leaves unmanaged untouched.
+      fake.credentials[0]!.subscription_ends_at = wantIso;
+      const rFull = await syncSubscriptionEndDatesToProxy(db.sql, client);
+      expect(rFull.errors).toEqual([]);
+      expect(rFull.checked).toBe(2);
+      expect(rFull.updated).toBe(1);
+      expect(fake.credentialPatches[1]).toEqual({
+        name: "other/shared.json",
+        subscription_ends_at: "2026-12-18T00:00:00.000Z",
+      });
+
+      // 3. Uncancel in DB without historyAccounts and with fresh (empty) knownPushed (simulating restart after failed clear):
+      //    live credential listing still reports subscription_ends_at, so daemon reliably clears it!
+      await setSubscriptionCancelled(db.sql, "claude", "edu.appdev@example.com", null);
+      fake.credentials[1]!.subscription_ends_at = "2026-12-18T00:00:00.000Z";
+      const rClear = await syncSubscriptionEndDatesToProxy(db.sql, client);
+      expect(rClear.errors).toEqual([]);
+      expect(rClear.updated).toBe(1);
+      expect(fake.credentialPatches[2]).toEqual({ name: "sub/shared.json", subscription_ends_at: null });
+
+      // Once cleared on proxy, subsequent sync is a no-op.
+      delete fake.credentials[0]!.subscription_ends_at;
+      const rNoop = await syncSubscriptionEndDatesToProxy(db.sql, client);
+      expect(rNoop.updated).toBe(0);
+      expect(fake.credentialPatches).toHaveLength(3);
+    } finally {
+      await fake.stop();
+    }
   });
 });

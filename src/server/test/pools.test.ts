@@ -301,4 +301,89 @@ describe("buildPoolStatuses", () => {
     expect(afterPools[0]!.capacity).toBe(100);
     expect(afterPools[0]!.remaining).toBeCloseTo(60, 1);
   });
+
+  test("drains an expiring cancelled account ahead of later-resetting accounts in pool projection", () => {
+    const now = Date.parse("2026-12-14T00:00:00.000Z");
+    const cancelledAt = Date.parse("2026-12-11T22:00:00.000Z");
+    const dec15 = Date.parse("2026-12-15T00:00:00.000Z"); // 24h from now
+    const dec17Reset = Date.parse("2026-12-17T00:00:00.000Z"); // 72h from now
+    const dec18Reset = Date.parse("2026-12-18T00:00:00.000Z"); // 96h from now
+
+    // Cancelled account has 40% remaining (weekly reset Dec 18, billing ends Dec 15 in 24h).
+    // Active account has 100% remaining and burned 2%/h in the last hour (weekly reset Dec 17).
+    // At 2%/h over 24h (= 48% total burn), deadline-ordered projection drains all 40% of the
+    // cancelled account BEFORE Dec 15 (no 40% wasted cliff at Dec 15).
+    const pools = buildPoolStatuses(
+      [
+        {
+          provider: "claude",
+          source: "expiring",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 15,
+          cancelledAtMs: cancelledAt,
+          samples: [
+            { tsMs: now - 1 * HOUR, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
+            { tsMs: now - 5 * MIN, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
+          ],
+        },
+        {
+          provider: "claude",
+          source: "active",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 26,
+          samples: [
+            { tsMs: now - 1 * HOUR, usedPct: 10, resetAtMs: dec17Reset, plan: "max20" },
+            { tsMs: now - 5 * MIN, usedPct: 11.833, resetAtMs: dec17Reset, plan: "max20" },
+          ],
+        },
+      ],
+      now,
+    );
+
+    expect(pools).toHaveLength(1);
+    const projected = pools[0]!.projected;
+    // There should be NO downward cliff at Dec 15 00:00Z because the cancelled account emptied first (~20h).
+    const atDec15 = projected.filter((p) => p.at === new Date(dec15).toISOString());
+    if (atDec15.length >= 2) {
+      expect(Math.abs(atDec15[0]!.remaining - atDec15[atDec15.length - 1]!.remaining)).toBeLessThan(0.5);
+    }
+
+    // Even when an active account resets only 30 minutes later than expiry (inside 1h),
+    // the idle expiring account still takes burn first instead of losing to the active account's 1h share.
+    const dec15Plus30m = dec15 + 30 * MIN;
+    const tightPools = buildPoolStatuses(
+      [
+        {
+          provider: "claude",
+          source: "expiring-idle",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 15,
+          cancelledAtMs: cancelledAt,
+          samples: [
+            { tsMs: now - 1 * HOUR, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
+            { tsMs: now - 5 * MIN, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
+          ],
+        },
+        {
+          provider: "claude",
+          source: "active-30m-later",
+          explicitPlan: "max20",
+          ignored: false,
+          billingDay: 26,
+          samples: [
+            { tsMs: now - 1 * HOUR, usedPct: 10, resetAtMs: dec15Plus30m, plan: "max20" },
+            { tsMs: now - 5 * MIN, usedPct: 11.833, resetAtMs: dec15Plus30m, plan: "max20" },
+          ],
+        },
+      ],
+      now,
+    );
+    const tightAtDec15 = tightPools[0]!.projected.filter((p) => p.at === new Date(dec15).toISOString());
+    if (tightAtDec15.length >= 2) {
+      expect(Math.abs(tightAtDec15[0]!.remaining - tightAtDec15[tightAtDec15.length - 1]!.remaining)).toBeLessThan(0.5);
+    }
+  });
 });

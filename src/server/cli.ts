@@ -28,6 +28,7 @@ import {
   setSubscriptionIgnored,
   subscriptionEndsAtMs,
   syncQuotaHistory,
+  syncSubscriptionEndDatesToProxy,
   upsertSubscription,
 } from "./subscriptions.ts";
 
@@ -147,6 +148,18 @@ async function run(argv: string[]): Promise<number> {
     if (!config.proxyUrl) throw new UsageError("PROXY_URL is not set");
     if (!config.proxyManagementKey) throw new UsageError("PROXY_MANAGEMENT_KEY is not set");
     return new ProxyClient(config.proxyUrl, config.proxyManagementKey);
+  };
+  const maybeSyncEndDatesToProxy = async (
+    onlyAccounts: readonly { provider: string; source: string }[],
+  ): Promise<void> => {
+    if (!config.proxyUrl || !config.proxyManagementKey) return;
+    try {
+      const res = await syncSubscriptionEndDatesToProxy(sql, proxy(), { onlyAccounts });
+      if (res.updated > 0) out(`Synced subscription_ends_at to proxy for ${res.updated} credential(s).`);
+      for (const msg of res.errors) err(`warning: proxy sync failed for ${msg}`);
+    } catch (error) {
+      err(`warning: could not sync subscription_ends_at to proxy: ${(error as Error).message}`);
+    }
   };
 
   try {
@@ -363,6 +376,7 @@ async function run(argv: string[]): Promise<number> {
             (sub.billing_day ? `, billing day ${sub.billing_day}` : "") +
             `. Recomputed ${res.eventsUpdated} event(s).`,
         );
+        await maybeSyncEndDatesToProxy([{ provider: sub.provider, source: sub.source }]);
         return 0;
       }
       case "subscriptions ignore": {
@@ -394,6 +408,7 @@ async function run(argv: string[]): Promise<number> {
         out(
           `Cancelled ${sub.provider} ${sub.source} at ${cancelledAt.toISOString()}${endsLabel}. Recomputed ${res.eventsUpdated} event(s).`,
         );
+        await maybeSyncEndDatesToProxy([{ provider: sub.provider, source: sub.source }]);
         return 0;
       }
       case "subscriptions uncancel": {
@@ -401,6 +416,7 @@ async function run(argv: string[]): Promise<number> {
         const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, null);
         const res = await recomputeSubscriptionCosts(sql);
         out(`Uncancelled ${sub.provider} ${sub.source}. Recomputed ${res.eventsUpdated} event(s).`);
+        await maybeSyncEndDatesToProxy([{ provider: sub.provider, source: sub.source }]);
         return 0;
       }
       case "subscriptions delete": {
@@ -411,11 +427,13 @@ async function run(argv: string[]): Promise<number> {
           (gone ? `Removed explicit subscription for ${args[0]} ${args[1]}.` : `No explicit subscription for ${args[0]} ${args[1]}.`) +
             ` Recomputed ${res.eventsUpdated} event(s).`,
         );
+        if (gone) await maybeSyncEndDatesToProxy([{ provider: args[0]!, source: args[1]! }]);
         return 0;
       }
       case "subscriptions sync": {
         needArgs(args, 0, "subscriptions sync");
-        const synced = await syncQuotaHistory(sql, proxy());
+        const client = proxy();
+        const synced = await syncQuotaHistory(sql, client);
         const res = await recomputeSubscriptionCosts(sql);
         if (!synced.enabled) {
           out(`Proxy quota history is disabled. Recomputed ${res.eventsUpdated} event(s) from stored data.`);
@@ -424,6 +442,13 @@ async function run(argv: string[]): Promise<number> {
             `Synced ${synced.samplesStored} quota samples across ${synced.accounts} accounts. Recomputed ${res.eventsUpdated} / ${res.eventsChecked} event(s).`,
           );
         }
+        const endSync = await syncSubscriptionEndDatesToProxy(sql, client, {
+          historyAccounts: synced.historyAccounts,
+        });
+        if (endSync.updated > 0) {
+          out(`Synced subscription_ends_at to proxy for ${endSync.updated} credential(s).`);
+        }
+        for (const msg of endSync.errors) err(`warning: proxy sync failed for ${msg}`);
         return 0;
       }
       case "subscriptions recompute": {

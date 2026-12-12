@@ -9,7 +9,7 @@
 
 import type { Server } from "bun";
 import { createHash } from "node:crypto";
-import type { QuotaHistoryResponse } from "../proxy.ts";
+import type { ProxyCredential, QuotaHistoryResponse } from "../proxy.ts";
 
 export class FakeProxy {
   queue: unknown[] = [];
@@ -17,6 +17,10 @@ export class FakeProxy {
   apiKeys: string[] | null = [];
   /** Quota history served at GET /v8/management/quota/history. Null returns 404. */
   quotaHistory: QuotaHistoryResponse | null = { enabled: false, now: Date.now(), poll_interval_seconds: 600, accounts: [] };
+  /** Credentials served at GET /v8/management/credentials. */
+  credentials: ProxyCredential[] = [];
+  /** Every PATCH sent to /v8/management/credentials/fields. */
+  credentialPatches: Record<string, unknown>[] = [];
   /** Requests that arrived without the right management key. */
   authFailures = 0;
   /** Every list a client wrote. */
@@ -95,6 +99,24 @@ export class FakeProxy {
     if (url.pathname === "/v8/management/quota/history" && req.method === "GET") {
       if (this.quotaHistory === null) return Response.json({ error: "not_found" }, { status: 404 });
       return Response.json(this.quotaHistory);
+    }
+
+    if (url.pathname === "/v8/management/credentials" && req.method === "GET") {
+      return Response.json({ observed_at: new Date().toISOString(), files: this.credentials });
+    }
+
+    if (url.pathname === "/v8/management/credentials/fields" && req.method === "PATCH") {
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return Response.json({ error: "invalid_json" }, { status: 400 });
+      }
+      if (typeof body !== "object" || body === null || typeof (body as { name?: unknown }).name !== "string") {
+        return Response.json({ error: "name is required" }, { status: 400 });
+      }
+      this.credentialPatches.push(body as Record<string, unknown>);
+      return Response.json({ status: "ok" });
     }
 
     if (url.pathname === "/v8/management/config/access/api-keys") {

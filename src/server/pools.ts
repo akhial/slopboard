@@ -287,8 +287,21 @@ function projectPool(
     const nonEmpty = sim.filter((a) => a.weight > 0 && a.remaining > EPSILON);
     const ownRate = new Map<SimAccount, number>();
     if (rate > 0 && nonEmpty.length > 0) {
-      const withShare = nonEmpty.filter((a) => a.share > 0);
-      const carriers = withShare.length > 0 ? withShare : nonEmpty;
+      // Mirror CLIProxyAPI's weekly-reset router: send burn to the account(s) whose
+      // quota expires soonest (min of next weekly reset and cancelled billing end),
+      // splitting only genuine deadline ties (within RESET_MERGE_MS jitter).
+      const deadlineOf = (a: SimAccount): number | null => {
+        if (a.nextReset !== null && a.endsAt !== null) return Math.min(a.nextReset, a.endsAt);
+        return a.endsAt ?? a.nextReset;
+      };
+      const withDeadline = nonEmpty.filter((a) => deadlineOf(a) !== null);
+      let pool = nonEmpty;
+      if (withDeadline.length > 0) {
+        const earliest = Math.min(...withDeadline.map((a) => deadlineOf(a) as number));
+        pool = withDeadline.filter((a) => (deadlineOf(a) as number) <= earliest + RESET_MERGE_MS);
+      }
+      const withShare = pool.filter((a) => a.share > 0);
+      const carriers = withShare.length > 0 ? withShare : pool;
       const total = carriers.reduce((s, a) => s + (withShare.length > 0 ? a.share : a.weight), 0);
       if (total > 0) {
         for (const a of carriers) {

@@ -15,7 +15,7 @@
 //      `events` so board queries and POST /api/sql stay fast and consistent.
 
 import { getMeta, num, numOrNull, setMeta, type Db } from "./db.ts";
-import type { ProxyClient, QuotaHistoryResponse } from "./proxy.ts";
+import type { ProxyClient, QuotaHistoryAccount, QuotaHistoryResponse } from "./proxy.ts";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -1452,6 +1452,13 @@ export interface QuotaSyncResult {
   accounts: number;
   samplesStored: number;
   touchedAccounts?: { provider: string; source: string }[];
+  historyAccounts?: QuotaHistoryAccount[];
+}
+
+export interface EndDateSyncResult {
+  checked: number;
+  updated: number;
+  errors: string[];
 }
 
 /**
@@ -1560,7 +1567,177 @@ export async function syncQuotaHistory(sql: Db, proxy: ProxyClient): Promise<Quo
   }
 
   await setMeta(sql, LAST_SYNC_KEY, new Date(nowMs).toISOString());
-  return { enabled: true, accounts: history.accounts.length, samplesStored: stored, touchedAccounts: [...touched.values()] };
+  return {
+    enabled: true,
+    accounts: history.accounts.length,
+    samplesStored: stored,
+    touchedAccounts: [...touched.values()],
+    historyAccounts: history.accounts,
+  };
+}
+
+/**
+ * Reconciles cancelled subscription end instants (`subscription_ends_at`) from
+ * Slopboard's `subscriptions` table onto live file-backed credentials in
+ * CLIProxyAPI via `PATCH /v8/management/credentials/fields`.
+ *
+ * Only accounts managed by a row in `subscriptions` (or explicitly named in
+ * `onlyAccounts`, e.g. right after `subscriptions delete`) are reconciled, so
+ * externally managed credentials are never cleared. When `onlyAccounts` is set,
+ * reconciliation is restricted strictly to those accounts.
+ *
+ * Current proxy state is read from `GET /v8/management/credentials`
+ * (`subscription_ends_at`, authoritative for active and idle credentials alike),
+ * with fallback to `historyAccounts[].routing.subscription_ends_at` and
+ * `knownPushed` for older proxies. Credentials are targeted and cached by their
+ * unique `cred.id` (falling back to `cred.name`).
+ */
+export async function syncSubscriptionEndDatesToProxy(
+  sql: Db,
+  proxy: ProxyClient,
+  opts?: {
+    historyAccounts?: readonly QuotaHistoryAccount[];
+    knownPushed?: Map<string, number | null>;
+    onlyAccounts?: readonly { provider: string; source: string }[];
+  },
+): Promise<EndDateSyncResult> {
+  const credentials = await proxy.listCredentials();
+  const fileCredentials = credentials.filter((c) => c && !c.runtime_only);
+  if (fileCredentials.length === 0) {
+    return { checked: 0, updated: 0, errors: [] };
+  }
+
+  const onlySet = opts?.onlyAccounts
+    ? new Set(
+        opts.onlyAccounts
+          .map((a) => {
+            const p = a.provider.trim().toLowerCase();
+            const s = a.source.trim();
+            return p && s ? accountKey(p, s) : "";
+          })
+          .filter(Boolean),
+      )
+    : null;
+
+  const subRows = await sql<Record<string, unknown>[]>`
+    select provider, source, billing_day, cancelled_at, updated_at
+    from subscriptions`;
+
+  const managedAccounts = new Set<string>();
+  const cancelledRows: Record<string, unknown>[] = [];
+  for (const r of subRows) {
+    const key = accountKey(String(r.provider).toLowerCase(), String(r.source));
+    managedAccounts.add(key);
+    if (r.cancelled_at !== null && r.cancelled_at !== undefined) {
+      cancelledRows.push(r);
+    }
+  }
+
+  const desiredByAccount = new Map<string, number | null>();
+  if (cancelledRows.length > 0) {
+    const sampleRows = await sql<Record<string, unknown>[]>`
+      select qs.provider, qs.source, qs.ts, qs.used_pct, qs.reset_at, qs.plan
+      from quota_samples qs
+      join subscriptions s
+        on lower(qs.provider) = lower(s.provider)
+       and qs.source = s.source
+      where qs.window_id = ${SEVEN_DAY_WINDOW}
+        and s.cancelled_at is not null
+      order by qs.provider, qs.source, qs.ts`;
+
+    const samplesByAccount = new Map<string, QuotaPoint[]>();
+    for (const r of sampleRows) {
+      const key = accountKey(String(r.provider).toLowerCase(), String(r.source));
+      let list = samplesByAccount.get(key);
+      if (!list) samplesByAccount.set(key, (list = []));
+      list.push({
+        tsMs: toMs(r.ts),
+        usedPct: num(r.used_pct),
+        resetAtMs: toMsOrNull(r.reset_at),
+        plan: r.plan ? String(r.plan) : null,
+      });
+    }
+
+    for (const r of cancelledRows) {
+      const provider = String(r.provider).toLowerCase();
+      const source = String(r.source);
+      const key = accountKey(provider, source);
+      const cancelledAtMs = toMsOrNull(r.cancelled_at);
+      const explicitBillingDay = r.billing_day === null ? null : num(r.billing_day);
+      const updatedAtMs = toMsOrNull(r.updated_at);
+      const segments = extractTierSegments(samplesByAccount.get(key) ?? [], provider);
+      const { billingDay } = resolveEffectiveBillingDay(explicitBillingDay, updatedAtMs, segments);
+      desiredByAccount.set(key, subscriptionEndsAtMs(cancelledAtMs, billingDay));
+    }
+  }
+
+  const historyByAuthId = new Map<string, QuotaHistoryAccount>();
+  const historyByFileName = new Map<string, QuotaHistoryAccount>();
+  for (const acc of opts?.historyAccounts ?? []) {
+    if (acc.auth_id) historyByAuthId.set(acc.auth_id.trim(), acc);
+    if (acc.file_name) historyByFileName.set(acc.file_name.trim(), acc);
+  }
+
+  let checked = 0;
+  let updated = 0;
+  const errors: string[] = [];
+  for (const cred of fileCredentials) {
+    const provider = cred.provider?.trim().toLowerCase() ?? "";
+    const source = (cred.email || cred.label || cred.id || "").trim();
+    const targetName = (cred.id || cred.name || "").trim();
+    if (!provider || !source || !targetName) continue;
+
+    const key = accountKey(provider, source);
+    if (onlySet !== null) {
+      if (!onlySet.has(key)) continue;
+    } else if (!managedAccounts.has(key)) {
+      continue;
+    }
+    checked++;
+
+    const desired = desiredByAccount.get(key) ?? null;
+
+    // Prefer the authoritative live credential field (present even when idle or
+    // quota history is disabled), falling back to history routing and local cache.
+    let current: number | null | undefined;
+    if (Object.prototype.hasOwnProperty.call(cred, "subscription_ends_at")) {
+      const raw = cred.subscription_ends_at;
+      const parsed = typeof raw === "string" && raw.trim() !== "" ? Date.parse(raw) : Number.NaN;
+      current = Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+      opts?.knownPushed?.set(targetName, current);
+    } else {
+      const historyEntry =
+        (cred.id ? historyByAuthId.get(cred.id.trim()) : undefined) ??
+        (cred.name ? historyByFileName.get(cred.name.trim()) : undefined);
+      if (historyEntry?.routing !== undefined) {
+        const raw = historyEntry.routing.subscription_ends_at;
+        current = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null;
+        opts?.knownPushed?.set(targetName, current);
+      } else if (opts?.knownPushed?.has(targetName)) {
+        current = opts.knownPushed.get(targetName);
+      }
+    }
+
+    const targeted = onlySet !== null;
+    const needsPatch = targeted
+      ? current === undefined || current !== desired
+      : current !== undefined
+        ? current !== desired
+        : desired !== null;
+    if (!needsPatch) continue;
+
+    try {
+      await proxy.patchCredentialFields(targetName, {
+        subscription_ends_at: desired !== null ? new Date(desired).toISOString() : null,
+      });
+      opts?.knownPushed?.set(targetName, desired);
+      updated++;
+    } catch (error) {
+      errors.push(`${targetName}: ${(error as Error).message}`);
+    }
+  }
+
+  return { checked, updated, errors };
 }
 
 export interface SubscriptionRow {
@@ -2968,6 +3145,7 @@ export function scheduleSubscriptionSync(
   let stopped = false;
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
   const dirtyAccounts = new Map<string, { provider: string; source: string }>();
+  const knownPushedEndsAt = new Map<string, number | null>();
 
   const queueAccounts = (accounts?: readonly { provider: string; source: string }[]) => {
     if (!accounts) return;
@@ -2994,6 +3172,20 @@ export function scheduleSubscriptionSync(
           touchedByProxy = synced.touchedAccounts ?? [];
           await engine.refreshAccountSamples(touchedByProxy);
           queueAccounts(touchedByProxy);
+        }
+        try {
+          const endSync = await syncSubscriptionEndDatesToProxy(sql, proxy, {
+            historyAccounts: synced.historyAccounts,
+            knownPushed: knownPushedEndsAt,
+          });
+          if (endSync.updated > 0) {
+            log(`synced subscription_ends_at to proxy for ${endSync.updated} credential(s)`);
+          }
+          for (const msg of endSync.errors) {
+            log(`subscription_ends_at sync error: ${msg}`);
+          }
+        } catch (error) {
+          log(`subscription_ends_at sync failed: ${(error as Error).message}`);
         }
       }
       const batch = [...dirtyAccounts.values()];
