@@ -138,6 +138,7 @@ describe("buildPoolStatuses", () => {
     const claude = pools[0]!;
     expect(claude.provider).toBe("claude");
     expect(claude.accounts).toBe(7);
+    expect(claude.accountRemainingPct).toEqual([0, 0, 0, 0, 9, 100, 0]);
     expect(claude.capacity).toBe(560);
     // 9% from m5 + 50% from max5 = 59%
     expect(claude.remaining).toBeCloseTo(59, 1);
@@ -176,6 +177,7 @@ describe("buildPoolStatuses", () => {
     expect(pools).toHaveLength(1);
     const ag = pools[0]!;
     expect(ag.capacity).toBe(100);
+    expect(ag.accountRemainingPct).toEqual([63.6]);
     expect(ag.remaining).toBeCloseTo(63.6, 1);
     // True burn over the last 1h is ~0.4% over 58m = ~0.41%/h, NOT ~38%/h!
     expect(ag.burnPerHour).toBeGreaterThan(0.3);
@@ -220,6 +222,7 @@ describe("buildPoolStatuses", () => {
     expect(pools).toHaveLength(1);
     expect(pools[0]!.provider).toBe("codex");
     expect(pools[0]!.accounts).toBe(1);
+    expect(pools[0]!.accountRemainingPct).toEqual([54]);
     expect(pools[0]!.capacity).toBe(100);
     expect(pools[0]!.remaining).toBeCloseTo(54, 1);
   });

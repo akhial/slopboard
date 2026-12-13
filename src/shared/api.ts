@@ -210,6 +210,8 @@ export interface PoolStatus {
   provider: string;
   /** Active non-ignored accounts contributing to this pool. */
   accounts: number;
+  /** Available weekly quota per active account (0..100), before plan weighting. */
+  accountRemainingPct: number[];
   /** Pool percent currently available (weighted by plan tier; max tier = 100%). */
   remaining: number;
   /** Full pool capacity in pool-percent units (e.g. 560 for 5x Max20 + 1x Max5 + 1x Pro). */

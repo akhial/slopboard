@@ -109,20 +109,28 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
             </svg>
           )}
           <div className="u-trace-readout u-caption" role="status">
-            {current && active !== null ? (
+            {current && active !== null && (
               <>
                 {active >= pool.recorded.length ? "Projected" : "Recorded"} · {clock.dayTime(current.at)} ·{" "}
                 <strong>{Math.round(current.remaining)}%</strong>
-              </>
-            ) : (
-              <>
-                <span>Recorded</span>
-                <span>Projected</span>
               </>
             )}
           </div>
         </div>
       )}
+      <div className="u-account-quotas">
+        {pool.accountRemainingPct.map((remaining, i) => {
+          const label = `${providerLabel(pool.provider)} account ${i + 1} weekly quota available`;
+          return (
+            <div key={i} role="meter" aria-label={label} aria-valuenow={remaining} title={`${label}: ${remaining}%`}>
+              <i>
+                <i style={{ width: `${remaining}%` }} />
+              </i>
+              {pct(remaining / 100)}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

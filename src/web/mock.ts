@@ -1235,13 +1235,13 @@ export function mockBoard(
 
   const makeMockPool = (
     provider: string,
-    accounts: number,
-    remaining: number,
-    capacity: number,
+    accountRemainingPct: number[],
     burnPerHour: number,
     resetHoursAhead: number,
     resetAmount: number,
   ): PoolStatus => {
+    const capacity = accountRemainingPct.length * 100;
+    const remaining = accountRemainingPct.reduce((total, value) => total + value, 0);
     const recorded: PoolPoint[] = [];
     for (let h = 144; h >= 0; h -= 12) {
       const t = now - h * HOUR;
@@ -1263,7 +1263,8 @@ export function mockBoard(
     const emptyHours = burnPerHour > 0 && remaining / burnPerHour < resetHoursAhead ? remaining / burnPerHour : null;
     return {
       provider,
-      accounts,
+      accounts: accountRemainingPct.length,
+      accountRemainingPct,
       remaining,
       capacity,
       burnPerHour,
@@ -1276,8 +1277,8 @@ export function mockBoard(
   };
 
   const allMockPools: PoolStatus[] = [
-    makeMockPool("anthropic", 6, 148, 560, 2.9, 20, 100),
-    makeMockPool("openai", 2, 118, 200, 0.8, 54, 100),
+    makeMockPool("anthropic", [0, 12, 0, 65, 0, 31, 0, 47], 2.9, 20, 100),
+    makeMockPool("openai", [58], 0.8, 84, 100),
   ];
   const pools = activeProviders ? allMockPools.filter((p) => activeProviders.includes(p.provider)) : allMockPools;
 
