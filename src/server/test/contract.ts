@@ -19,6 +19,7 @@ const BOARD: Spec = {
     {
       provider: "string",
       accounts: "int",
+      accountRemainingPct: ["number"],
       remaining: "number",
       capacity: "number",
       burnPerHour: "number?",
@@ -294,6 +295,10 @@ export function assertBoard(value: unknown): asserts value is Board {
     for (const [where, t] of tokenSets) {
       if (t.total !== sum(t)) problems.push(`${where}: total ${t.total} is not the sum of its parts ${sum(t)}`);
       if (t.reasoning > t.output) problems.push(`${where}: reasoning exceeds output`);
+    }
+    for (const pool of b.pools) {
+      if (pool.accountRemainingPct.length !== pool.accounts) problems.push(`${pool.provider}: account quota count mismatch`);
+      if (pool.accountRemainingPct.some((pct) => pct < 0 || pct > 100)) problems.push(`${pool.provider}: invalid account quota`);
     }
     const assigned = b.people.filter((p) => !p.unassigned);
     b.people.forEach((p, i) => {

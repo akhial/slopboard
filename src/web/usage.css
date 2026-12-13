@@ -467,23 +467,35 @@
 .u-forecast {
   min-width: 0;
 }
+.u-forecast .u-chart {
+  position: relative;
+}
 .u-trace-readout {
+  position: absolute;
+  inset: auto 0 0;
+  background: var(--card);
+  text-align: center;
+  line-height: 1.5rem;
+}
+.u-account-quotas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 2.8em), 1fr));
+  gap: 0.5rem clamp(0.25rem, 1.4cqw, 0.35rem);
   margin-top: 1rem;
   text-align: center;
+  color: var(--muted);
+  font-size: clamp(0.65rem, 3.5cqw, 0.72rem);
+  font-weight: 600;
 }
-.u-trace-readout span + span {
-  margin-left: 1rem;
+.u-account-quotas i {
+  display: block;
+  height: 0.5rem;
+  border-radius: 0.2rem;
+  background: var(--line-2);
+  margin-bottom: 0.3rem;
 }
-.u-trace-readout span::before {
-  content: "";
-  display: inline-block;
-  vertical-align: middle;
-  width: 1.6rem;
-  margin-right: 0.4rem;
-  border-top: 2px solid var(--prov);
-}
-.u-trace-readout span + span::before {
-  border-top-style: dashed;
+.u-account-quotas i i {
+  background: var(--prov);
 }
 .u-pool-timing {
   display: flex;
