@@ -59,6 +59,7 @@ export interface PoolAccountInput {
   subUpdatedAtMs?: number | null;
   /** Raw seven_day samples for this account. */
   samples: QuotaPoint[];
+  fiveHour?: QuotaPoint;
 }
 
 const clampPct = (v: number): number => Math.min(100, Math.max(0, v));
@@ -237,6 +238,18 @@ function consumedBetween(series: readonly SeriesPoint[], a: number, b: number): 
     if (drop > 0) consumed += drop;
   }
   return consumed;
+}
+
+function fiveHourQuota(sample: QuotaPoint | undefined, endsAt: number | null, now: number) {
+  // A completed window says nothing about usage in the next one.
+  if (!sample || now - sample.tsMs >= 5 * HOUR_MS || (sample.resetAtMs !== null && sample.resetAtMs <= now)) {
+    return { remainingPct: null, resetAt: null };
+  }
+  const reset = sample.resetAtMs;
+  return {
+    remainingPct: round2(clampPct(100 - sample.usedPct)),
+    resetAt: reset !== null && (endsAt === null || reset < endsAt) ? new Date(reset).toISOString() : null,
+  };
 }
 
 function upcomingReset(resetAtMs: number | null, nowMs: number): number | null {
@@ -464,7 +477,7 @@ export function buildPoolStatuses(
   const filterSet = providersFilter ? new Set(providersFilter.map((p) => p.toLowerCase())) : null;
   const byProvider = new Map<
     string,
-    { clean: QuotaPoint[]; currentPlan: string; planChanges: { t: number; plan: string }[]; endsAtMs: number | null }[]
+    { clean: QuotaPoint[]; fiveHour?: QuotaPoint; currentPlan: string; planChanges: { t: number; plan: string }[]; endsAtMs: number | null }[]
   >();
 
   for (const acc of inputs) {
@@ -486,7 +499,7 @@ export function buildPoolStatuses(
     const { currentPlan, planChanges } = resolvePlans(clean, acc.explicitPlan);
     let list = byProvider.get(provider);
     if (!list) byProvider.set(provider, (list = []));
-    list.push({ clean, currentPlan, planChanges, endsAtMs });
+    list.push({ clean, fiveHour: acc.fiveHour, currentPlan, planChanges, endsAtMs });
   }
 
   const recordedFrom = nowMs - RECORDED_WINDOW_DAYS * DAY_MS;
@@ -560,6 +573,9 @@ export function buildPoolStatuses(
       accounts: prepared.length,
       accountRemainingPct: prepared.map((a) => round2(a.remaining)),
       accountResetAt: prepared.map((a) => (a.nextReset === null ? null : new Date(a.nextReset).toISOString())),
+      accountFiveHour: provider === "antigravity"
+        ? accounts.map(({ fiveHour, endsAtMs }) => fiveHourQuota(fiveHour, endsAtMs, nowMs))
+        : [],
       remaining: round2(Math.max(0, remaining)),
       capacity: round2(capacity),
       burnPerHour: burnRate === null ? null : round2(Math.max(0, burnRate)),

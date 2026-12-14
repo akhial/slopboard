@@ -127,29 +127,51 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
 function AccountQuotas({ pool, timezone }: { pool: PoolStatus; timezone: string }) {
   const now = useNow(5000);
   const clock = clockFor(timezone);
+  const dual = pool.provider === "antigravity";
+
+  function meter(index: number, window: "7d" | "5h", remaining: number | null, reset: string | null) {
+    const period = window === "7d" ? "weekly" : "five-hour";
+    const label = `${providerLabel(pool.provider)} account ${index + 1} ${period} quota available`;
+    const detail = reset ? `Resets ${clock.stamp(reset)}` : "No scheduled reset";
+    if (remaining === null || (window === "5h" && reset && Date.parse(reset) <= now)) {
+      return (
+        <div className="u-five-hour" title={`${label}: unavailable`}>
+          <span>5h unavailable</span>
+        </div>
+      );
+    }
+    return (
+      <div
+        className={window === "5h" ? "u-five-hour" : undefined}
+        role="meter"
+        aria-label={label}
+        aria-valuenow={remaining}
+        aria-valuetext={`${remaining}%. ${detail}`}
+        title={`${label}: ${remaining}%. ${detail}`}
+      >
+        {window === "7d" && (
+          <i>
+            <i style={{ width: `${remaining}%` }} />
+          </i>
+        )}
+        <span>
+          {dual && <strong>{window}</strong>}
+          {pct(remaining / 100)}
+          <Icon name="refresh" />
+          {reset ? <time dateTime={reset}>{resetCountdown(Date.parse(reset) - now)}</time> : "—"}
+        </span>
+      </div>
+    );
+  }
+
   return (
-    <div className="u-account-quotas">
+    <div className={dual ? "u-account-quotas has-five-hour" : "u-account-quotas"}>
       {pool.accountRemainingPct.map((remaining, i) => {
-        const label = `${providerLabel(pool.provider)} account ${i + 1} weekly quota available`;
-        const reset = pool.accountResetAt[i];
-        const detail = reset ? `Resets ${clock.stamp(reset)}` : "No scheduled reset";
+        const short = pool.accountFiveHour?.[i];
         return (
-          <div
-            key={i}
-            role="meter"
-            aria-label={label}
-            aria-valuenow={remaining}
-            aria-valuetext={`${remaining}%. ${detail}`}
-            title={`${label}: ${remaining}%. ${detail}`}
-          >
-            <i>
-              <i style={{ width: `${remaining}%` }} />
-            </i>
-            <span>
-              {pct(remaining / 100)}
-              <Icon name="refresh" />
-              {reset ? <time dateTime={reset}>{resetCountdown(Date.parse(reset) - now)}</time> : "—"}
-            </span>
+          <div key={i}>
+            {meter(i, "7d", remaining, pool.accountResetAt[i] ?? null)}
+            {dual && meter(i, "5h", short?.remainingPct ?? null, short?.resetAt ?? null)}
           </div>
         );
       })}
@@ -250,7 +272,7 @@ export function PoolStrip({ board }: { board: Board }) {
       </div>
       <p className="u-caption">
         Each bar shows one account’s remaining quota and time until reset. Each full top-tier account contributes 100% to its pool.
-        The forecast uses the last hour’s burn rate and scheduled refills.
+        The weekly forecast uses the last hour’s burn rate and scheduled refills.
       </p>
     </section>
   );

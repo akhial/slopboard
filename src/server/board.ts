@@ -834,10 +834,10 @@ export async function buildBoard(
     ),
     query(
       sql,
-      `select lower(provider) as provider, source, ts, used_pct, reset_at, plan
+      `select lower(provider) as provider, source, window_id, ts, used_pct, reset_at, plan
        from quota_samples
-       where window_id = 'seven_day'
-         and ts >= now() - interval '14 days'
+       where ((window_id = 'seven_day' and ts >= now() - interval '14 days')
+          or (lower(provider) = 'antigravity' and window_id = 'five_hour' and ts >= now() - interval '5 hours'))
          ${andP(1)}
        order by provider, source, ts`,
       withP([]),
@@ -1186,12 +1186,15 @@ export async function buildBoard(
     const tsDate = date(r.ts);
     if (!tsDate) continue;
     const resetDate = date(r.reset_at);
-    acc.samples.push({
+    const sample = {
       tsMs: tsDate.getTime(),
       usedPct: num(r.used_pct),
       resetAtMs: resetDate ? resetDate.getTime() : null,
       plan: r.plan ? String(r.plan) : null,
-    });
+    };
+    // Rows are chronological per account. Keep only the latest short window.
+    if (r.window_id === "five_hour") acc.fiveHour = sample;
+    else acc.samples.push(sample);
   }
   const pools = buildPoolStatuses([...poolInputs.values()], now.getTime(), providers);
 
