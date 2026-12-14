@@ -1265,6 +1265,7 @@ export function mockBoard(
       provider,
       accounts: accountRemainingPct.length,
       accountRemainingPct,
+      accountResetAt: accountRemainingPct.map((_, i) => new Date(resetT + i * 18 * HOUR).toISOString()),
       remaining,
       capacity,
       burnPerHour,

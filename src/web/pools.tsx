@@ -121,12 +121,22 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
       <div className="u-account-quotas">
         {pool.accountRemainingPct.map((remaining, i) => {
           const label = `${providerLabel(pool.provider)} account ${i + 1} weekly quota available`;
+          const reset = pool.accountResetAt[i];
+          const detail = reset ? `Resets ${clock.stamp(reset)}` : "No scheduled reset";
           return (
-            <div key={i} role="meter" aria-label={label} aria-valuenow={remaining} title={`${label}: ${remaining}%`}>
+            <div
+              key={i}
+              role="meter"
+              aria-label={label}
+              aria-valuenow={remaining}
+              aria-valuetext={`${remaining}%. ${detail}`}
+              title={`${label}: ${remaining}%. ${detail}`}
+            >
               <i>
                 <i style={{ width: `${remaining}%` }} />
               </i>
               {pct(remaining / 100)}
+              <span>{reset ? clock.date(reset).slice(4) : "—"}</span>
             </div>
           );
         })}
@@ -227,7 +237,8 @@ export function PoolStrip({ board }: { board: Board }) {
         ))}
       </div>
       <p className="u-caption">
-        Each full top-tier account contributes 100% to its pool. The forecast uses the last hour’s burn rate and scheduled refills.
+        Each bar shows one account’s remaining quota and next reset date. Each full top-tier account contributes 100% to its pool.
+        The forecast uses the last hour’s burn rate and scheduled refills.
       </p>
     </section>
   );

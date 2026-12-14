@@ -559,6 +559,7 @@ export function buildPoolStatuses(
       provider,
       accounts: prepared.length,
       accountRemainingPct: prepared.map((a) => round2(a.remaining)),
+      accountResetAt: prepared.map((a) => (a.nextReset === null ? null : new Date(a.nextReset).toISOString())),
       remaining: round2(Math.max(0, remaining)),
       capacity: round2(capacity),
       burnPerHour: burnRate === null ? null : round2(Math.max(0, burnRate)),
