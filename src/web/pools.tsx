@@ -135,23 +135,25 @@ function AccountQuotas({ pool, timezone }: { pool: PoolStatus; timezone: string 
     const detail = reset ? `Resets ${clock.stamp(reset)}` : "No scheduled reset";
     if (remaining === null || (window === "5h" && reset && Date.parse(reset) <= now)) {
       return (
-        <div title={`${label}: unavailable`}>
-          <i />
+        <div className="u-five-hour" title={`${label}: unavailable`}>
           <span>5h unavailable</span>
         </div>
       );
     }
     return (
       <div
+        className={window === "5h" ? "u-five-hour" : undefined}
         role="meter"
         aria-label={label}
         aria-valuenow={remaining}
         aria-valuetext={`${remaining}%. ${detail}`}
         title={`${label}: ${remaining}%. ${detail}`}
       >
-        <i>
-          <i style={{ width: `${remaining}%` }} />
-        </i>
+        {window === "7d" && (
+          <i>
+            <i style={{ width: `${remaining}%` }} />
+          </i>
+        )}
         <span>
           {dual && <strong>{window}</strong>}
           {pct(remaining / 100)}
