@@ -1,5 +1,6 @@
 import { useId, useRef } from "react";
 import type { Board, PoolPoint, PoolStatus } from "../shared/api.ts";
+import { Icon } from "./art.tsx";
 import { useChartCursor } from "./charts.tsx";
 import { providerLabel } from "./data.ts";
 import { clockFor, pct } from "./format.ts";
@@ -135,8 +136,11 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
               <i>
                 <i style={{ width: `${remaining}%` }} />
               </i>
-              {pct(remaining / 100)}
-              <span>{reset ? clock.date(reset).slice(4) : "—"}</span>
+              <span>
+                {pct(remaining / 100)}
+                <Icon name="refresh" />
+                {reset ? <time dateTime={reset}>{clock.date(reset).slice(4)}</time> : "—"}
+              </span>
             </div>
           );
         })}
