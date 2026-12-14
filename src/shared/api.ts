@@ -212,6 +212,8 @@ export interface PoolStatus {
   accounts: number;
   /** Available weekly quota per active account (0..100), before plan weighting. */
   accountRemainingPct: number[];
+  /** Next weekly reset in accountRemainingPct order, or null if unscheduled. */
+  accountResetAt: (string | null)[];
   /** Pool percent currently available (weighted by plan tier; max tier = 100%). */
   remaining: number;
   /** Full pool capacity in pool-percent units (e.g. 560 for 5x Max20 + 1x Max5 + 1x Pro). */

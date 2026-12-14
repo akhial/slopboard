@@ -62,6 +62,12 @@ export function duration(seconds: number): string {
   return h % 24 ? `${d}d ${h % 24}h` : `${d}d`;
 }
 
+export function resetCountdown(ms: number): string {
+  // Keep the last partial minute visible until the quota actually resets.
+  const minutes = Math.max(0, Math.ceil(ms / 60_000));
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
 export function hourLabel(hour: number): string {
   return String(hour).padStart(2, "0") + ":00";
 }

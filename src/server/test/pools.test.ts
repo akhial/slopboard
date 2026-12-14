@@ -139,6 +139,9 @@ describe("buildPoolStatuses", () => {
     expect(claude.provider).toBe("claude");
     expect(claude.accounts).toBe(7);
     expect(claude.accountRemainingPct).toEqual([0, 0, 0, 0, 9, 100, 0]);
+    expect(claude.accountResetAt).toEqual(
+      [resetSat, resetMon, resetMon, resetMon, resetMon, resetSat, resetMon].map((t) => new Date(t).toISOString()),
+    );
     expect(claude.capacity).toBe(560);
     // 9% from m5 + 50% from max5 = 59%
     expect(claude.remaining).toBeCloseTo(59, 1);
@@ -263,6 +266,7 @@ describe("buildPoolStatuses", () => {
     expect(beforePools).toHaveLength(1);
     const before = beforePools[0]!;
     expect(before.accounts).toBe(2);
+    expect(before.accountResetAt).toEqual([null, new Date(dec17Reset).toISOString()]);
     expect(before.capacity).toBe(200);
     expect(before.remaining).toBeCloseTo(140, 1);
     // Next refill must be the active account on Dec 17 (60%), NOT the cancelled account on Dec 16!

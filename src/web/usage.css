@@ -479,13 +479,28 @@
 }
 .u-account-quotas {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 2.8em), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.25em), 1fr));
   gap: 0.5rem clamp(0.25rem, 1.4cqw, 0.35rem);
   margin-top: 1rem;
   text-align: center;
   color: var(--muted);
   font-size: clamp(0.65rem, 3.5cqw, 0.72rem);
   font-weight: 600;
+}
+.u-account-quotas span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25em;
+  white-space: nowrap;
+}
+.u-account-quotas .icon {
+  width: 1em;
+  height: 1em;
+  margin-left: 0.25em;
+}
+.u-account-quotas time {
+  font-weight: 450;
 }
 .u-account-quotas i {
   display: block;
@@ -874,6 +889,9 @@
   }
 }
 @container (max-width:28rem) {
+  .u-account-quotas:has(> :nth-child(4)) {
+    grid-template-columns: repeat(2, 1fr);
+  }
   .u-summary {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
