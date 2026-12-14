@@ -87,6 +87,38 @@ describe("board", () => {
     }
   });
 
+  test("only Antigravity gets five-hour limits, paired by account without changing weekly totals", async () => {
+    const reset = new Date(now + HOUR);
+    await db.sql`insert into quota_samples (provider, source, window_id, ts, used_pct, reset_at) values
+      ('antigravity', 'a', 'seven_day', now(), 60, now() + interval '2 days'),
+      ('antigravity', 'b', 'seven_day', now(), 10, now() + interval '3 days'),
+      ('antigravity', 'c', 'seven_day', now(), 30, null),
+      ('antigravity', 'd', 'seven_day', now(), 50, null),
+      ('antigravity', 'a', 'five_hour', now() - interval '1 hour', 5, ${reset}),
+      ('antigravity', 'a', 'five_hour', now(), 37.23, ${reset}),
+      ('antigravity', 'c', 'five_hour', now(), 100, null),
+      ('antigravity', 'd', 'five_hour', now() - interval '1 hour', 89, now() - interval '1 minute'),
+      ('antigravity', 'short-only', 'five_hour', now(), 35, ${reset}),
+      ('claude', 'a', 'seven_day', now(), 20, null),
+      ('claude', 'a', 'five_hour', now(), 60, ${reset})`;
+    try {
+      const { pools } = await board("7d");
+      expect(pools.find((p) => p.provider === "claude")?.accountFiveHour).toEqual([]);
+      const ag = pools.find((p) => p.provider === "antigravity")!;
+      expect(ag.accountRemainingPct).toEqual([40, 90, 70, 50]);
+      expect(ag.remaining).toBe(250);
+      expect(ag.accountFiveHour).toEqual([
+        { remainingPct: 62.77, resetAt: reset.toISOString() },
+        { remainingPct: null, resetAt: null },
+        { remainingPct: 0, resetAt: null },
+        { remainingPct: null, resetAt: null },
+      ]);
+      expect((await board("7d", ["claude"])).pools.map((p) => p.provider)).toEqual(["claude"]);
+    } finally {
+      await db.sql`delete from quota_samples where source in ('a', 'b', 'c', 'd', 'short-only')`;
+    }
+  });
+
   test("numbers on the board are the numbers in the events", async () => {
     await refreshPrices(db.sql, prices.url.href);
     await db.sql`insert into people (id, name) values ('alice', 'Alice'), ('bob', 'Bob')`;

@@ -487,6 +487,17 @@
   font-size: clamp(0.65rem, 3.5cqw, 0.72rem);
   font-weight: 600;
 }
+.u-account-quotas.has-five-hour {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
+  gap: 1rem 0.75rem;
+}
+.u-account-quotas > div > div + div {
+  margin-top: 0.6rem;
+}
+.u-account-quotas strong {
+  color: var(--prov);
+  margin-right: 0.25em;
+}
 .u-account-quotas span {
   display: flex;
   align-items: center;
@@ -889,7 +900,7 @@
   }
 }
 @container (max-width:28rem) {
-  .u-account-quotas:has(> :nth-child(4)) {
+  .u-account-quotas:has(> :nth-child(4)):not(.has-five-hour) {
     grid-template-columns: repeat(2, 1fr);
   }
   .u-summary {

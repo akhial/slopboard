@@ -21,6 +21,7 @@ const BOARD: Spec = {
       accounts: "int",
       accountRemainingPct: ["number"],
       accountResetAt: ["iso?"],
+      accountFiveHour: [{ remainingPct: "number?", resetAt: "iso?" }],
       remaining: "number",
       capacity: "number",
       burnPerHour: "number?",
@@ -300,6 +301,9 @@ export function assertBoard(value: unknown): asserts value is Board {
     for (const pool of b.pools) {
       if (pool.accountRemainingPct.length !== pool.accounts) problems.push(`${pool.provider}: account quota count mismatch`);
       if (pool.accountResetAt.length !== pool.accounts) problems.push(`${pool.provider}: account reset count mismatch`);
+      if (pool.accountFiveHour.length !== (pool.provider === "antigravity" ? pool.accounts : 0)) {
+        problems.push(`${pool.provider}: five-hour quota count mismatch`);
+      }
       if (pool.accountRemainingPct.some((pct) => pct < 0 || pct > 100)) problems.push(`${pool.provider}: invalid account quota`);
     }
     const assigned = b.people.filter((p) => !p.unassigned);
