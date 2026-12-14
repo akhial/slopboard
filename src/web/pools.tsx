@@ -2,8 +2,8 @@ import { useId, useRef } from "react";
 import type { Board, PoolPoint, PoolStatus } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { useChartCursor } from "./charts.tsx";
-import { providerLabel } from "./data.ts";
-import { clockFor, pct } from "./format.ts";
+import { providerLabel, useNow } from "./data.ts";
+import { clockFor, pct, resetCountdown } from "./format.ts";
 import { useSize } from "./ui.tsx";
 
 const DAY = 86_400_000;
@@ -119,32 +119,40 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
           </div>
         </div>
       )}
-      <div className="u-account-quotas">
-        {pool.accountRemainingPct.map((remaining, i) => {
-          const label = `${providerLabel(pool.provider)} account ${i + 1} weekly quota available`;
-          const reset = pool.accountResetAt[i];
-          const detail = reset ? `Resets ${clock.stamp(reset)}` : "No scheduled reset";
-          return (
-            <div
-              key={i}
-              role="meter"
-              aria-label={label}
-              aria-valuenow={remaining}
-              aria-valuetext={`${remaining}%. ${detail}`}
-              title={`${label}: ${remaining}%. ${detail}`}
-            >
-              <i>
-                <i style={{ width: `${remaining}%` }} />
-              </i>
-              <span>
-                {pct(remaining / 100)}
-                <Icon name="refresh" />
-                {reset ? <time dateTime={reset}>{clock.date(reset).slice(4)}</time> : "—"}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+      <AccountQuotas pool={pool} timezone={timezone} />
+    </div>
+  );
+}
+
+function AccountQuotas({ pool, timezone }: { pool: PoolStatus; timezone: string }) {
+  const now = useNow(5000);
+  const clock = clockFor(timezone);
+  return (
+    <div className="u-account-quotas">
+      {pool.accountRemainingPct.map((remaining, i) => {
+        const label = `${providerLabel(pool.provider)} account ${i + 1} weekly quota available`;
+        const reset = pool.accountResetAt[i];
+        const detail = reset ? `Resets ${clock.stamp(reset)}` : "No scheduled reset";
+        return (
+          <div
+            key={i}
+            role="meter"
+            aria-label={label}
+            aria-valuenow={remaining}
+            aria-valuetext={`${remaining}%. ${detail}`}
+            title={`${label}: ${remaining}%. ${detail}`}
+          >
+            <i>
+              <i style={{ width: `${remaining}%` }} />
+            </i>
+            <span>
+              {pct(remaining / 100)}
+              <Icon name="refresh" />
+              {reset ? <time dateTime={reset}>{resetCountdown(Date.parse(reset) - now)}</time> : "—"}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -241,7 +249,7 @@ export function PoolStrip({ board }: { board: Board }) {
         ))}
       </div>
       <p className="u-caption">
-        Each bar shows one account’s remaining quota and next reset date. Each full top-tier account contributes 100% to its pool.
+        Each bar shows one account’s remaining quota and time until reset. Each full top-tier account contributes 100% to its pool.
         The forecast uses the last hour’s burn rate and scheduled refills.
       </p>
     </section>

@@ -1265,7 +1265,7 @@ export function mockBoard(
       provider,
       accounts: accountRemainingPct.length,
       accountRemainingPct,
-      accountResetAt: accountRemainingPct.map((_, i) => new Date(resetT + i * 18 * HOUR).toISOString()),
+      accountResetAt: accountRemainingPct.map((_, i) => new Date(resetT + i * 18.25 * HOUR).toISOString()),
       remaining,
       capacity,
       burnPerHour,
@@ -1279,7 +1279,7 @@ export function mockBoard(
 
   const allMockPools: PoolStatus[] = [
     makeMockPool("anthropic", [0, 12, 0, 65, 0, 31, 0, 47], 2.9, 20, 100),
-    makeMockPool("openai", [58], 0.8, 84, 100),
+    makeMockPool("openai", [58], 0.8, 45.5, 100),
   ];
   const pools = activeProviders ? allMockPools.filter((p) => activeProviders.includes(p.provider)) : allMockPools;
 

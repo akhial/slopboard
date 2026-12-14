@@ -479,7 +479,7 @@
 }
 .u-account-quotas {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5em), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.25em), 1fr));
   gap: 0.5rem clamp(0.25rem, 1.4cqw, 0.35rem);
   margin-top: 1rem;
   text-align: center;
