@@ -4,61 +4,31 @@ import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
 import { clockFor, compact, dayLabel, duration, usd, type Clock } from "./format.ts";
 
-const storageKey = "slopboard.dismissedReminders";
 const actions = { cancel: "Cancel renewal", resubscribe: "Resubscribe", uncancel: "Keep active" };
 type Filter = "all" | "reminders" | "burn";
 
-function readDismissed(): Set<string> {
-  try {
-    const ids = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
-    if (Array.isArray(ids) && ids.every((id) => typeof id === "string")) return new Set(ids);
-  } catch {
-    // Storage can be blocked or contain an invalid preference.
-  }
-  return new Set();
-}
-
 export function useQuotaPlan(board: Board | null) {
-  const [dismissed, setDismissed] = useState(readDismissed);
   const [filter, setFilter] = useState<Filter>("all");
   const reminders = board?.reminders ?? [];
   const sprints = board?.burnSprints ?? [];
-  const visible = reminders.filter((r) => !dismissed.has(r.id));
-  const due = visible.filter((r) => r.urgency === "now").length + sprints.filter((s) => s.activeNow).length;
-  const canFilter = visible.length > 0 && sprints.length > 0;
-
-  function save(next: Set<string>) {
-    setDismissed(next);
-    try {
-      localStorage.setItem(storageKey, JSON.stringify([...next]));
-    } catch {
-      // Dismissals still work in memory.
-    }
-  }
+  const due = reminders.filter((r) => r.urgency === "now").length + sprints.filter((s) => s.activeNow).length;
+  const canFilter = reminders.length > 0 && sprints.length > 0;
 
   return {
     urgent: due > 0,
     due,
-    total: visible.length + sprints.length,
+    total: reminders.length + sprints.length,
     canFilter,
     filter: canFilter ? filter : "all",
     setFilter,
-    visible,
-    hidden: reminders.length - visible.length,
-    dismiss: (id: string) => save(new Set(dismissed).add(id)),
-    restore() {
-      const next = new Set(dismissed);
-      for (const r of reminders) next.delete(r.id);
-      save(next);
-      setFilter("all");
-    },
+    reminders,
   };
 }
 
 export type QuotaPlanState = ReturnType<typeof useQuotaPlan>;
 
 export function ScheduleLink({ plan }: { plan: QuotaPlanState }) {
-  if (!plan.total && !plan.hidden) return null;
+  if (!plan.total) return null;
   return (
     <a className="u-schedule-link" href="#quota-schedule" onClick={() => plan.setFilter("all")}>
       {plan.urgent && <i className="quota-dot" />}
@@ -77,7 +47,7 @@ function Account({ provider, account }: { provider: string; account: string }) {
   );
 }
 
-function Reminder({ reminder: r, plan }: { reminder: SubscriptionReminder; plan: QuotaPlanState }) {
+function Reminder({ reminder: r }: { reminder: SubscriptionReminder }) {
   const today = r.urgency === "now";
   // A hold can extend past the current cycle, so its date may differ from endsDate.
   const [instruction, ...context] = r.detail
@@ -105,14 +75,6 @@ function Reminder({ reminder: r, plan }: { reminder: SubscriptionReminder; plan:
         <strong>{instruction}</strong>
         {context.length > 0 && <span className="u-caption">{context.join(" · ")}</span>}
       </div>
-      <button
-        className="u-dismiss"
-        aria-label={`Dismiss reminder: ${r.title}, ${r.dueDate}`}
-        title="Dismiss this reminder on this device"
-        onClick={() => plan.dismiss(r.id)}
-      >
-        <Icon name="check" /> Dismiss
-      </button>
     </li>
   );
 }
@@ -208,10 +170,10 @@ function scheduledAt(event: SubscriptionReminder | BurnSprintAlert) {
 }
 
 export function QuotaPlan({ board, plan }: { board: Board; plan: QuotaPlanState }) {
-  if (!plan.total && !plan.hidden) return null;
+  if (!plan.total) return null;
   const clock = clockFor(board.timezone);
   const events = [
-    ...(plan.filter === "burn" ? [] : plan.visible),
+    ...(plan.filter === "burn" ? [] : plan.reminders),
     ...(plan.filter === "reminders" ? [] : board.burnSprints),
   ].sort((a, b) => scheduledAt(a) - scheduledAt(b));
 
@@ -220,18 +182,13 @@ export function QuotaPlan({ board, plan }: { board: Board; plan: QuotaPlanState 
       <div className="u-heading">
         <h2>Quota schedule</h2>
         <span className="u-caption">Next 30 days · {clock.timezone}</span>
-        {plan.hidden > 0 && (
-          <button className="u-restore u-caption" onClick={plan.restore}>
-            <Icon name="refresh" /> Restore dismissed ({plan.hidden})
-          </button>
-        )}
         {plan.canFilter && (
           <div className="u-mode" role="group" aria-label="Filter schedule">
             <button aria-pressed={plan.filter === "all"} onClick={() => plan.setFilter("all")}>
               All <span>{plan.total}</span>
             </button>
             <button aria-pressed={plan.filter === "reminders"} onClick={() => plan.setFilter("reminders")}>
-              Reminders <span>{plan.visible.length}</span>
+              Reminders <span>{plan.reminders.length}</span>
             </button>
             <button aria-pressed={plan.filter === "burn"} onClick={() => plan.setFilter("burn")}>
               Token burn <span>{board.burnSprints.length}</span>
@@ -239,19 +196,15 @@ export function QuotaPlan({ board, plan }: { board: Board; plan: QuotaPlanState 
           </div>
         )}
       </div>
-      {events.length ? (
-        <ol className="panel">
-          {events.map((event) =>
-            "dueDate" in event ? (
-              <Reminder key={event.id} reminder={event} plan={plan} />
-            ) : (
-              <Sprint key={`${event.provider}:${event.account}:${event.kind}:${event.endAt}`} sprint={event} clock={clock} />
-            ),
-          )}
-        </ol>
-      ) : (
-        <p className="panel u-caption">All reminders dismissed.</p>
-      )}
+      <ol className="panel">
+        {events.map((event) =>
+          "dueDate" in event ? (
+            <Reminder key={event.id} reminder={event} />
+          ) : (
+            <Sprint key={`${event.provider}:${event.account}:${event.kind}:${event.endAt}`} sprint={event} clock={clock} />
+          ),
+        )}
+      </ol>
     </section>
   );
 }

@@ -42,6 +42,7 @@ test("quota plans show the action, timing and estimated token targets", () => {
   for (const label of ["Cancel", "Today", "Resubscribe", "Upcoming", "5.50B tokens", "458M/h", "+2.15B backlog", "$17.71 at risk"]) {
     expect(html).toContain(label);
   }
+  expect(html).not.toContain("Dismiss");
 });
 
 test("burn targets include the backlog in the total and preserve a partial estimate", () => {

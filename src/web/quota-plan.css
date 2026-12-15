@@ -2,30 +2,23 @@
 .u-quota-heading .u-caption {
   margin-left: auto;
 }
-.u-schedule-link,
-.u-restore,
-.u-dismiss {
+.u-schedule-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.4rem;
   font-weight: 650;
   font-size: 0.82rem;
-}
-.u-schedule-link {
   color: var(--hot);
   padding-left: 1rem;
   margin-left: 0.35rem;
   border-left: 1px solid var(--line-2);
 }
-.u-schedule-link .icon,
-.u-restore .icon,
-.u-dismiss .icon {
+.u-schedule-link .icon {
   width: 1rem;
   height: 1rem;
 }
-.u-schedule-link:hover,
-.u-restore:hover {
+.u-schedule-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -53,8 +46,7 @@
   color: var(--muted);
   margin-left: 0.25rem;
 }
-.u-plan .u-mode [aria-pressed="true"] span,
-.u-restore {
+.u-plan .u-mode [aria-pressed="true"] span {
   color: var(--hot);
 }
 .u-plan ol.panel {
@@ -150,6 +142,7 @@
   margin-right: 0.38rem;
 }
 .u-plan-instruction {
+  grid-column: 4 / -1;
   font-size: 0.93rem;
 }
 .u-plan-instruction strong {
@@ -158,17 +151,6 @@
 .u-plan-hint {
   color: var(--hot);
   font-size: 0.82rem;
-}
-.u-dismiss {
-  grid-column: 5 / -1;
-  justify-self: end;
-  border: 1px solid var(--line-2);
-  padding: 0.55rem 0.85rem;
-  border-radius: var(--r-m);
-}
-.u-dismiss:hover {
-  color: var(--green);
-  border-color: currentColor;
 }
 .u-burn-time {
   display: flex;
@@ -315,12 +297,12 @@
   .u-plan-instruction .u-caption::before {
     content: " · ";
   }
+  li.u-plan-row > .u-plan-date,
+  li.u-plan-row .u-plan-task h3 {
+    grid-column: 2 / -1;
+  }
   .u-plan-account {
     font-size: 0.82rem;
-  }
-  .u-dismiss {
-    grid-area: 1 / 3 / 3 / -1;
-    padding: 0.5rem 0.65rem;
   }
   .u-burn-rate {
     grid-area: 1 / 3 / 3 / 4;
