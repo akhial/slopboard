@@ -1,0 +1,339 @@
+import { describe, expect, test } from "bun:test";
+import { billingCycleFor } from "../subscriptions.ts";
+import {
+  buildDrainCurve,
+  computeStagger,
+  evaluateCycle,
+  findBestResubscribeWindow,
+  parseTargetRange,
+  planProviderSubscriptions,
+  type PlanAccountInput,
+} from "../subscription-plan.ts";
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** Steady 5.6%/hr burn (~1.34 quota-wks/day, full 100% drain in 18h). */
+function steadyBurnCurve(pctPerHour = 5.6) {
+  const series = Array.from({ length: 21 * 24 }, () => pctPerHour);
+  return buildDrainCurve(series, 21);
+}
+
+/** Realistic variable burn: alternating quiet/busy hours (avg ~5.5%/h, 12h ~62%, 48h 100%). */
+function variableBurnCurve() {
+  const pattern = [2, 2, 2, 3, 4, 5, 6, 8, 9, 10, 8, 6, 4, 3, 3, 4, 6, 8, 9, 10, 7, 5, 3, 2];
+  const series: number[] = [];
+  for (let d = 0; d < 21; d++) series.push(...pattern);
+  return buildDrainCurve(series, 21);
+}
+
+describe("parseTargetRange", () => {
+  test("parses single integer and MIN-MAX ranges", () => {
+    expect(parseTargetRange("5")).toEqual({ min: 5, max: 5 });
+    expect(parseTargetRange("5-6")).toEqual({ min: 5, max: 6 });
+    expect(parseTargetRange(" 4 - 7 ")).toEqual({ min: 4, max: 7 });
+  });
+
+  test("rejects invalid ranges", () => {
+    expect(() => parseTargetRange("0")).toThrow();
+    expect(() => parseTargetRange("6-5")).toThrow();
+    expect(() => parseTargetRange("abc")).toThrow();
+    expect(() => parseTargetRange("5-")).toThrow();
+  });
+});
+
+describe("buildDrainCurve", () => {
+  test("computes empirical rolling-window expected drain and demand", () => {
+    const curve = steadyBurnCurve(5.0);
+    expect(curve.source).toBe("empirical");
+    expect(curve.avgPctPerHour).toBeCloseTo(5.0, 5);
+    expect(curve.avgWeeklyDemand).toBeCloseTo(8.4, 2);
+    expect(curve.usableFraction(0)).toBe(0);
+    expect(curve.usableFraction(10)).toBeCloseTo(0.5, 4);
+    expect(curve.usableFraction(20)).toBeCloseTo(1.0, 4);
+    expect(curve.usableFraction(48)).toBe(1);
+  });
+
+  test("falls back cleanly when history is shorter than 48 hours", () => {
+    const curve = buildDrainCurve([10, 10, 10]);
+    expect(curve.source).toBe("fallback");
+    expect(curve.avgWeeklyDemand).toBeNull();
+    expect(curve.usableFraction(10)).toBeCloseTo(0.4, 4);
+    expect(curve.usableFraction(30)).toBe(1);
+  });
+});
+
+describe("evaluateCycle", () => {
+  test("identifies 5-reset vs 4-reset cycles accurately", () => {
+    const curve = variableBurnCurve();
+
+    // education.appdev: Dec 15 -> Jan 15 (31d), Wed 07:00Z => 5 resets, 41h runway => $40.00/reset
+    const eduCycle = billingCycleFor(Date.parse("2026-12-15T09:00:00Z"), 15);
+    const edu = evaluateCycle(eduCycle, Date.parse("2026-12-16T07:00:00Z"), 200, curve);
+    expect(edu.resetCount).toBe(5);
+    expect(edu.lastResetRunwayHours).toBe(41);
+    expect(edu.lastResetUsableFrac).toBeCloseTo(1.0, 2);
+    expect(edu.exitCostPerReset).toBeCloseTo(40.0, 1);
+
+    // frankyhwiki: Nov 20 -> Dec 20 (30d), Wed 01:00Z => 4 resets, 95h runway => $50.00/reset
+    const frankCycle = billingCycleFor(Date.parse("2026-12-15T09:00:00Z"), 20);
+    const frank = evaluateCycle(frankCycle, Date.parse("2026-12-16T01:00:00Z"), 200, curve);
+    expect(frank.resetCount).toBe(4);
+    expect(frank.lastResetRunwayHours).toBe(95);
+    expect(frank.exitCostPerReset).toBeCloseTo(50.0, 2);
+
+    // memo: Nov 18 -> Dec 18 (30d), Thu 12:00Z => 5 resets, 12h runway (discounted by burn curve)
+    const memoCycle = billingCycleFor(Date.parse("2026-12-15T09:00:00Z"), 18);
+    const memo = evaluateCycle(memoCycle, Date.parse("2026-12-17T12:00:00Z"), 200, curve);
+    expect(memo.resetCount).toBe(5);
+    expect(memo.lastResetRunwayHours).toBe(12);
+    expect(memo.lastResetUsableFrac).toBeLessThan(0.9);
+    expect(memo.exitCostPerReset).toBeLessThan(46.0);
+  });
+});
+
+describe("findBestResubscribeWindow", () => {
+  test("re-anchors a lapsed Saturday account onto Dec 25 for 5 full resets with 0 missed resets", () => {
+    const curve = variableBurnCurve();
+    const availableFrom = Date.parse("2026-12-20T00:00:00Z"); // right after Dec 20 expiry
+    const satAnchor = Date.parse("2026-12-19T07:00:00Z");
+    const win = findBestResubscribeWindow(availableFrom, satAnchor, 200, curve);
+    expect(win).not.toBeNull();
+    expect(win!.startDate).toBe("2026-12-25");
+    expect(win!.endDate).toBe("2027-01-25");
+    expect(win!.resetCount).toBe(5);
+    expect(win!.missedWeeklyResets).toBe(0);
+    expect(win!.lastResetRunwayHours).toBe(41);
+    expect(win!.costPerReset).toBeCloseTo(40.0, 1);
+  });
+
+  test("skips 28-day February 2027 trap and finds a 5-reset March window", () => {
+    const curve = steadyBurnCurve(5.0);
+    // Starting Feb 1, 2027: any 1-month sub starting Feb 1..28 lasts only 28 days (4 resets max).
+    const availableFrom = Date.parse("2027-02-01T00:00:00Z");
+    const wedAnchor = Date.parse("2027-02-03T07:00:00Z");
+    const win = findBestResubscribeWindow(availableFrom, wedAnchor, 200, curve, 40);
+    expect(win).not.toBeNull();
+    expect(win!.startDate >= "2027-03-01").toBe(true);
+    expect(win!.resetCount).toBe(5);
+    expect(win!.costPerReset).toBeCloseTo(40.0, 1);
+  });
+});
+
+describe("planProviderSubscriptions", () => {
+  const nowMs = Date.parse("2026-12-15T09:00:00Z");
+
+  function makeFleet(): PlanAccountInput[] {
+    return [
+      {
+        provider: "claude",
+        source: "education.appdev@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 15,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2026-12-16T07:00:00Z"),
+        latestUsedPct: 100,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "claude",
+        source: "nouicer.aniss@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 7,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-15T07:51:00Z"),
+        endsAtMs: Date.parse("2027-01-07T00:00:00Z"),
+        resetAnchorMs: Date.parse("2026-12-21T21:00:00Z"),
+        latestUsedPct: 0,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "claude",
+        source: "achourouneselma@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 5,
+        billingDayInferred: true,
+        upgradeTimeOfDayMs: 19 * HOUR_MS + 11 * 60_000,
+        cancelledAtMs: Date.parse("2026-12-15T07:51:00Z"),
+        endsAtMs: Date.parse("2027-01-05T00:00:00Z"),
+        resetAnchorMs: Date.parse("2026-12-21T12:00:00Z"),
+        latestUsedPct: 0,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "claude",
+        source: "oubaye.rouaki@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 20,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-11T22:00:00Z"),
+        endsAtMs: Date.parse("2026-12-20T00:00:00Z"),
+        resetAnchorMs: Date.parse("2026-12-19T07:00:00Z"),
+        latestUsedPct: 100,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "claude",
+        source: "memo.adel.khial@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 18,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-11T22:00:00Z"),
+        endsAtMs: Date.parse("2026-12-18T00:00:00Z"),
+        resetAnchorMs: Date.parse("2026-12-17T12:00:00Z"),
+        latestUsedPct: 100,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "claude",
+        source: "adel.khial@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 26,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2026-12-21T05:00:00Z"),
+        latestUsedPct: 30,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "claude",
+        source: "frankyhwiki@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 20,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2026-12-16T01:00:00Z"),
+        latestUsedPct: 100,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "claude",
+        source: "achselma08@gmail.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 30,
+        billingDayInferred: true,
+        upgradeTimeOfDayMs: 23 * HOUR_MS + 33 * 60_000,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2026-12-19T18:00:00Z"),
+        latestUsedPct: 100,
+        latestSampleMs: nowMs,
+      },
+    ];
+  }
+
+  test("recommends cancelling education.appdev, keeping 5-reset exits, and rotating lapsed slots onto $40/reset cycles", () => {
+    const plan = planProviderSubscriptions("claude", makeFleet(), variableBurnCurve(), {
+      nowMs,
+      target: { min: 5, max: 6 },
+      horizonDays: 75,
+    });
+
+    const bySource = new Map(plan.accounts.map((a) => [a.source, a]));
+    expect(bySource.get("education.appdev@gmail.com")!.action).toBe("cancel");
+    expect(bySource.get("nouicer.aniss@gmail.com")!.action).toBe("keep-cancelled");
+    expect(bySource.get("achourouneselma@gmail.com")!.action).toBe("keep-cancelled");
+    expect(bySource.get("oubaye.rouaki@gmail.com")!.action).toBe("keep-cancelled");
+    expect(bySource.get("adel.khial@gmail.com")!.action).toBe("keep");
+    expect(bySource.get("frankyhwiki@gmail.com")!.action).toBe("keep");
+
+    // adel.khial enters a 5-reset cycle on Dec 26 and gets a scheduled cancel in the timeline
+    const adelCancel = plan.schedule.find((s) => s.source === "adel.khial@gmail.com" && s.kind === "cancel");
+    expect(adelCancel).toBeDefined();
+    expect(adelCancel!.date).toBe("2026-12-26");
+
+    // Resubscribe events are scheduled on 5-reset 1-mo ($40) or 9-reset 2-mo Feb bridge ($44.44) windows — never $50 traps
+    const resubs = plan.schedule.filter((s) => s.kind === "resubscribe");
+    expect(resubs.length).toBeGreaterThanOrEqual(2);
+    for (const r of resubs) {
+      expect(r.resetCount === 5 || r.resetCount === 9).toBe(true);
+      expect(r.costPerReset!).toBeLessThan(45);
+    }
+
+    // Blended cost beats steady-state ($46.00/reset)
+    expect(plan.plannedCostPerReset).not.toBeNull();
+    expect(plan.plannedCostPerReset!).toBeLessThan(44.0);
+
+    // Real-anchor cutoff note for achourouneselma and Feb 28-day warning are surfaced
+    expect(plan.warnings.some((w) => w.includes("achourouneselma@gmail.com"))).toBe(true);
+    expect(plan.warnings.some((w) => w.includes("Feb 2027 is 28 days"))).toBe(true);
+  });
+
+  test("trims excess ongoing accounts down to targetMax", () => {
+    const fleet = makeFleet().map((a) => ({ ...a, cancelledAtMs: null, endsAtMs: null }));
+    const plan = planProviderSubscriptions("claude", fleet, variableBurnCurve(), {
+      nowMs,
+      target: { min: 2, max: 2 },
+      horizonDays: 30,
+    });
+    const keptOngoing = plan.accounts.filter((a) => a.action === "keep");
+    expect(keptOngoing.length).toBe(2);
+  });
+
+  test("recommends immediate resubscribe when active count is below targetMin and a lapsed slot hits 5 resets today", () => {
+    const lapsedReady: PlanAccountInput = {
+      provider: "claude",
+      source: "lapsed@example.com",
+      plan: "max20",
+      monthlyCostUsd: 200,
+      billingDay: 15,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: Date.parse("2026-11-20T00:00:00Z"),
+      endsAtMs: Date.parse("2026-12-15T00:00:00Z"),
+      resetAnchorMs: Date.parse("2026-12-16T07:00:00Z"), // Wed 07:00Z -> Tue Dec 15 is ideal 5-reset day!
+      latestUsedPct: 100,
+      latestSampleMs: nowMs - DAY_MS,
+    };
+    const activeOne: PlanAccountInput = {
+      provider: "claude",
+      source: "active@example.com",
+      plan: "max20",
+      monthlyCostUsd: 200,
+      billingDay: 20,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: null,
+      endsAtMs: null,
+      resetAnchorMs: Date.parse("2026-12-19T18:00:00Z"),
+      latestUsedPct: 20,
+      latestSampleMs: nowMs,
+    };
+    const plan = planProviderSubscriptions("claude", [activeOne, lapsedReady], steadyBurnCurve(5.0), {
+      nowMs,
+      target: { min: 2, max: 2 },
+      horizonDays: 30,
+    });
+    const rec = plan.accounts.find((a) => a.source === "lapsed@example.com")!;
+    expect(rec.action).toBe("resubscribe");
+    expect(rec.nextResubscribe?.startDate).toBe("2026-12-15");
+    expect(rec.nextResubscribe?.resetCount).toBe(5);
+  });
+});
+
+describe("computeStagger", () => {
+  test("computes circular max gap across 168h week", () => {
+    // Mon 05Z (5), Wed 01Z (49), Thu 12Z (84), Sat 18Z (138) => gaps: 44, 35, 54, 35
+    const s = computeStagger([5, 49, 84, 138], ["Mon 05Z", "Wed 01Z", "Thu 12Z", "Sat 18Z"]);
+    expect(s.maxGapHours).toBe(54);
+    expect(s.slots).toEqual(["Mon 05Z", "Wed 01Z", "Thu 12Z", "Sat 18Z"]);
+  });
+});

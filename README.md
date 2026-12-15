@@ -141,6 +141,7 @@ values ('house-model', 3e-6, 15e-6, 0.3e-6);
 
 ```bash
 slop subscriptions list
+slop subscriptions plan --provider claude --target 5-6   # cancel/resubscribe rotation plan for 5-reset months
 slop subscriptions set claude account@example.com --cost 200 --billing-day 26
 slop subscriptions ignore claude small-pro@example.com
 slop subscriptions sync

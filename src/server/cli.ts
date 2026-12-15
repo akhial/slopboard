@@ -31,6 +31,13 @@ import {
   syncSubscriptionEndDatesToProxy,
   upsertSubscription,
 } from "./subscriptions.ts";
+import {
+  buildSubscriptionPlans,
+  parseTargetRange,
+  type AccountRecommendation,
+  type ProviderPlan,
+  type TargetRange,
+} from "./subscription-plan.ts";
 
 const USAGE = `slopboard admin
 
@@ -51,6 +58,9 @@ const USAGE = `slopboard admin
   prices alias <model> <id>  Price <model> like LiteLLM's <id>.
   prices unset <model>       Remove a manual alias or price.
   subscriptions list         Show every upstream subscription account, cycle rate and real spend.
+  subscriptions plan [--provider <name>] [--target <N|MIN-MAX>] [--horizon <days>] [--json]
+                             Recommend which accounts to cancel, keep, or resubscribe to maximize
+                             5-reset (~$40/reset) cycles within your target active count.
   subscriptions set <provider> <account> --cost <usd> [--billing-day <1-31>] [--plan <plan>] [--note <text>]
                              Set monthly cost and billing day for an account, then recompute.
   subscriptions ignore <provider> <account>
@@ -85,6 +95,111 @@ function table(headers: string[], rows: string[][], print: (line: string) => voi
   for (const r of rows) print(line(r));
 }
 
+function fmtAction(action: AccountRecommendation["action"]): string {
+  switch (action) {
+    case "cancel":
+      return "CANCEL";
+    case "keep-cancelled":
+      return "KEEP CANCELLED";
+    case "uncancel":
+      return "UNCANCEL";
+    case "keep":
+      return "KEEP";
+    case "resubscribe":
+      return "RESUBSCRIBE";
+    case "stay-lapsed":
+      return "WAIT (LAPSED)";
+  }
+}
+
+function printSubscriptionPlan(plan: ProviderPlan): void {
+  const targetLabel = plan.targetMin === plan.targetMax ? `${plan.targetMin}` : `${plan.targetMin}-${plan.targetMax}`;
+  out(
+    `${plan.provider.toUpperCase()} rotation plan — target ${targetLabel} active of ${plan.totalSlots} slots (${plan.currentActive} active now, ${plan.horizonDays}d horizon)`,
+  );
+  const burnDesc =
+    plan.drainCurve.source === "empirical"
+      ? `empirical ${plan.drainCurve.lookbackDays}d (${plan.drainCurve.avgPctPerHour.toFixed(1)}%/h` +
+        (plan.drainCurve.avgWeeklyDemand !== null ? `, ~${plan.drainCurve.avgWeeklyDemand.toFixed(1)} quota-wks/wk)` : ")")
+      : `fallback (${plan.drainCurve.avgPctPerHour.toFixed(1)}%/h — limited history)`;
+  out(`Burn model: ${burnDesc} | Steady-state benchmark: $${plan.steadyCostPerReset.toFixed(2)}/reset`);
+  out("");
+
+  const fmtCycleCell = (a: AccountRecommendation) => {
+    if (!a.currentCycle) return "-";
+    const c = a.currentCycle;
+    const rw = Math.round(c.lastResetRunwayHours);
+    return `${c.resetCount}x ($${c.exitCostPerReset.toFixed(2)}, ${rw}h)`;
+  };
+  const fmtNextCell = (a: AccountRecommendation) => {
+    if (!a.nextCycle || !a.marginal1) return a.nextResubscribe ? `re-anchor ${a.nextResubscribe.startDate}` : "-";
+    return `${a.nextCycle.resetCount}x ($${a.marginal1.costPerReset.toFixed(2)} marg)`;
+  };
+  const fmtStateCell = (a: AccountRecommendation) => {
+    if (a.state === "cancelling" && a.endsDate) return `ends ${a.endsDate}`;
+    if (a.state === "lapsed" && a.endsDate) return `lapsed ${a.endsDate}`;
+    return a.state;
+  };
+
+  table(
+    ["ACCOUNT", "RESET", "BILL", "STATE", "THIS CYCLE", "NEXT MO", "ACTION", "WHY"],
+    plan.accounts.map((a) => [
+      a.source,
+      a.resetLabel,
+      a.billingDayInferred ? `${a.billingDay}*` : String(a.billingDay),
+      fmtStateCell(a),
+      fmtCycleCell(a),
+      fmtNextCell(a),
+      fmtAction(a.action),
+      a.reason,
+    ]),
+  );
+
+  if (plan.schedule.length > 0) {
+    out("");
+    out(`Action schedule (next ${plan.horizonDays} days):`);
+    table(
+      ["DATE", "EVENT", "ACCOUNT", "CYCLE", "RESETS", "RUNWAY", "$/RESET", "ACTIVE", "DETAILS"],
+      plan.schedule.map((s) => [
+        s.date,
+        s.kind.toUpperCase(),
+        s.source,
+        s.cycleLabel,
+        s.resetCount !== null ? `${s.resetCount}x` : "-",
+        s.runwayHours !== null ? `${s.runwayHours}h` : "-",
+        s.costPerReset !== null ? `$${s.costPerReset.toFixed(2)}` : "-",
+        String(s.activeAfter),
+        s.note,
+      ]),
+    );
+  }
+
+  out("");
+  const summaryParts: string[] = [];
+  if (plan.plannedCostPerReset !== null) {
+    const pctSaved = ((plan.steadyCostPerReset - plan.plannedCostPerReset) / plan.steadyCostPerReset) * 100;
+    const deltaLabel =
+      pctSaved >= 0
+        ? `${pctSaved.toFixed(1)}% below steady-state`
+        : `${Math.abs(pctSaved).toFixed(1)}% above steady-state`;
+    summaryParts.push(
+      `Planned blended rate: $${plan.plannedCostPerReset.toFixed(2)}/reset (${deltaLabel}; ${plan.plannedFiveResetCycles}/${plan.plannedCyclesCount} cycles are 5-reset)`,
+    );
+  }
+  if (plan.staggerNow.maxGapHours !== null) {
+    summaryParts.push(`Stagger now: max gap ${plan.staggerNow.maxGapHours}h [${plan.staggerNow.slots.join(", ")}]`);
+  }
+  if (plan.staggerTarget.maxGapHours !== null) {
+    summaryParts.push(`End-of-horizon stagger: max gap ${plan.staggerTarget.maxGapHours}h [${plan.staggerTarget.slots.join(", ")}]`);
+  }
+  for (const line of summaryParts) out(line);
+
+  if (plan.warnings.length > 0) {
+    out("");
+    for (const w of plan.warnings) out(`Note: ${w}`);
+  }
+}
+
 const plural = (n: number) => `${n} key${n === 1 ? "" : "s"}`;
 
 function reportProxyKeys(before: number, after: number): void {
@@ -107,7 +222,7 @@ function needArgs(args: string[], n: number, usage: string): void {
   if (args.length !== n) throw new UsageError(`usage: ${usage}`);
 }
 
-const VALUE_OPTIONS = new Set(["--cost", "--billing-day", "--plan", "--note", "--at"]);
+const VALUE_OPTIONS = new Set(["--cost", "--billing-day", "--plan", "--note", "--at", "--provider", "--target", "--horizon"]);
 
 function parseArgv(argv: string[]): { flags: Set<string>; options: Map<string, string>; positional: string[] } {
   const flags = new Set<string>();
@@ -335,6 +450,44 @@ async function run(argv: string[]): Promise<number> {
             fmtStatus(r),
           ]),
         );
+        return 0;
+      }
+      case "subscriptions plan": {
+        needArgs(args, 0, "subscriptions plan [--provider <name>] [--target <N|MIN-MAX>] [--horizon <days>] [--json]");
+        const targetRaw = options.get("--target");
+        let target: TargetRange | null = null;
+        if (targetRaw !== undefined) {
+          try {
+            target = parseTargetRange(targetRaw);
+          } catch (error) {
+            throw new UsageError((error as Error).message);
+          }
+        }
+        const horizonRaw = options.get("--horizon");
+        let horizonDays = 90;
+        if (horizonRaw !== undefined) {
+          horizonDays = Number(horizonRaw);
+          if (!Number.isInteger(horizonDays) || horizonDays < 7 || horizonDays > 365) {
+            throw new UsageError(`--horizon must be an integer 7..365, got "${horizonRaw}"`);
+          }
+        }
+        const plans = await buildSubscriptionPlans(sql, {
+          provider: options.get("--provider") ?? null,
+          target,
+          horizonDays,
+        });
+        if (flags.has("--json")) {
+          out(JSON.stringify(plans, null, 2));
+          return 0;
+        }
+        if (plans.length === 0) {
+          out("No priced subscriptions found to plan.");
+          return 0;
+        }
+        for (let i = 0; i < plans.length; i++) {
+          if (i > 0) out("");
+          printSubscriptionPlan(plans[i]!);
+        }
         return 0;
       }
       case "subscriptions set": {
