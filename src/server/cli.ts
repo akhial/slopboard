@@ -18,6 +18,18 @@ import {
   revokeKeys,
   UsageError,
 } from "./keys.ts";
+import {
+  addHolder,
+  buildHolderMonthReport,
+  buildHolderOverview,
+  deleteHolder,
+  listHolderHistory,
+  renameHolder,
+  setHolderAllocation,
+  setRemainderHolder,
+  todayInTz,
+  transferHolderAllocation,
+} from "./holders.ts";
 import { refreshPrices } from "./prices.ts";
 import { ProxyClient, ProxyError } from "./proxy.ts";
 import {
@@ -75,6 +87,22 @@ const USAGE = `slopboard admin
                              Remove an explicit subscription entry (falls back to plan defaults).
   subscriptions sync         Pull quota history from the proxy and recompute real spend now.
   subscriptions recompute    Recompute real spend from stored quota history and events.
+  holders list [--at <YYYY-MM-DD> | --month <YYYY-MM>] [--provider <name>] [--json]
+                             Show each holder's account-equivalent quota, monthly USD share, and pool balance.
+  holders add <name> [--remainder] [--note <text>]
+                             Create a quota holder (--remainder absorbs unallocated pool seats automatically).
+  holders rename <name> <new>
+                             Rename a holder. Its id and allocation history stay the same.
+  holders set-remainder <name>
+                             Mark <name> as the remainder holder (or pass --none to clear).
+  holders delete <name> [--yes]
+                             Remove a holder and its allocation history.
+  holders set <holder> <provider> <seats> [--from <YYYY-MM-DD>] [--note <text>]
+                             Set <holder>'s account-equivalent seats for <provider> effective on --from (default: today).
+  holders transfer <from> <to> <provider> <seats> [--from <YYYY-MM-DD>] [--note <text>]
+                             Transfer <seats> account-equivalents from <from> to <to> on --from (default: today).
+  holders history [--provider <name>] [--holder <name>] [--limit <n>]
+                             Show dated allocation changes and holder swaps.
 
 revoke and drop refuse to remove the proxy's last key. --force overrides that,
 and leaves the proxy accepting every request without a key.
@@ -256,7 +284,20 @@ function needArgs(args: string[], n: number, usage: string): void {
   if (args.length !== n) throw new UsageError(`usage: ${usage}`);
 }
 
-const VALUE_OPTIONS = new Set(["--cost", "--billing-day", "--plan", "--note", "--at", "--provider", "--target", "--horizon"]);
+const VALUE_OPTIONS = new Set([
+  "--cost",
+  "--billing-day",
+  "--plan",
+  "--note",
+  "--at",
+  "--provider",
+  "--target",
+  "--horizon",
+  "--from",
+  "--month",
+  "--holder",
+  "--limit",
+]);
 
 function parseArgv(argv: string[]): { flags: Set<string>; options: Map<string, string>; positional: string[] } {
   const flags = new Set<string>();
@@ -642,6 +683,262 @@ async function run(argv: string[]): Promise<number> {
         needArgs(args, 0, "subscriptions recompute");
         const res = await recomputeSubscriptionCosts(sql);
         out(`Recomputed ${res.eventsUpdated} / ${res.eventsChecked} event(s) across ${res.accounts} accounts.`);
+        return 0;
+      }
+      case "holders list": {
+        needArgs(args, 0, "holders list [--at <YYYY-MM-DD> | --month <YYYY-MM>] [--provider <name>] [--json]");
+        const monthOpt = options.get("--month");
+        const atOpt = options.get("--at");
+        if (monthOpt && atOpt) throw new UsageError("use either --at or --month, not both");
+        const providerOpt = options.get("--provider");
+        const providersFilter = providerOpt ? [providerOpt.trim().toLowerCase()] : null;
+        const fmtSeats = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, ""));
+        const fmtMoney = (v: number) => `$${v.toFixed(2)}`;
+
+        if (monthOpt) {
+          const report = await buildHolderMonthReport(sql, { month: monthOpt, providers: providersFilter });
+          if (flags.has("--json")) {
+            out(JSON.stringify(report, null, 2));
+            return 0;
+          }
+          if (!report) {
+            out("No holders configured. Create one with: holders add <name> [--remainder]");
+            return 0;
+          }
+          out(`Quota holders — ${report.month} (${report.days}d prorated; remainder: ${report.remainderHolderName ?? "none"})`);
+          out("");
+          if (report.rows.length > 0) {
+            table(
+              ["HOLDER", "PROVIDER", "AVG SEATS", "END SEATS", "PRORATED/MO", "END/MO"],
+              report.rows.map((r) => [
+                r.isRemainder ? `${r.holderName} (rem)` : r.holderName,
+                r.provider,
+                fmtSeats(r.avgSeats),
+                fmtSeats(r.endSeats),
+                fmtMoney(r.proratedMonthlyCostUsd),
+                fmtMoney(r.endMonthlyCostUsd),
+              ]),
+            );
+          } else {
+            out("No allocations active in this month.");
+          }
+          if (report.changes.length > 0) {
+            out("");
+            out(`Changes in ${report.month}:`);
+            table(
+              ["DATE", "PROVIDER", "HOLDER", "CHANGE", "NOTE"],
+              report.changes.map((c) => [
+                c.date,
+                c.provider,
+                c.holderName,
+                `${fmtSeats(c.previousSeats)} -> ${fmtSeats(c.seats)}`,
+                c.note ?? "",
+              ]),
+            );
+          }
+          return 0;
+        }
+
+        const overview = await buildHolderOverview(sql, {
+          tz: config.boardTz,
+          asOf: atOpt ?? null,
+          providers: providersFilter,
+        });
+        if (flags.has("--json")) {
+          out(JSON.stringify(overview, null, 2));
+          return 0;
+        }
+        if (!overview) {
+          out("No holders configured. Create one with: holders add <name> [--remainder]");
+          return 0;
+        }
+        out(
+          `Quota holders as of ${overview.asOf} — pool ${fmtMoney(overview.totalMonthlyCostUsd)}/mo` +
+            ` (remainder: ${overview.remainderHolderName ?? "none"})`,
+        );
+        out("");
+        if (overview.pools.length > 0) {
+          table(
+            ["PROVIDER", "ACTIVE", "CONTINUING", "ALLOCATED", "REMAINDER", "UNIT/MO", "STATUS"],
+            overview.pools.map((p) => {
+              const status =
+                p.overAllocatedSeats > 0
+                  ? `OVER by ${fmtSeats(p.overAllocatedSeats)}`
+                  : p.continuingDeficitSeats > 0
+                    ? `SHRINKS by ${fmtSeats(p.continuingDeficitSeats)}`
+                    : !overview.remainderHolderName && p.remainderSeats > 0
+                      ? `${fmtSeats(p.remainderSeats)} unassigned`
+                      : "ok";
+              return [
+                p.provider,
+                fmtSeats(p.activeSeats),
+                fmtSeats(p.continuingSeats),
+                fmtSeats(p.allocatedSeats),
+                fmtSeats(p.remainderSeats),
+                fmtMoney(p.unitMonthlyCostUsd),
+                status,
+              ];
+            }),
+          );
+          out("");
+        }
+
+        const providers = overview.pools.map((p) => p.provider);
+        table(
+          ["HOLDER", "ROLE", ...providers.map((p) => p.toUpperCase()), "SEATS", "MONTHLY", "SHARE"],
+          overview.holders.map((h) => {
+            const byP = new Map(h.providers.map((p) => [p.provider, p]));
+            const share =
+              overview.totalMonthlyCostUsd > 0
+                ? `${((h.monthlyCostUsd / overview.totalMonthlyCostUsd) * 100).toFixed(1)}%`
+                : "-";
+            return [
+              h.name,
+              h.isRemainder ? "remainder" : "explicit",
+              ...providers.map((p) => {
+                const alloc = byP.get(p);
+                return alloc ? fmtSeats(alloc.seats) : "-";
+              }),
+              fmtSeats(h.totalSeats),
+              fmtMoney(h.monthlyCostUsd),
+              share,
+            ];
+          }),
+        );
+
+        const warnings: string[] = [];
+        for (const p of overview.pools) {
+          if (p.overAllocatedSeats > 0) {
+            warnings.push(
+              `${p.provider} is over-allocated by ${fmtSeats(p.overAllocatedSeats)} seat(s) (${fmtSeats(p.allocatedSeats)} assigned vs ${fmtSeats(p.activeSeats)} active).`,
+            );
+          } else if (p.continuingDeficitSeats > 0) {
+            warnings.push(
+              `${p.provider} drops to ${fmtSeats(p.continuingSeats)} seat(s) after pending cancellations (${fmtSeats(p.allocatedSeats)} assigned).`,
+            );
+          }
+          if (!overview.remainderHolderName && p.remainderSeats > 0) {
+            warnings.push(`${p.provider} has ${fmtSeats(p.remainderSeats)} unassigned seat(s) and no remainder holder.`);
+          }
+        }
+        if (warnings.length > 0) {
+          out("");
+          for (const w of warnings) out(`WARNING: ${w}`);
+        }
+        return 0;
+      }
+      case "holders add": {
+        needArgs(args, 1, "holders add <name> [--remainder] [--note <text>]");
+        const holder = await addHolder(sql, {
+          name: args[0]!,
+          isRemainder: flags.has("--remainder"),
+          note: options.get("--note") ?? null,
+        });
+        out(
+          `Added holder ${holder.name} (${holder.id})` +
+            (holder.isRemainder ? " as remainder holder." : "."),
+        );
+        return 0;
+      }
+      case "holders rename": {
+        needArgs(args, 2, "holders rename <name> <new name>");
+        const holder = await renameHolder(sql, args[0]!, args[1]!);
+        out(`${holder.id} is now called ${holder.name}.`);
+        return 0;
+      }
+      case "holders set-remainder": {
+        if (flags.has("--none")) {
+          needArgs(args, 0, "holders set-remainder --none");
+          await setRemainderHolder(sql, null);
+          out("Cleared remainder holder.");
+          return 0;
+        }
+        needArgs(args, 1, "holders set-remainder <name> | --none");
+        const holder = await setRemainderHolder(sql, args[0]!);
+        out(`${holder!.name} (${holder!.id}) is now the remainder holder.`);
+        return 0;
+      }
+      case "holders delete": {
+        needArgs(args, 1, "holders delete <name> [--yes]");
+        if (!flags.has("--yes")) {
+          err(`Nothing was changed. Run again with --yes to delete holder "${args[0]}" and its allocation history.`);
+          return 2;
+        }
+        const gone = await deleteHolder(sql, args[0]!);
+        out(`Deleted holder ${gone.name} (${gone.id}).`);
+        return 0;
+      }
+      case "holders set": {
+        needArgs(args, 3, "holders set <holder> <provider> <seats> [--from <YYYY-MM-DD>] [--note <text>]");
+        const seats = Number(args[2]);
+        if (!Number.isFinite(seats) || seats < 0) {
+          throw new UsageError(`seats must be a non-negative number, got "${args[2]}"`);
+        }
+        const effectiveFrom = options.get("--from") ?? todayInTz(Date.now(), config.boardTz);
+        const res = await setHolderAllocation(sql, {
+          holder: args[0]!,
+          provider: args[1]!,
+          seats,
+          effectiveFrom,
+          note: options.get("--note") ?? null,
+        });
+        out(
+          `Set ${res.holder.name} ${res.provider}: ${res.previousSeats} -> ${res.seats} seat(s) effective ${res.effectiveFrom}.`,
+        );
+        return 0;
+      }
+      case "holders transfer": {
+        needArgs(args, 4, "holders transfer <from> <to> <provider> <seats> [--from <YYYY-MM-DD>] [--note <text>]");
+        const seats = Number(args[3]);
+        if (!Number.isFinite(seats) || seats <= 0) {
+          throw new UsageError(`seats must be a positive number, got "${args[3]}"`);
+        }
+        const effectiveFrom = options.get("--from") ?? todayInTz(Date.now(), config.boardTz);
+        const res = await transferHolderAllocation(sql, {
+          from: args[0]!,
+          to: args[1]!,
+          provider: args[2]!,
+          seats,
+          effectiveFrom,
+          note: options.get("--note") ?? null,
+        });
+        const fromDesc = res.fromAfter !== null ? `${res.from.name}=${res.fromAfter}` : `${res.from.name}=remainder`;
+        const toDesc = res.toAfter !== null ? `${res.to.name}=${res.toAfter}` : `${res.to.name}=remainder`;
+        out(
+          `Transferred ${res.seats} ${res.provider} seat(s) from ${res.from.name} to ${res.to.name} effective ${res.effectiveFrom} (${fromDesc}, ${toDesc}).`,
+        );
+        return 0;
+      }
+      case "holders history": {
+        needArgs(args, 0, "holders history [--provider <name>] [--holder <name>] [--limit <n>]");
+        const limitRaw = options.get("--limit");
+        let limit = 50;
+        if (limitRaw !== undefined) {
+          limit = Number(limitRaw);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+            throw new UsageError(`--limit must be an integer 1..500, got "${limitRaw}"`);
+          }
+        }
+        const events = await listHolderHistory(sql, {
+          provider: options.get("--provider") ?? null,
+          holder: options.get("--holder") ?? null,
+          limit,
+        });
+        if (events.length === 0) {
+          out("No allocation changes recorded.");
+          return 0;
+        }
+        const fmtSeats = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, ""));
+        table(
+          ["DATE", "PROVIDER", "HOLDER", "CHANGE", "NOTE"],
+          events.map((e) => [
+            e.date,
+            e.provider,
+            e.holderName,
+            `${fmtSeats(e.previousSeats)} -> ${fmtSeats(e.seats)}`,
+            e.note ?? "",
+          ]),
+        );
         return 0;
       }
       default:

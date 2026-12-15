@@ -1,0 +1,776 @@
+// Quota holders and dated account-equivalent allocations.
+//
+// Upstream subscriptions are pooled through CLIProxyAPI, so holders (e.g. Memo,
+// TaalimUP, Speed Transfer, Wizuit) own fungible account-equivalent seats per
+// provider rather than individual email credentials. One holder may be marked
+// as the remainder holder (`is_remainder = true`) to automatically absorb any
+// unallocated pool supply.
+
+import type {
+  HolderChangeEvent,
+  HolderOverview,
+  HolderPoolBalance,
+  HolderProviderAllocation,
+  HolderSummary,
+} from "../shared/api.ts";
+import { num, type Db } from "./db.ts";
+import { slugify } from "./format.ts";
+import { UsageError } from "./keys.ts";
+import { defaultPlanMonthlyCost, listSubscriptions, type AccountSummary } from "./subscriptions.ts";
+
+const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
+const PROVIDER_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
+const EPSILON = 1e-9;
+
+/** Top-tier plan per provider used as the 1.0 account-equivalent unit. */
+const TOP_TIER_PLAN: Record<string, string> = {
+  claude: "max20",
+  codex: "pro",
+  antigravity: "ultra",
+};
+
+/** Relative account-equivalent units per plan (matches src/server/pools.ts). */
+const PLAN_EQUIVALENT_UNITS: Record<string, Record<string, number>> = {
+  claude: { pro: 0.1, max5: 0.5, max20: 1.0, max: 1.0, free: 0 },
+  codex: { plus: 0.1, team: 0.15, pro: 1.0, free: 0 },
+  antigravity: { pro: 0.1, ultra: 1.0, free: 0 },
+};
+
+export interface HolderRow {
+  id: string;
+  name: string;
+  isRemainder: boolean;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface AllocationRow {
+  holderId: string;
+  provider: string;
+  /** ISO date ("YYYY-MM-DD"). */
+  effectiveFrom: string;
+  seats: number;
+  note: string | null;
+}
+
+export interface ProviderSupply {
+  provider: string;
+  activeAccounts: number;
+  cancellingAccounts: number;
+  activeSeats: number;
+  continuingSeats: number;
+  activeMonthlyCostUsd: number;
+  continuingMonthlyCostUsd: number;
+  unitMonthlyCostUsd: number;
+}
+
+export interface HolderMonthRow {
+  holderId: string;
+  holderName: string;
+  isRemainder: boolean;
+  provider: string;
+  avgSeats: number;
+  endSeats: number;
+  proratedMonthlyCostUsd: number;
+  endMonthlyCostUsd: number;
+}
+
+export interface HolderMonthSummary {
+  month: string;
+  days: number;
+  remainderHolderName: string | null;
+  pools: HolderPoolBalance[];
+  rows: HolderMonthRow[];
+  changes: HolderChangeEvent[];
+}
+
+const round4 = (v: number): number => Math.round(v * 10_000) / 10_000;
+const round2 = (v: number): number => Math.round(v * 100) / 100;
+
+function compareProviders(a: string, b: string): number {
+  const ia = PROVIDER_ORDER.indexOf(a);
+  const ib = PROVIDER_ORDER.indexOf(b);
+  if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+  return a.localeCompare(b);
+}
+
+function toIsoDate(value: unknown): string {
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
+/** Validates and normalizes an ISO date ("YYYY-MM-DD"). */
+export function parseIsoDate(raw: string): string {
+  const clean = raw.trim();
+  const m = ISO_DATE_RE.exec(clean);
+  if (!m) throw new UsageError(`date must be YYYY-MM-DD, got "${raw}"`);
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    throw new UsageError(`invalid calendar date "${raw}"`);
+  }
+  return clean;
+}
+
+/** Validates a provider slug (e.g. "claude", "codex", "antigravity"). */
+export function normalizeProvider(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  if (!PROVIDER_RE.test(clean)) throw new UsageError(`invalid provider "${raw}"`);
+  return clean;
+}
+
+/** Formats `nowMs` as "YYYY-MM-DD" in the given IANA timezone. */
+export function todayInTz(nowMs: number, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date(nowMs));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+/** Account-equivalent weight for one upstream subscription (1.0 = top tier for that provider). */
+export function accountEquivalentUnits(provider: string, plan: string | null, monthlyCostUsd: number | null): number {
+  const p = provider.trim().toLowerCase();
+  const pl = plan?.trim().toLowerCase() ?? "";
+  const map = PLAN_EQUIVALENT_UNITS[p];
+  if (map && pl && map[pl] !== undefined) return map[pl]!;
+  if (monthlyCostUsd !== null && monthlyCostUsd <= 0) return 0;
+  return 1.0;
+}
+
+/** Default monthly USD per 1.0 top-tier account-equivalent for a provider. */
+export function defaultUnitMonthlyCost(provider: string): number {
+  const p = provider.trim().toLowerCase();
+  const topPlan = TOP_TIER_PLAN[p];
+  return defaultPlanMonthlyCost(p, topPlan) ?? 200;
+}
+
+/** Aggregates live upstream subscription supply per provider at `nowMs`. */
+export function summarizePoolSupply(
+  subs: readonly AccountSummary[],
+  nowMs: number,
+): Map<string, ProviderSupply> {
+  const byProvider = new Map<
+    string,
+    {
+      activeAccounts: number;
+      cancellingAccounts: number;
+      activeSeats: number;
+      continuingSeats: number;
+      activeMonthlyCostUsd: number;
+      continuingMonthlyCostUsd: number;
+    }
+  >();
+
+  for (const s of subs) {
+    if (s.ignored) continue;
+    const provider = s.provider.trim().toLowerCase();
+    const cost = s.monthlyCostUsd ?? 0;
+    const endsMs = s.endsAt !== null ? Date.parse(s.endsAt) : null;
+    const active = cost > 0 && (endsMs === null || nowMs < endsMs);
+    if (!active) continue;
+    const units = accountEquivalentUnits(provider, s.plan, s.monthlyCostUsd);
+    if (units <= 0) continue;
+
+    let entry = byProvider.get(provider);
+    if (!entry) {
+      entry = {
+        activeAccounts: 0,
+        cancellingAccounts: 0,
+        activeSeats: 0,
+        continuingSeats: 0,
+        activeMonthlyCostUsd: 0,
+        continuingMonthlyCostUsd: 0,
+      };
+      byProvider.set(provider, entry);
+    }
+    entry.activeAccounts += 1;
+    entry.activeSeats += units;
+    entry.activeMonthlyCostUsd += cost;
+    if (endsMs === null) {
+      entry.continuingSeats += units;
+      entry.continuingMonthlyCostUsd += cost;
+    } else {
+      entry.cancellingAccounts += 1;
+    }
+  }
+
+  const out = new Map<string, ProviderSupply>();
+  for (const [provider, e] of byProvider) {
+    const activeSeats = round4(e.activeSeats);
+    const continuingSeats = round4(e.continuingSeats);
+    const unitMonthlyCostUsd = activeSeats > 0 ? round2(e.activeMonthlyCostUsd / activeSeats) : defaultUnitMonthlyCost(provider);
+    out.set(provider, {
+      provider,
+      activeAccounts: e.activeAccounts,
+      cancellingAccounts: e.cancellingAccounts,
+      activeSeats,
+      continuingSeats,
+      activeMonthlyCostUsd: round2(e.activeMonthlyCostUsd),
+      continuingMonthlyCostUsd: round2(e.continuingMonthlyCostUsd),
+      unitMonthlyCostUsd,
+    });
+  }
+  return out;
+}
+
+/** Resolves each `(holderId, provider)` explicit allocation effective on `asOf` ("YYYY-MM-DD"). */
+export function resolveExplicitAllocationsAsOf(
+  allocations: readonly AllocationRow[],
+  asOf: string,
+): Map<string, { seats: number; effectiveFrom: string }> {
+  const best = new Map<string, { seats: number; effectiveFrom: string }>();
+  for (const a of allocations) {
+    if (a.effectiveFrom > asOf) continue;
+    const key = `${a.holderId}\0${a.provider}`;
+    const prev = best.get(key);
+    if (!prev || a.effectiveFrom >= prev.effectiveFrom) {
+      best.set(key, { seats: a.seats, effectiveFrom: a.effectiveFrom });
+    }
+  }
+  return best;
+}
+
+/** Builds chronological change events (oldest -> newest computed, returned newest first). */
+export function buildChangeEvents(
+  holders: readonly HolderRow[],
+  allocations: readonly AllocationRow[],
+  opts: { providersFilter?: readonly string[] | null; holderId?: string | null; limit?: number } = {},
+): HolderChangeEvent[] {
+  const nameOf = new Map(holders.map((h) => [h.id, h.name]));
+  const filterSet = opts.providersFilter ? new Set(opts.providersFilter.map((p) => p.toLowerCase())) : null;
+  const sorted = [...allocations]
+    .filter((a) => (!filterSet || filterSet.has(a.provider)) && (!opts.holderId || a.holderId === opts.holderId))
+    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom) || a.provider.localeCompare(b.provider) || a.holderId.localeCompare(b.holderId));
+
+  const lastSeats = new Map<string, number>();
+  const events: HolderChangeEvent[] = [];
+  for (const a of sorted) {
+    const key = `${a.holderId}\0${a.provider}`;
+    const prev = lastSeats.get(key) ?? 0;
+    lastSeats.set(key, a.seats);
+    events.push({
+      date: a.effectiveFrom,
+      provider: a.provider,
+      holderId: a.holderId,
+      holderName: nameOf.get(a.holderId) ?? a.holderId,
+      previousSeats: round4(prev),
+      seats: round4(a.seats),
+      note: a.note,
+    });
+  }
+  events.reverse();
+  return opts.limit !== undefined ? events.slice(0, opts.limit) : events;
+}
+
+/** Pure computation of the full `HolderOverview` snapshot for `asOf`. */
+export function computeHolderOverview(input: {
+  holders: readonly HolderRow[];
+  allocations: readonly AllocationRow[];
+  supplyByProvider: ReadonlyMap<string, ProviderSupply>;
+  asOf: string;
+  providersFilter?: readonly string[] | null;
+  recentLimit?: number;
+}): HolderOverview {
+  const { holders, allocations, supplyByProvider, asOf } = input;
+  const filterSet = input.providersFilter ? new Set(input.providersFilter.map((p) => p.toLowerCase())) : null;
+  const remainderHolder = holders.find((h) => h.isRemainder) ?? null;
+
+  const explicitAsOf = resolveExplicitAllocationsAsOf(allocations, asOf);
+
+  const providerSet = new Set<string>();
+  for (const p of supplyByProvider.keys()) {
+    if (!filterSet || filterSet.has(p)) providerSet.add(p);
+  }
+  for (const a of allocations) {
+    if (a.effectiveFrom <= asOf && (!filterSet || filterSet.has(a.provider))) {
+      providerSet.add(a.provider);
+    }
+  }
+  const providers = [...providerSet].sort(compareProviders);
+
+  const pools: HolderPoolBalance[] = [];
+  const holderProviders = new Map<string, HolderProviderAllocation[]>();
+  for (const h of holders) holderProviders.set(h.id, []);
+
+  let totalMonthlyCostUsd = 0;
+
+  for (const provider of providers) {
+    const supply = supplyByProvider.get(provider);
+    const activeSeats = supply?.activeSeats ?? 0;
+    const continuingSeats = supply?.continuingSeats ?? 0;
+    const unitMonthlyCostUsd = supply?.unitMonthlyCostUsd ?? defaultUnitMonthlyCost(provider);
+    const activeMonthlyCostUsd = supply?.activeMonthlyCostUsd ?? 0;
+
+    let allocatedSeats = 0;
+    for (const h of holders) {
+      if (h.isRemainder) continue;
+      const entry = explicitAsOf.get(`${h.id}\0${provider}`);
+      const seats = entry ? round4(entry.seats) : 0;
+      if (seats <= EPSILON) continue;
+      allocatedSeats += seats;
+      holderProviders.get(h.id)!.push({
+        provider,
+        seats,
+        monthlyCostUsd: round2(seats * unitMonthlyCostUsd),
+        poolShare: activeSeats > 0 ? round4(seats / activeSeats) : null,
+        isRemainder: false,
+        effectiveFrom: entry!.effectiveFrom,
+      });
+    }
+
+    allocatedSeats = round4(allocatedSeats);
+    const remainderSeats = round4(Math.max(0, activeSeats - allocatedSeats));
+    const overAllocatedSeats = round4(Math.max(0, allocatedSeats - activeSeats));
+    const continuingDeficitSeats = round4(Math.max(0, allocatedSeats - continuingSeats));
+
+    if (remainderHolder && remainderSeats > EPSILON) {
+      holderProviders.get(remainderHolder.id)!.push({
+        provider,
+        seats: remainderSeats,
+        monthlyCostUsd: round2(remainderSeats * unitMonthlyCostUsd),
+        poolShare: activeSeats > 0 ? round4(remainderSeats / activeSeats) : null,
+        isRemainder: true,
+        effectiveFrom: null,
+      });
+    }
+
+    if (activeSeats > 0 || allocatedSeats > 0) {
+      totalMonthlyCostUsd += activeMonthlyCostUsd;
+      pools.push({
+        provider,
+        activeSeats,
+        continuingSeats,
+        allocatedSeats,
+        remainderSeats,
+        overAllocatedSeats,
+        continuingDeficitSeats,
+        unitMonthlyCostUsd,
+        activeMonthlyCostUsd,
+      });
+    }
+  }
+
+  let allocatedMonthlyCostUsd = 0;
+  const holderSummaries: HolderSummary[] = holders
+    .map((h) => {
+      const provs = (holderProviders.get(h.id) ?? []).sort((a, b) => compareProviders(a.provider, b.provider));
+      const monthlyCostUsd = round2(provs.reduce((s, p) => s + p.monthlyCostUsd, 0));
+      const totalSeats = round4(provs.reduce((s, p) => s + p.seats, 0));
+      allocatedMonthlyCostUsd += monthlyCostUsd;
+      return {
+        id: h.id,
+        name: h.name,
+        isRemainder: h.isRemainder,
+        note: h.note,
+        monthlyCostUsd,
+        totalSeats,
+        providers: provs,
+      };
+    })
+    .sort((a, b) => b.monthlyCostUsd - a.monthlyCostUsd || Number(a.isRemainder) - Number(b.isRemainder) || a.name.localeCompare(b.name));
+
+  const recentChanges = buildChangeEvents(holders, allocations, {
+    providersFilter: input.providersFilter,
+    limit: input.recentLimit ?? 20,
+  }).filter((ev) => ev.date <= asOf);
+
+  return {
+    asOf,
+    remainderHolderName: remainderHolder?.name ?? null,
+    totalMonthlyCostUsd: round2(totalMonthlyCostUsd),
+    allocatedMonthlyCostUsd: round2(allocatedMonthlyCostUsd),
+    pools,
+    holders: holderSummaries,
+    recentChanges,
+  };
+}
+
+/** Pure day-by-day prorated summary for a calendar month ("YYYY-MM"). */
+export function computeHolderMonthSummary(input: {
+  holders: readonly HolderRow[];
+  allocations: readonly AllocationRow[];
+  supplyByProvider: ReadonlyMap<string, ProviderSupply>;
+  month: string;
+  providersFilter?: readonly string[] | null;
+}): HolderMonthSummary {
+  const m = MONTH_RE.exec(input.month.trim());
+  if (!m) throw new UsageError(`month must be YYYY-MM, got "${input.month}"`);
+  const year = Number(m[1]);
+  const monthNum = Number(m[2]);
+  const days = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const monthStart = `${year}-${pad(monthNum)}-01`;
+  const monthEnd = `${year}-${pad(monthNum)}-${pad(days)}`;
+
+  const endOverview = computeHolderOverview({
+    holders: input.holders,
+    allocations: input.allocations,
+    supplyByProvider: input.supplyByProvider,
+    asOf: monthEnd,
+    providersFilter: input.providersFilter,
+    recentLimit: 200,
+  });
+
+  const seatSum = new Map<string, number>();
+  const endSeatsMap = new Map<string, number>();
+  const unitCostByProvider = new Map(endOverview.pools.map((p) => [p.provider, p.unitMonthlyCostUsd]));
+  const providers = endOverview.pools.map((p) => p.provider);
+
+  for (let d = 1; d <= days; d++) {
+    const dayStr = `${year}-${pad(monthNum)}-${pad(d)}`;
+    const snap = computeHolderOverview({
+      holders: input.holders,
+      allocations: input.allocations,
+      supplyByProvider: input.supplyByProvider,
+      asOf: dayStr,
+      providersFilter: input.providersFilter,
+      recentLimit: 0,
+    });
+    for (const h of snap.holders) {
+      for (const p of h.providers) {
+        const key = `${h.id}\0${p.provider}`;
+        seatSum.set(key, (seatSum.get(key) ?? 0) + p.seats);
+        if (d === days) endSeatsMap.set(key, p.seats);
+      }
+    }
+  }
+
+  const rows: HolderMonthRow[] = [];
+  for (const h of input.holders) {
+    for (const provider of providers) {
+      const key = `${h.id}\0${provider}`;
+      const avgSeats = round4((seatSum.get(key) ?? 0) / days);
+      const endSeats = round4(endSeatsMap.get(key) ?? 0);
+      if (avgSeats <= EPSILON && endSeats <= EPSILON) continue;
+      const unitCost = unitCostByProvider.get(provider) ?? defaultUnitMonthlyCost(provider);
+      rows.push({
+        holderId: h.id,
+        holderName: h.name,
+        isRemainder: h.isRemainder,
+        provider,
+        avgSeats,
+        endSeats,
+        proratedMonthlyCostUsd: round2(avgSeats * unitCost),
+        endMonthlyCostUsd: round2(endSeats * unitCost),
+      });
+    }
+  }
+  rows.sort((a, b) => compareProviders(a.provider, b.provider) || b.proratedMonthlyCostUsd - a.proratedMonthlyCostUsd || a.holderName.localeCompare(b.holderName));
+
+  const changes = buildChangeEvents(input.holders, input.allocations, {
+    providersFilter: input.providersFilter,
+  }).filter((c) => c.date >= monthStart && c.date <= monthEnd);
+
+  return {
+    month: input.month.trim(),
+    days,
+    remainderHolderName: endOverview.remainderHolderName,
+    pools: endOverview.pools,
+    rows,
+    changes,
+  };
+}
+
+// ------------------------------------------------------------ DB operations
+
+function parseHolderRow(r: Record<string, unknown>): HolderRow {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    isRemainder: Boolean(r.is_remainder),
+    note: r.note !== null && r.note !== undefined ? String(r.note) : null,
+    createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+  };
+}
+
+function parseAllocationRow(r: Record<string, unknown>): AllocationRow {
+  return {
+    holderId: String(r.holder_id),
+    provider: String(r.provider).toLowerCase(),
+    effectiveFrom: toIsoDate(r.effective_from),
+    seats: num(r.seats),
+    note: r.note !== null && r.note !== undefined ? String(r.note) : null,
+  };
+}
+
+export async function findHolder(sql: Db, nameOrId: string): Promise<HolderRow | null> {
+  const wanted = nameOrId.trim();
+  const slug = slugify(wanted);
+  const rows = await sql<Record<string, unknown>[]>`
+    select id, name, is_remainder, note, created_at
+    from holders
+    where id = ${slug} or lower(name) = lower(${wanted})
+    order by (id = ${slug}) desc
+    limit 1`;
+  return rows[0] ? parseHolderRow(rows[0]) : null;
+}
+
+async function requireHolder(sql: Db, nameOrId: string): Promise<HolderRow> {
+  const holder = await findHolder(sql, nameOrId);
+  if (!holder) throw new UsageError(`no such holder: "${nameOrId}" (create it first with: holders add "${nameOrId}")`);
+  return holder;
+}
+
+export async function listHoldersRaw(sql: Db): Promise<HolderRow[]> {
+  const rows = await sql<Record<string, unknown>[]>`
+    select id, name, is_remainder, note, created_at
+    from holders
+    order by is_remainder asc, name asc`;
+  return rows.map(parseHolderRow);
+}
+
+export async function listAllocationsRaw(sql: Db): Promise<AllocationRow[]> {
+  const rows = await sql<Record<string, unknown>[]>`
+    select holder_id, provider, effective_from, seats::float8 as seats, note
+    from holder_allocations
+    order by effective_from asc, provider asc, holder_id asc`;
+  return rows.map(parseAllocationRow);
+}
+
+export async function addHolder(
+  sql: Db,
+  opts: { name: string; isRemainder?: boolean; note?: string | null },
+): Promise<HolderRow> {
+  const display = opts.name.trim();
+  const id = slugify(display);
+  if (!id) throw new UsageError(`"${opts.name}" has no letters or digits to build an id from`);
+  const existing = await findHolder(sql, display);
+  if (existing) throw new UsageError(`holder "${existing.name}" (${existing.id}) already exists`);
+
+  return await sql.begin(async (tx) => {
+    if (opts.isRemainder) {
+      await tx`update holders set is_remainder = false where is_remainder = true`;
+    }
+    const [row] = await tx<Record<string, unknown>[]>`
+      insert into holders (id, name, is_remainder, note)
+      values (${id}, ${display}, ${Boolean(opts.isRemainder)}, ${opts.note ?? null})
+      returning id, name, is_remainder, note, created_at`;
+    return parseHolderRow(row!);
+  });
+}
+
+export async function renameHolder(sql: Db, nameOrId: string, newName: string): Promise<HolderRow> {
+  const holder = await requireHolder(sql, nameOrId);
+  const display = newName.trim();
+  if (!display) throw new UsageError("new name must not be empty");
+  const conflict = await sql<Record<string, unknown>[]>`
+    select id, name from holders where lower(name) = lower(${display}) and id <> ${holder.id} limit 1`;
+  if (conflict.length > 0) throw new UsageError(`holder "${conflict[0]!.name}" already exists`);
+  const [row] = await sql<Record<string, unknown>[]>`
+    update holders set name = ${display} where id = ${holder.id}
+    returning id, name, is_remainder, note, created_at`;
+  return parseHolderRow(row!);
+}
+
+export async function setRemainderHolder(sql: Db, nameOrId: string | null): Promise<HolderRow | null> {
+  return await sql.begin(async (tx) => {
+    if (nameOrId === null) {
+      await tx`update holders set is_remainder = false where is_remainder = true`;
+      return null;
+    }
+    const wanted = nameOrId.trim();
+    const slug = slugify(wanted);
+    const found = await tx<Record<string, unknown>[]>`
+      select id, name, is_remainder, note, created_at
+      from holders
+      where id = ${slug} or lower(name) = lower(${wanted})
+      order by (id = ${slug}) desc
+      limit 1`;
+    if (!found[0]) throw new UsageError(`no such holder: "${nameOrId}"`);
+    const targetId = String(found[0].id);
+    await tx`update holders set is_remainder = false where is_remainder = true and id <> ${targetId}`;
+    const [row] = await tx<Record<string, unknown>[]>`
+      update holders set is_remainder = true where id = ${targetId}
+      returning id, name, is_remainder, note, created_at`;
+    return parseHolderRow(row!);
+  });
+}
+
+export async function deleteHolder(sql: Db, nameOrId: string): Promise<HolderRow> {
+  const holder = await requireHolder(sql, nameOrId);
+  await sql`delete from holders where id = ${holder.id}`;
+  return holder;
+}
+
+export async function setHolderAllocation(
+  sql: Db,
+  opts: {
+    holder: string;
+    provider: string;
+    seats: number;
+    effectiveFrom: string;
+    note?: string | null;
+  },
+): Promise<{ holder: HolderRow; provider: string; effectiveFrom: string; previousSeats: number; seats: number }> {
+  const holder = await requireHolder(sql, opts.holder);
+  if (holder.isRemainder) {
+    throw new UsageError(
+      `"${holder.name}" is the remainder holder and automatically absorbs unallocated pool seats. Adjust the other holders or transfer seats to/from "${holder.name}" instead.`,
+    );
+  }
+  const provider = normalizeProvider(opts.provider);
+  const effectiveFrom = parseIsoDate(opts.effectiveFrom);
+  if (!Number.isFinite(opts.seats) || opts.seats < 0) {
+    throw new UsageError(`seats must be a non-negative number, got "${opts.seats}"`);
+  }
+  const seats = round4(opts.seats);
+
+  return await sql.begin(async (tx) => {
+    const prevRows = await tx<Record<string, unknown>[]>`
+      select seats::float8 as seats
+      from holder_allocations
+      where holder_id = ${holder.id} and provider = ${provider} and effective_from <= ${effectiveFrom}::date
+      order by effective_from desc
+      limit 1`;
+    const previousSeats = prevRows[0] ? round4(num(prevRows[0].seats)) : 0;
+
+    await tx`
+      insert into holder_allocations (holder_id, provider, effective_from, seats, note, updated_at)
+      values (${holder.id}, ${provider}, ${effectiveFrom}::date, ${seats}, ${opts.note ?? null}, now())
+      on conflict (holder_id, provider, effective_from) do update set
+        seats = excluded.seats,
+        note = coalesce(excluded.note, holder_allocations.note),
+        updated_at = now()`;
+
+    return { holder, provider, effectiveFrom, previousSeats, seats };
+  });
+}
+
+export async function transferHolderAllocation(
+  sql: Db,
+  opts: {
+    from: string;
+    to: string;
+    provider: string;
+    seats: number;
+    effectiveFrom: string;
+    note?: string | null;
+  },
+): Promise<{
+  from: HolderRow;
+  to: HolderRow;
+  provider: string;
+  effectiveFrom: string;
+  seats: number;
+  fromAfter: number | null;
+  toAfter: number | null;
+}> {
+  const from = await requireHolder(sql, opts.from);
+  const to = await requireHolder(sql, opts.to);
+  if (from.id === to.id) throw new UsageError("source and destination holders must be different");
+  const provider = normalizeProvider(opts.provider);
+  const effectiveFrom = parseIsoDate(opts.effectiveFrom);
+  if (!Number.isFinite(opts.seats) || opts.seats <= 0) {
+    throw new UsageError(`transfer seats must be a positive number, got "${opts.seats}"`);
+  }
+  const delta = round4(opts.seats);
+  const defaultNote = opts.note ?? `Transferred ${delta} seat(s): ${from.name} -> ${to.name}`;
+
+  return await sql.begin(async (tx) => {
+    const seatsAt = async (holderId: string): Promise<number> => {
+      const rows = await tx<Record<string, unknown>[]>`
+        select seats::float8 as seats
+        from holder_allocations
+        where holder_id = ${holderId} and provider = ${provider} and effective_from <= ${effectiveFrom}::date
+        order by effective_from desc
+        limit 1`;
+      return rows[0] ? round4(num(rows[0].seats)) : 0;
+    };
+
+    const upsert = async (holderId: string, nextSeats: number): Promise<void> => {
+      await tx`
+        insert into holder_allocations (holder_id, provider, effective_from, seats, note, updated_at)
+        values (${holderId}, ${provider}, ${effectiveFrom}::date, ${nextSeats}, ${defaultNote}, now())
+        on conflict (holder_id, provider, effective_from) do update set
+          seats = excluded.seats,
+          note = excluded.note,
+          updated_at = now()`;
+    };
+
+    let fromAfter: number | null = null;
+    let toAfter: number | null = null;
+
+    if (!from.isRemainder) {
+      const curFrom = await seatsAt(from.id);
+      if (curFrom + EPSILON < delta) {
+        throw new UsageError(
+          `${from.name} only holds ${curFrom} ${provider} seat(s) on ${effectiveFrom}; cannot transfer ${delta}`,
+        );
+      }
+      fromAfter = round4(Math.max(0, curFrom - delta));
+      await upsert(from.id, fromAfter);
+    }
+
+    if (!to.isRemainder) {
+      const curTo = await seatsAt(to.id);
+      toAfter = round4(curTo + delta);
+      await upsert(to.id, toAfter);
+    }
+
+    return { from, to, provider, effectiveFrom, seats: delta, fromAfter, toAfter };
+  });
+}
+
+export async function listHolderHistory(
+  sql: Db,
+  opts: { provider?: string | null; holder?: string | null; limit?: number } = {},
+): Promise<HolderChangeEvent[]> {
+  const [holders, allocations] = await Promise.all([listHoldersRaw(sql), listAllocationsRaw(sql)]);
+  let holderId: string | null = null;
+  if (opts.holder) {
+    const h = await findHolder(sql, opts.holder);
+    if (!h) throw new UsageError(`no such holder: "${opts.holder}"`);
+    holderId = h.id;
+  }
+  const providersFilter = opts.provider ? [normalizeProvider(opts.provider)] : null;
+  return buildChangeEvents(holders, allocations, {
+    providersFilter,
+    holderId,
+    limit: opts.limit,
+  });
+}
+
+export async function buildHolderOverview(
+  sql: Db,
+  opts: { nowMs?: number; tz?: string; asOf?: string | null; providers?: readonly string[] | null } = {},
+): Promise<HolderOverview | null> {
+  const holders = await listHoldersRaw(sql);
+  if (holders.length === 0) return null;
+  const nowMs = opts.nowMs ?? Date.now();
+  const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
+  const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
+  const supplyByProvider = summarizePoolSupply(subs, nowMs);
+  return computeHolderOverview({
+    holders,
+    allocations,
+    supplyByProvider,
+    asOf,
+    providersFilter: opts.providers ?? null,
+  });
+}
+
+export async function buildHolderMonthReport(
+  sql: Db,
+  opts: { month: string; nowMs?: number; providers?: readonly string[] | null },
+): Promise<HolderMonthSummary | null> {
+  const holders = await listHoldersRaw(sql);
+  if (holders.length === 0) return null;
+  const nowMs = opts.nowMs ?? Date.now();
+  const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
+  const supplyByProvider = summarizePoolSupply(subs, nowMs);
+  return computeHolderMonthSummary({
+    holders,
+    allocations,
+    supplyByProvider,
+    month: opts.month,
+    providersFilter: opts.providers ?? null,
+  });
+}

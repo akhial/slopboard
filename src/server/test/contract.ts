@@ -3,7 +3,7 @@
 
 import type { Board, PersonDetail } from "../../shared/api.ts";
 
-type Spec = string | readonly [Spec] | { readonly [key: string]: Spec };
+type Spec = string | readonly [Spec] | { readonly _nullable?: true; readonly [key: string]: Spec | boolean | undefined };
 
 const TOKENS = { input: "int", cacheRead: "int", cacheWrite: "int", output: "int", reasoning: "int", total: "int" } as const;
 
@@ -70,6 +70,57 @@ const BOARD: Spec = {
       timingHint: "string?",
     },
   ],
+  holders: {
+    _nullable: true,
+    asOf: "day",
+    remainderHolderName: "string?",
+    totalMonthlyCostUsd: "number",
+    allocatedMonthlyCostUsd: "number",
+    pools: [
+      {
+        provider: "string",
+        activeSeats: "number",
+        continuingSeats: "number",
+        allocatedSeats: "number",
+        remainderSeats: "number",
+        overAllocatedSeats: "number",
+        continuingDeficitSeats: "number",
+        unitMonthlyCostUsd: "number",
+        activeMonthlyCostUsd: "number",
+      },
+    ],
+    holders: [
+      {
+        id: "slug",
+        name: "string",
+        isRemainder: "boolean",
+        note: "string?",
+        monthlyCostUsd: "number",
+        totalSeats: "number",
+        providers: [
+          {
+            provider: "string",
+            seats: "number",
+            monthlyCostUsd: "number",
+            poolShare: "number?",
+            isRemainder: "boolean",
+            effectiveFrom: "day?",
+          },
+        ],
+      },
+    ],
+    recentChanges: [
+      {
+        date: "day",
+        provider: "string",
+        holderId: "slug",
+        holderName: "string",
+        previousSeats: "number",
+        seats: "number",
+        note: "string?",
+      },
+    ],
+  },
   lastEventAt: "iso?",
   collectorLagSeconds: "number?",
   totals: {
@@ -308,15 +359,17 @@ function check(value: unknown, spec: Spec, path: string, problems: string[]): vo
     value.forEach((item, i) => check(item, spec[0] as Spec, `${path}[${i}]`, problems));
     return;
   }
+  const shape = spec as { readonly _nullable?: true; readonly [key: string]: Spec | boolean | undefined };
+  if (value === null && shape._nullable) return;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return void problems.push(`${path}: expected an object`);
   }
-  const shape = spec as { readonly [key: string]: Spec };
   const have = Object.keys(value).sort().join(",");
-  const want = Object.keys(shape).sort().join(",");
+  const wantKeys = Object.keys(shape).filter((k) => k !== "_nullable").sort();
+  const want = wantKeys.join(",");
   if (have !== want) problems.push(`${path}: keys are [${have}], contract says [${want}]`);
-  for (const [key, sub] of Object.entries(shape)) {
-    if (key in value) check((value as Record<string, unknown>)[key], sub, `${path}.${key}`, problems);
+  for (const key of wantKeys) {
+    if (key in value) check((value as Record<string, unknown>)[key], shape[key] as Spec, `${path}.${key}`, problems);
   }
 }
 

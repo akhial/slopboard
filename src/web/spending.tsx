@@ -5,6 +5,7 @@ import { go, hrefFor, personHref, providerLabel, rangeInfo } from "./data.ts";
 import { multiplier, outputPerDollar, PriceNotes, providerSpend, ServiceDetails, SpendSummary } from "./economics.tsx";
 import type { Service } from "./economics.tsx";
 import { compact, count, full, monthLabel, pct, usd } from "./format.ts";
+import { HoldersLedger } from "./holders.tsx";
 import { allMonths, change, MonthChart, MonthPicker } from "./monthly.tsx";
 import { Avatar, castOf, personStyle } from "./ui.tsx";
 import "./spending.css";
@@ -98,6 +99,7 @@ function Ledger({
   highlight: (id: string | null) => void;
 }) {
   const isSub = board.costMode === "subscription";
+  const isHolders = section === "holders" && board.holders !== null;
   const services = section === "models" || section === "providers";
   const valueLabel = isSub ? "Spend" : "API value";
   const total = month ? month.costUsd : board.totals.costUsd;
@@ -138,7 +140,7 @@ function Ledger({
     <section className="sp-ledger" aria-label="Cost breakdown">
       <div className="sp-controls">
         <nav aria-label="Spend by">
-          <a href={hrefFor({ spending: null })} onClick={go} aria-current={!services && !month ? "page" : undefined}>
+          <a href={hrefFor({ spending: null })} onClick={go} aria-current={!services && !month && !isHolders ? "page" : undefined}>
             Developers
           </a>
           <a href={hrefFor({ spending: "models" })} onClick={go} aria-current={section === "models" ? "page" : undefined}>
@@ -156,20 +158,31 @@ function Ledger({
               Months
             </a>
           )}
+          {board.holders && (
+            <a href={hrefFor({ spending: "holders" })} onClick={go} aria-current={isHolders ? "page" : undefined}>
+              Holders
+            </a>
+          )}
         </nav>
-        <label className="sp-select">
-          <span>Sort by</span>
-          <select aria-label="Sort by" value={by.id} onChange={(e) => setSort(e.currentTarget.value)}>
-            {criteria.map((c) => (
-              <option value={c.id} key={c.id}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-          <Icon name="chevron" />
-        </label>
+        {!isHolders && (
+          <label className="sp-select">
+            <span>Sort by</span>
+            <select aria-label="Sort by" value={by.id} onChange={(e) => setSort(e.currentTarget.value)}>
+              {criteria.map((c) => (
+                <option value={c.id} key={c.id}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron" />
+          </label>
+        )}
       </div>
-      {month && <MonthPicker board={board} month={month} previous={previous} />}
+      {isHolders && board.holders ? (
+        <HoldersLedger overview={board.holders} />
+      ) : (
+        <>
+          {month && <MonthPicker board={board} month={month} previous={previous} />}
       {!rows.length ? (
         <p className="sp-empty">
           No {title.toLowerCase()} activity {rangeInfo(board.range).phrase}. Try another range or provider.
@@ -256,6 +269,8 @@ function Ledger({
             })}
           </ul>
         </div>
+      )}
+        </>
       )}
     </section>
   );

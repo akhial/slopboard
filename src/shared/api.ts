@@ -296,6 +296,87 @@ export interface SubscriptionReminder {
   timingHint: string | null;
 }
 
+/** One holder's account-equivalent allocation within a single provider pool. */
+export interface HolderProviderAllocation {
+  provider: string;
+  /** Account-equivalent seats (1.0 = one top-tier subscription; 0.25 = quarter seat). */
+  seats: number;
+  /** Estimated monthly USD obligation (`seats * unitMonthlyCostUsd`). */
+  monthlyCostUsd: number;
+  /** Share of this provider's currently active pool (0..1), or null when the pool is empty. */
+  poolShare: number | null;
+  /** True when derived automatically as the pool's unallocated remainder. */
+  isRemainder: boolean;
+  /** Effective date ("YYYY-MM-DD") of the active explicit allocation, or null for remainder. */
+  effectiveFrom: string | null;
+}
+
+/** Aggregated quota and monthly cost share for one holder. */
+export interface HolderSummary {
+  id: string;
+  name: string;
+  /** True for the single fallback holder (e.g. Wizuit) absorbing unallocated pool supply. */
+  isRemainder: boolean;
+  note: string | null;
+  /** Total monthly USD share across included providers. */
+  monthlyCostUsd: number;
+  /** Total account-equivalent seats across included providers. */
+  totalSeats: number;
+  /** Non-zero provider allocations in canonical provider order. */
+  providers: HolderProviderAllocation[];
+}
+
+/** Supply vs allocation reconciliation for one provider pool. */
+export interface HolderPoolBalance {
+  provider: string;
+  /** Currently active account-equivalent seats across non-ignored upstream subscriptions. */
+  activeSeats: number;
+  /** Account-equivalent seats continuing after pending cancellations expire. */
+  continuingSeats: number;
+  /** Total explicit seats assigned to non-remainder holders. */
+  allocatedSeats: number;
+  /** Unallocated seats absorbed by the remainder holder (or left unassigned if none). */
+  remainderSeats: number;
+  /** Positive deficit when allocatedSeats > activeSeats. */
+  overAllocatedSeats: number;
+  /** Positive deficit when allocatedSeats > continuingSeats (shrinking pool warning). */
+  continuingDeficitSeats: number;
+  /** Monthly USD per 1.0 account-equivalent seat in this pool. */
+  unitMonthlyCostUsd: number;
+  /** Total monthly USD across currently active subscriptions in this pool. */
+  activeMonthlyCostUsd: number;
+}
+
+/** Dated allocation change or transfer event for auditability. */
+export interface HolderChangeEvent {
+  /** ISO date ("YYYY-MM-DD") the change took effect. */
+  date: string;
+  provider: string;
+  holderId: string;
+  holderName: string;
+  previousSeats: number;
+  seats: number;
+  note: string | null;
+}
+
+/** Quota holder allocations, pool balance, and recent swaps (filtered by `Board.providers`). */
+export interface HolderOverview {
+  /** ISO date ("YYYY-MM-DD") in the board timezone that this snapshot reflects. */
+  asOf: string;
+  /** Name of the remainder holder, or null when no remainder holder is configured. */
+  remainderHolderName: string | null;
+  /** Total active monthly USD across included provider pools. */
+  totalMonthlyCostUsd: number;
+  /** Total explicit + remainder monthly USD allocated across holders (can exceed supply when over-allocated). */
+  allocatedMonthlyCostUsd: number;
+  /** Per-provider supply vs allocation balance. */
+  pools: HolderPoolBalance[];
+  /** Per-holder breakdown, sorted by monthlyCostUsd desc. */
+  holders: HolderSummary[];
+  /** Recent allocation changes and swaps (newest first, at most 20). */
+  recentChanges: HolderChangeEvent[];
+}
+
 export interface MonthlyPersonSpend {
   /** Person id, always present in Board.people. */
   personId: string;
@@ -468,6 +549,8 @@ export interface Board {
   burnSprints: BurnSprintAlert[];
   /** Actionable subscription reminders (cancel / resubscribe / uncancel) over the next 30 days, soonest first. */
   reminders: SubscriptionReminder[];
+  /** Quota holder allocations & pool balance (filtered by `providers`), or null when no holders are configured. */
+  holders: HolderOverview | null;
   /** Newest event stored, null when the store is empty. */
   lastEventAt: string | null;
   /**

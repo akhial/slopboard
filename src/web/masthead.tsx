@@ -209,6 +209,12 @@ function QuickFind({ people }: { people: PersonRef[] }) {
       group: "Spending",
     },
     {
+      name: "Quota holders",
+      icon: <Icon name="wallet" />,
+      href: hrefFor({ personId: null, view: "spending", spending: "holders" }),
+      group: "Spending",
+    },
+    {
       name: "Records",
       icon: <Icon name="trophy" />,
       href: hrefFor({ personId: null, view: "awards", awards: "records" }),

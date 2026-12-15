@@ -614,3 +614,189 @@
     font-size: 0.63rem;
   }
 }
+
+/* Quota holders ledger inside Spending. */
+.sp-holder-pools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: 0.75rem;
+  padding: 1rem 1.3rem;
+  border-bottom: 1px solid var(--line);
+}
+.sp-holder-pool {
+  background: color-mix(in srgb, var(--card-2) 65%, transparent);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  padding: 0.8rem 0.95rem;
+  display: grid;
+  gap: 0.35rem;
+}
+.sp-holder-pool-head,
+.sp-holder-pool-name,
+.sp-holder-pool-meta,
+.sp-holder-pills,
+.sp-holder-pill {
+  display: flex;
+  align-items: center;
+}
+.sp-holder-pool-head,
+.sp-holder-pool-meta {
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.sp-holder-pool-name {
+  gap: 0.45rem;
+  font: 700 0.92rem/1.2 var(--display);
+}
+.sp-holder-pool-name i,
+.sp-holder-pill i {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 2px;
+  background: var(--prov);
+  flex: none;
+}
+.sp-holder-status {
+  padding: 0.16rem 0.48rem;
+  border-radius: var(--r-s);
+  font: 680 0.72rem/1.2 var(--mono);
+  background: var(--card);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.sp-holder-status[data-tone="ok"] {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 35%, var(--line));
+}
+.sp-holder-status[data-tone="warn"] {
+  background: color-mix(in srgb, var(--gold) 16%, var(--card));
+  color: var(--hot);
+  border-color: color-mix(in srgb, var(--gold) 45%, var(--line));
+}
+.sp-holder-status[data-tone="danger"] {
+  background: color-mix(in srgb, var(--accent) 18%, var(--card));
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.sp-holder-pool-meta {
+  font: 500 0.78rem/1.3 var(--mono);
+  color: var(--muted);
+}
+.sp-holder-pool-meta b {
+  color: var(--fg);
+}
+.sp-holder-pool-sub {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.sp-holder-grid {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) minmax(0, 1.7fr) 7.5rem 1rem;
+}
+.sp-holder-badge {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: color-mix(in srgb, var(--gold) 18%, var(--card-2));
+  color: var(--hot);
+  font: 780 0.88rem/1 var(--display);
+}
+.sp-holder-badge[data-remainder] {
+  background: var(--card-2);
+  color: var(--muted);
+  border: 1px dashed var(--line-2);
+}
+.sp-holder-tag {
+  font: 650 0.68rem/1 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-style: normal;
+  color: var(--muted);
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  padding: 0.14rem 0.36rem;
+  margin-left: 0.45rem;
+  vertical-align: middle;
+}
+.sp-holder-pills {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.sp-holder-pill {
+  gap: 0.35rem;
+  padding: 0.2rem 0.48rem;
+  border-radius: var(--r-s);
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  font: 540 0.76rem/1.2 var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sp-holder-pill b {
+  color: var(--fg);
+  font-weight: 700;
+}
+.sp-holder-muted {
+  color: var(--muted);
+}
+.sp-holder-changes {
+  padding: 0.85rem 1.3rem 1.05rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.sp-holder-changes summary {
+  cursor: pointer;
+  font-weight: 640;
+  width: fit-content;
+}
+.sp-holder-changes summary:hover {
+  color: var(--fg);
+}
+.sp-holder-changes ul {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.sp-holder-changes li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+}
+.sp-holder-changes time,
+.sp-holder-delta {
+  font: 560 0.78rem/1.2 var(--mono);
+}
+.sp-holder-changes b,
+.sp-holder-delta {
+  color: var(--fg);
+}
+.sp-holder-note {
+  color: var(--muted);
+}
+@container spending (max-width:48rem) {
+  .sp-holder-grid {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 6.5rem 0.9rem;
+  }
+  .sp-holder-pills {
+    display: none;
+  }
+  .sp-holders .sp-name small {
+    display: block;
+  }
+}
+@container spending (max-width:30rem) {
+  .sp-holder-pools,
+  .sp-holder-changes {
+    padding-inline: 0.85rem;
+  }
+  .sp-holder-grid {
+    grid-template-columns: minmax(0, 1fr) 22% 5.2rem 0.85rem;
+  }
+}

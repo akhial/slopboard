@@ -767,6 +767,7 @@ function emptyBoard(range: RangeKey, now: number, registered: boolean, providers
     pools: [],
     burnSprints: [],
     reminders: [],
+    holders: null,
     lastEventAt: null,
     collectorLagSeconds: registered ? 4 : null,
     totals: { requests: 0, failedRequests: 0, tokens: { ...ZERO }, costUsd: 0, listCostUsd: 0, threads: 0, subagents: 0, people: 0, tokensPerMinuteNow: 0 },
@@ -1372,6 +1373,97 @@ export function mockBoard(
     ? allMockReminders.filter((r) => activeProviders.includes(r.provider))
     : allMockReminders;
 
+  const mockHolderPools = [
+    {
+      provider: "claude",
+      activeSeats: 6,
+      continuingSeats: 5,
+      allocatedSeats: 5,
+      remainderSeats: 1,
+      overAllocatedSeats: 0,
+      continuingDeficitSeats: 0,
+      unitMonthlyCostUsd: 200,
+      activeMonthlyCostUsd: 1200,
+    },
+    {
+      provider: "codex",
+      activeSeats: 1,
+      continuingSeats: 1,
+      allocatedSeats: 0.75,
+      remainderSeats: 0.25,
+      overAllocatedSeats: 0,
+      continuingDeficitSeats: 0,
+      unitMonthlyCostUsd: 200,
+      activeMonthlyCostUsd: 200,
+    },
+  ].filter((p) => !activeProviders || activeProviders.includes(p.provider));
+  const mockHoldersList = [
+    {
+      id: "memo",
+      name: "Memo",
+      isRemainder: false,
+      note: null,
+      providers: [
+        { provider: "claude", seats: 2.5, monthlyCostUsd: 500, poolShare: 2.5 / 6, isRemainder: false, effectiveFrom: isoDay(-14) },
+        { provider: "codex", seats: 0.25, monthlyCostUsd: 50, poolShare: 0.25, isRemainder: false, effectiveFrom: isoDay(-11) },
+      ],
+    },
+    {
+      id: "speed-transfer",
+      name: "Speed Transfer",
+      isRemainder: false,
+      note: null,
+      providers: [
+        { provider: "claude", seats: 1.5, monthlyCostUsd: 300, poolShare: 1.5 / 6, isRemainder: false, effectiveFrom: isoDay(-10) },
+        { provider: "codex", seats: 0.25, monthlyCostUsd: 50, poolShare: 0.25, isRemainder: false, effectiveFrom: isoDay(-11) },
+      ],
+    },
+    {
+      id: "taalimup",
+      name: "TaalimUP",
+      isRemainder: false,
+      note: null,
+      providers: [
+        { provider: "claude", seats: 1, monthlyCostUsd: 200, poolShare: 1 / 6, isRemainder: false, effectiveFrom: isoDay(-30) },
+        { provider: "codex", seats: 0.25, monthlyCostUsd: 50, poolShare: 0.25, isRemainder: false, effectiveFrom: isoDay(-11) },
+      ],
+    },
+    {
+      id: "wizuit",
+      name: "Wizuit",
+      isRemainder: true,
+      note: "Company remainder",
+      providers: [
+        { provider: "claude", seats: 1, monthlyCostUsd: 200, poolShare: 1 / 6, isRemainder: true, effectiveFrom: null },
+        { provider: "codex", seats: 0.25, monthlyCostUsd: 50, poolShare: 0.25, isRemainder: true, effectiveFrom: null },
+      ],
+    },
+  ].map((h) => {
+    const provs = h.providers.filter((p) => !activeProviders || activeProviders.includes(p.provider));
+    return {
+      ...h,
+      monthlyCostUsd: provs.reduce((s, p) => s + p.monthlyCostUsd, 0),
+      totalSeats: provs.reduce((s, p) => s + p.seats, 0),
+      providers: provs,
+    };
+  });
+  const mockChanges = [
+    { date: isoDay(-10), provider: "claude", holderId: "speed-transfer", holderName: "Speed Transfer", previousSeats: 1, seats: 1.5, note: "Added 0.5 seat" },
+    { date: isoDay(-11), provider: "codex", holderId: "memo", holderName: "Memo", previousSeats: 0.5, seats: 0.25, note: "Split 4 ways" },
+  ].filter((c) => !activeProviders || activeProviders.includes(c.provider));
+  const holders =
+    mockHolderPools.length > 0
+      ? {
+          asOf: isoDay(0),
+          remainderHolderName: "Wizuit",
+          totalMonthlyCostUsd: mockHolderPools.reduce((s, p) => s + p.activeMonthlyCostUsd, 0),
+          allocatedMonthlyCostUsd: mockHoldersList.reduce((s, h) => s + h.monthlyCostUsd, 0),
+          pools: mockHolderPools,
+          holders: mockHoldersList,
+          recentChanges: mockChanges,
+        }
+      : null;
+
   return {
     generatedAt: new Date(now).toISOString(),
     range,
@@ -1383,6 +1475,7 @@ export function mockBoard(
     pools,
     burnSprints,
     reminders,
+    holders,
     lastEventAt: lastEvent ? new Date(lastEvent.t).toISOString() : null,
     collectorLagSeconds: lag || 2 + (Math.floor(now / 1000) % 5),
     totals: {

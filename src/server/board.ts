@@ -18,6 +18,7 @@ import type {
 import { buildAwards, buildRecords, type PersonStats, type RecordInputs } from "./awards.ts";
 import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
+import { buildHolderOverview } from "./holders.ts";
 import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 import { buildBoardSubscriptionOps, type SubscriptionTargets, type TargetRange } from "./subscription-plan.ts";
@@ -385,6 +386,7 @@ export async function buildBoard(
     poolSampleRows,
     poolSubRows,
     subscriptionOps,
+    holdersOverview,
   ] = await Promise.all([
     query(sql, `select id, name from people order by id`),
     // 1. Single scan of compact 15-min bucket rollup for all range aggregates.
@@ -856,6 +858,11 @@ export async function buildBoard(
       providers,
       target: subscriptionTarget,
     }),
+    buildHolderOverview(sql, {
+      nowMs: now.getTime(),
+      tz,
+      providers,
+    }),
   ]);
 
   const rollup = asJson<RangeRollupPayload>(rangeRollupRows[0]?.data);
@@ -1283,6 +1290,7 @@ export async function buildBoard(
     pools,
     burnSprints: subscriptionOps.burnSprints,
     reminders: subscriptionOps.reminders,
+    holders: holdersOverview,
     lastEventAt: iso(bounds?.last_event_at),
     collectorLagSeconds,
     totals,

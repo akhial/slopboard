@@ -151,7 +151,7 @@ export function parseUrl(pathname: string, search: string): UrlState {
   const section = view === "usage" ? q.get("usage") : null;
   const usage = section === "quota" || section === "models" || section === "requests" ? section : null;
   const detail = view === "spending" ? q.get("spending") : null;
-  const spending = detail === "models" || detail === "providers" ? detail : parseMonth(detail);
+  const spending = detail === "models" || detail === "providers" || detail === "holders" ? detail : parseMonth(detail);
   const awards = view === "awards" && q.get("awards") === "records" ? "records" : null;
   const tab = personId ? q.get("profile") : null;
   const profile = tab === "models" || tab === "activity" || tab === "history" ? tab : null;

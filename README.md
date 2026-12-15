@@ -147,6 +147,18 @@ slop subscriptions ignore claude small-pro@example.com
 slop subscriptions sync
 ```
 
+- **Quota holders (account-equivalent billing):** Upstream subscriptions are pooled, so you can assign fungible account-equivalent seats (e.g. `1`, `2`, `0.25`) per provider to holders (`Memo`, `TaalimUP`, `Speed Transfer`, etc.) and designate one fallback `--remainder` holder (e.g. `Wizuit`) to absorb unallocated supply. Dated updates and transfers preserve history and surface over-allocation or shrinking-pool warnings in both the CLI and **Spending → Holders**:
+
+```bash
+slop holders add Memo
+slop holders add Wizuit --remainder
+slop holders set Memo claude 3 --from 2026-10-20
+slop holders transfer TaalimUP "Speed Transfer" claude 1 --from 2026-11-20
+slop holders list                  # current snapshot, pool balance, and drift warnings
+slop holders list --month 2026-12  # day-by-day prorated calendar-month ledger
+slop holders history
+```
+
 - **Public API list prices (`api_cost_usd`):** Input tokens, cache reads, cache writes (both 5-minute and 1-hour), and output tokens are each priced at their own LiteLLM rate (with `fast` multiplier where applicable). Used as relative intra-tick weights, shown in tooltips for comparison, and used as the fallback when no subscription data exists.
 - **Not modelled:** long-context pricing tiers (above 200k/272k tokens), priority and flex tiers, batch discounts, and per-image or per-search charges.
 
