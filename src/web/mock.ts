@@ -1313,6 +1313,11 @@ export function mockBoard(
       requiredTokensPerHour: 458_000_000,
       backlogTokens: 2_145_000_000,
       atRiskUsd: 17.71,
+      sessionCapPctPerHour: null,
+      maxBurnablePct: null,
+      lostPct: 0,
+      lostTokens: null,
+      lostUsd: 0,
       cutoffHint: null,
     },
     {
@@ -1333,6 +1338,11 @@ export function mockBoard(
       requiredTokensPerHour: 324_000_000,
       backlogTokens: 1_320_000_000,
       atRiskUsd: 10.95,
+      sessionCapPctPerHour: null,
+      maxBurnablePct: null,
+      lostPct: 0,
+      lostTokens: null,
+      lostUsd: 0,
       cutoffHint: null,
     },
   ];

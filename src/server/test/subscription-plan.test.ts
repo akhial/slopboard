@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { billingCycleFor } from "../subscriptions.ts";
 import {
   buildDrainCurve,
+  computeFiveHourBurnCap,
   computeStagger,
   evaluateCycle,
   extractBoardSubscriptionOps,
   findBestResubscribeWindow,
+  measureFiveHourSharePct,
   parseSubscriptionTargets,
   parseTargetRange,
   planProviderSubscriptions,
@@ -480,6 +482,97 @@ describe("planProviderSubscriptions", () => {
     const memoResub = plan.schedule.find((s) => s.source === "memo@example.com" && s.kind === "resubscribe");
     expect(memoResub).toBeDefined();
     expect(memoResub!.resetCount).toBe(5);
+  });
+
+  test("marks guaranteed unburnable quota as lost on 5h-limited expiry cliffs while keeping achievable sprints at 0 lost", () => {
+    const accounts: PlanAccountInput[] = [
+      {
+        provider: "antigravity",
+        source: "tight@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 18,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-10T00:00:00Z"),
+        endsAtMs: Date.parse("2026-12-18T00:00:00Z"),
+        // 12h runway before 00:00Z expiry => ceil(12/5) = 3 windows * 24% = 72% max burnable, 28% lost!
+        resetAnchorMs: Date.parse("2026-12-17T12:00:00Z"),
+        latestUsedPct: 80,
+        latestSampleMs: nowMs,
+        fiveHourSharePct: 24,
+      },
+      {
+        provider: "antigravity",
+        source: "achievable@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 20,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-10T00:00:00Z"),
+        endsAtMs: Date.parse("2026-12-20T00:00:00Z"),
+        // 32.5h runway => ceil(32.5/5) = 7 windows * 24% => 100% burnable, 0% lost!
+        resetAnchorMs: Date.parse("2026-12-18T15:30:00Z"),
+        latestUsedPct: 80,
+        latestSampleMs: nowMs,
+        fiveHourSharePct: 24,
+      },
+    ];
+    const plan = planProviderSubscriptions("antigravity", accounts, steadyBurnCurve(1.0), {
+      nowMs,
+      target: { min: 1, max: 2 },
+      horizonDays: 30,
+    });
+    const tight = plan.burnSprints.find((b) => b.source === "tight@example.com" && b.kind === "expiry-cliff")!;
+    expect(tight).toBeDefined();
+    expect(tight.sessionCapPctPerHour).toBe(4.8);
+    expect(tight.maxBurnablePct).toBe(72);
+    expect(tight.lostPct).toBe(28);
+    expect(tight.lostUsd).toBeGreaterThan(0);
+    expect(tight.atRiskUsd).toBeGreaterThan(0);
+
+    const achievable = plan.burnSprints.find((b) => b.source === "achievable@example.com" && b.kind === "expiry-cliff")!;
+    expect(achievable).toBeDefined();
+    expect(achievable.sessionCapPctPerHour).toBe(4.8);
+    expect(achievable.maxBurnablePct).toBe(100);
+    expect(achievable.lostPct).toBe(0);
+    expect(achievable.lostUsd).toBe(0);
+  });
+});
+
+describe("5-hour session cap helpers", () => {
+  test("measureFiveHourSharePct measures weekly % per full 5h window from paired samples", () => {
+    const now = Date.parse("2026-12-15T16:00:00Z");
+    const weekReset = Date.parse("2026-12-22T00:00:00Z");
+    const sessReset = Date.parse("2026-12-15T15:00:00Z");
+    const fiveHour = [
+      { tsMs: Date.parse("2026-12-15T10:00:00Z"), usedPct: 10, resetAtMs: sessReset, plan: null },
+      { tsMs: Date.parse("2026-12-15T13:00:00Z"), usedPct: 60, resetAtMs: sessReset + 1000, plan: null },
+    ];
+    const sevenDay = [
+      { tsMs: Date.parse("2026-12-15T10:00:00Z"), usedPct: 20, resetAtMs: weekReset, plan: null },
+      { tsMs: Date.parse("2026-12-15T13:00:00Z"), usedPct: 32.5, resetAtMs: weekReset, plan: null },
+    ];
+    // +50% of 5h window used +12.5% of week => 25% of week per full 5h window.
+    expect(measureFiveHourSharePct(fiveHour, sevenDay, now)).toBe(25);
+  });
+
+  test("computeFiveHourBurnCap accounts for partially-used active 5h windows", () => {
+    const now = Date.parse("2026-12-15T16:00:00Z");
+    // 3h left until expiry, 40% weekly quota left, current 5h window is 80% used and resets AFTER expiry.
+    const cap = computeFiveHourBurnCap({
+      quotaPct: 40,
+      startMs: now - HOUR_MS,
+      endMs: now + 3 * HOUR_MS,
+      nowMs: now,
+      fiveHourSharePct: 25,
+      latestFiveHourUsedPct: 80,
+      latestFiveHourResetAtMs: now + 4 * HOUR_MS,
+    });
+    expect(cap.sessionCapPctPerHour).toBe(5);
+    expect(cap.maxBurnablePct).toBe(5);
+    expect(cap.lostPct).toBe(35);
   });
 });
 

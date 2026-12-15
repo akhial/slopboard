@@ -161,14 +161,8 @@
   height: 0.86rem;
 }
 .u-burn-target {
-  --risk: var(--hot);
-  --stripe: var(--gold);
   display: grid;
   gap: 0.4rem;
-}
-.u-burn-target[data-risk="high"] {
-  --risk: var(--red);
-  --stripe: var(--accent);
 }
 .u-burn-target > span {
   display: flex;
@@ -180,9 +174,18 @@
 .u-burn-target strong {
   font-size: 0.95rem;
 }
-.u-burn-risk,
-.u-burn-target b {
-  color: var(--risk);
+.u-burn-amounts {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.55rem;
+}
+.u-burn-risk {
+  color: var(--hot);
+  font-size: 0.81rem;
+  font-weight: 650;
+}
+.u-burn-lost {
+  color: var(--red);
   font-size: 0.81rem;
   font-weight: 650;
 }
@@ -195,13 +198,21 @@
 }
 .u-burn-track i {
   height: 100%;
+}
+.u-burn-seg-normal {
   background: light-dark(#a8b1c0, #8994a6);
 }
-.u-burn-track i + i {
-  background: repeating-linear-gradient(90deg, #0002 0 3px, transparent 3px 8px), var(--stripe);
+.u-burn-seg-risk {
+  background: repeating-linear-gradient(90deg, #0002 0 3px, transparent 3px 8px), var(--gold);
+}
+.u-burn-seg-lost {
+  background: repeating-linear-gradient(90deg, #0003 0 3px, transparent 3px 8px), var(--red);
 }
 .u-burn-rate {
   text-align: right;
+}
+.u-burn-rate .u-burn-lost {
+  font-size: inherit;
 }
 .u-burn-rate b {
   font: 800 clamp(1.18rem, 2.1cqw, 1.55rem)/1.1 var(--display);

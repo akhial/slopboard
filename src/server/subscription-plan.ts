@@ -66,6 +66,12 @@ export interface PlanAccountInput {
   resetAnchorMs: number | null;
   latestUsedPct: number | null;
   latestSampleMs: number | null;
+  /** Share of weekly quota (0..100%) one full 5-hour window allows, when currently 5h-limited. */
+  fiveHourSharePct?: number | null;
+  /** Latest observed 5-hour window usage (0..100%) when currently 5h-limited. */
+  latestFiveHourUsedPct?: number | null;
+  /** Latest observed 5-hour window reset timestamp (ms) when currently 5h-limited. */
+  latestFiveHourResetAtMs?: number | null;
 }
 
 export interface DrainCurve {
@@ -180,6 +186,11 @@ export interface BurnSprint {
   requiredTokensPerHour: number | null;
   backlogTokens: number | null;
   atRiskUsd: number;
+  sessionCapPctPerHour: number | null;
+  maxBurnablePct: number | null;
+  lostPct: number;
+  lostTokens: number | null;
+  lostUsd: number;
   realAnchorRunwayHours: number | null;
   severity: "high" | "medium";
   note: string;
@@ -1024,7 +1035,16 @@ export function planProviderSubscriptions(
     const backlogPct = Math.max(0, quotaPct - expectedNormalPct);
     const requiredPctPerHour = quotaPct / runwayHours;
     const paceMultiplier = drainCurve.avgPctPerHour > 0 ? requiredPctPerHour / drainCurve.avgPctPerHour : 1;
-    if (backlogPct < 3 && runwayHours > 24 && paceMultiplier < 0.85) return;
+    const cap = computeFiveHourBurnCap({
+      quotaPct,
+      startMs,
+      endMs,
+      nowMs,
+      fiveHourSharePct: acc.fiveHourSharePct,
+      latestFiveHourUsedPct: acc.latestFiveHourUsedPct,
+      latestFiveHourResetAtMs: acc.latestFiveHourResetAtMs,
+    });
+    if (backlogPct < 3 && cap.lostPct <= 0 && runwayHours > 24 && paceMultiplier < 0.85) return;
 
     const key = `${acc.source}\0${Math.round(endMs / HOUR_MS)}`;
     if (seenSprints.has(key)) return;
@@ -1036,7 +1056,7 @@ export function planProviderSubscriptions(
         ? (endMs + acc.upgradeTimeOfDayMs - startMs) / HOUR_MS
         : null;
     const severity: "high" | "medium" =
-      runwayHours <= 18 || backlogPct >= 20 || paceMultiplier >= 1.25 ? "high" : "medium";
+      cap.lostPct > 0 || runwayHours <= 18 || backlogPct >= 20 || paceMultiplier >= 1.25 ? "high" : "medium";
     const realNote =
       realAnchorRunwayHours !== null && realAnchorRunwayHours - runwayHours >= 6
         ? ` (${Math.round(realAnchorRunwayHours)}h if using real Stripe cutoff)`
@@ -1045,6 +1065,8 @@ export function planProviderSubscriptions(
     const requiredTokens = tpqw !== null ? Math.round((quotaPct / 100) * tpqw) : null;
     const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
     const backlogTokens = tpqw !== null ? Math.round((backlogPct / 100) * tpqw) : null;
+    const lostTokens = tpqw !== null && cap.lostPct > 0 ? Math.round((cap.lostPct / 100) * tpqw) : null;
+    const burnableBacklogPct = Math.max(0, Math.min(quotaPct, cap.maxBurnablePct ?? quotaPct) - expectedNormalPct);
     burnSprints.push({
       source: acc.source,
       startIso: new Date(startMs).toISOString(),
@@ -1061,7 +1083,12 @@ export function planProviderSubscriptions(
       requiredTokens,
       requiredTokensPerHour,
       backlogTokens,
-      atRiskUsd: Math.round((backlogPct / 100) * acctSteady * 100) / 100,
+      atRiskUsd: Math.round((burnableBacklogPct / 100) * acctSteady * 100) / 100,
+      sessionCapPctPerHour: cap.sessionCapPctPerHour,
+      maxBurnablePct: cap.maxBurnablePct !== null ? Math.round(cap.maxBurnablePct) : null,
+      lostPct: Math.round(cap.lostPct),
+      lostTokens,
+      lostUsd: Math.round((cap.lostPct / 100) * acctSteady * 100) / 100,
       realAnchorRunwayHours: realAnchorRunwayHours !== null ? Math.round(realAnchorRunwayHours * 10) / 10 : null,
       severity,
       note: `crank burn before expiry (~${Math.round(backlogPct)}% backlog needed)${realNote}`,
@@ -1081,7 +1108,16 @@ export function planProviderSubscriptions(
     if (runwayHours <= 0 || runwayHours > 36) continue;
     const expectedNormalPct = Math.min(remPct, drainCurve.usableFraction(runwayHours) * 100);
     const backlogPct = Math.max(0, remPct - expectedNormalPct);
-    if (backlogPct < 10) continue;
+    const cap = computeFiveHourBurnCap({
+      quotaPct: remPct,
+      startMs: nowMs,
+      endMs: nextResetMs,
+      nowMs,
+      fiveHourSharePct: r.input.fiveHourSharePct,
+      latestFiveHourUsedPct: r.input.latestFiveHourUsedPct,
+      latestFiveHourResetAtMs: r.input.latestFiveHourResetAtMs,
+    });
+    if (backlogPct < 10 && cap.lostPct <= 0) continue;
     const requiredPctPerHour = remPct / runwayHours;
     const paceMultiplier = drainCurve.avgPctPerHour > 0 ? requiredPctPerHour / drainCurve.avgPctPerHour : 1;
     const acctSteady = r.input.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
@@ -1089,6 +1125,8 @@ export function planProviderSubscriptions(
     const requiredTokens = tpqw !== null ? Math.round((remPct / 100) * tpqw) : null;
     const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
     const backlogTokens = tpqw !== null ? Math.round((backlogPct / 100) * tpqw) : null;
+    const lostTokens = tpqw !== null && cap.lostPct > 0 ? Math.round((cap.lostPct / 100) * tpqw) : null;
+    const burnableBacklogPct = Math.max(0, Math.min(remPct, cap.maxBurnablePct ?? remPct) - expectedNormalPct);
     burnSprints.push({
       source: r.input.source,
       startIso: new Date(nowMs).toISOString(),
@@ -1105,9 +1143,14 @@ export function planProviderSubscriptions(
       requiredTokens,
       requiredTokensPerHour,
       backlogTokens,
-      atRiskUsd: Math.round((backlogPct / 100) * acctSteady * 100) / 100,
+      atRiskUsd: Math.round((burnableBacklogPct / 100) * acctSteady * 100) / 100,
+      sessionCapPctPerHour: cap.sessionCapPctPerHour,
+      maxBurnablePct: cap.maxBurnablePct !== null ? Math.round(cap.maxBurnablePct) : null,
+      lostPct: Math.round(cap.lostPct),
+      lostTokens,
+      lostUsd: Math.round((cap.lostPct / 100) * acctSteady * 100) / 100,
       realAnchorRunwayHours: null,
-      severity: runwayHours <= 12 || backlogPct >= 30 ? "high" : "medium",
+      severity: cap.lostPct > 0 || runwayHours <= 12 || backlogPct >= 30 ? "high" : "medium",
       note: `${Math.round(remPct)}% left before weekly reset (~${Math.round(backlogPct)}% backlog needed)`,
     });
   }
@@ -1442,6 +1485,126 @@ export function planProviderSubscriptions(
   };
 }
 
+// ------------------------------------------------------------ 5-hour session cap
+
+const FIVE_HOUR_MS = 5 * HOUR_MS;
+const FIVE_HOUR_ROUND_MS = 10 * MINUTE_MS;
+const FIVE_HOUR_MIN_SESSION_USE = 25;
+const FIVE_HOUR_RECENT_WINDOW_MS = 48 * HOUR_MS;
+const FIVE_HOUR_LOOKBACK_MS = 7 * DAY_MS;
+const FIVE_HOUR_ACTIVE_TOLERANCE_MS = 15 * MINUTE_MS;
+
+function medianNumber(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * Measures the share of weekly quota (0..100%) that one full 5-hour window allows,
+ * mirroring CLIProxyAPI's `quotaHistorySessionShare`: pairs five_hour and seven_day
+ * samples collected at the same timestamp, groups by rounded 5h reset, and takes the
+ * median over recent (<=48h) sessions that grew by >=25% within one weekly window.
+ */
+export function measureFiveHourSharePct(
+  fiveHourSamples: readonly QuotaPoint[],
+  sevenDaySamples: readonly QuotaPoint[],
+  nowMs: number,
+): number | null {
+  if (fiveHourSamples.length === 0 || sevenDaySamples.length === 0) return null;
+  const sevenByTs = new Map<number, QuotaPoint>();
+  for (const s of sevenDaySamples) sevenByTs.set(s.tsMs, s);
+
+  const sessions = new Map<
+    number,
+    { first5: number; last5: number; first7: number; last7: number; weeklyKey: number; sameWeek: boolean; lastTs: number }
+  >();
+  for (const f of fiveHourSamples) {
+    if (f.resetAtMs === null || f.resetAtMs <= 0) continue;
+    const w = sevenByTs.get(f.tsMs);
+    if (!w || w.resetAtMs === null || w.resetAtMs <= 0) continue;
+    const key = Math.round(f.resetAtMs / FIVE_HOUR_ROUND_MS);
+    const weeklyKey = Math.round(w.resetAtMs / FIVE_HOUR_ROUND_MS);
+    let entry = sessions.get(key);
+    if (!entry) {
+      entry = { first5: f.usedPct, last5: f.usedPct, first7: w.usedPct, last7: w.usedPct, weeklyKey, sameWeek: true, lastTs: f.tsMs };
+      sessions.set(key, entry);
+    } else {
+      if (weeklyKey !== entry.weeklyKey) entry.sameWeek = false;
+      entry.last5 = f.usedPct;
+      entry.last7 = w.usedPct;
+      entry.lastTs = f.tsMs;
+    }
+  }
+
+  const ordered = [...sessions.values()].sort((a, b) => a.lastTs - b.lastTs);
+  const recentCutoff = nowMs - FIVE_HOUR_RECENT_WINDOW_MS;
+  const recent: number[] = [];
+  let latest: number | null = null;
+  for (const s of ordered) {
+    const use5 = s.last5 - s.first5;
+    const use7 = s.last7 - s.first7;
+    if (!s.sameWeek || use5 < FIVE_HOUR_MIN_SESSION_USE || use7 < 0) continue;
+    const share = Math.min(100, (100 * use7) / use5);
+    if (share <= 0) continue;
+    latest = share;
+    if (s.lastTs >= recentCutoff) recent.push(share);
+  }
+  if (recent.length > 0) return Math.round(medianNumber(recent) * 100) / 100;
+  return latest !== null ? Math.round(latest * 100) / 100 : null;
+}
+
+/**
+ * Computes the maximum weekly quota percentage burnable during `[startMs, endMs)`
+ * under 5-hour session limits, and any guaranteed unburnable ("lost") percentage.
+ */
+export function computeFiveHourBurnCap(opts: {
+  quotaPct: number;
+  startMs: number;
+  endMs: number;
+  nowMs: number;
+  fiveHourSharePct?: number | null;
+  latestFiveHourUsedPct?: number | null;
+  latestFiveHourResetAtMs?: number | null;
+}): {
+  sessionCapPctPerHour: number | null;
+  maxBurnablePct: number | null;
+  lostPct: number;
+} {
+  const share = opts.fiveHourSharePct;
+  if (share === null || share === undefined || !Number.isFinite(share) || share <= 0) {
+    return { sessionCapPctPerHour: null, maxBurnablePct: null, lostPct: 0 };
+  }
+  const quotaPct = Math.max(0, Math.min(100, opts.quotaPct));
+  const sessionCapPctPerHour = Math.round((share / 5) * 10) / 10;
+  const runwayMs = Math.max(0, opts.endMs - opts.startMs);
+  if (runwayMs <= 0) {
+    return { sessionCapPctPerHour, maxBurnablePct: 0, lostPct: quotaPct };
+  }
+
+  const activeNow = opts.startMs <= opts.nowMs && opts.nowMs < opts.endMs;
+  let capPct: number;
+  if (
+    activeNow &&
+    opts.latestFiveHourResetAtMs !== null &&
+    opts.latestFiveHourResetAtMs !== undefined &&
+    opts.latestFiveHourResetAtMs > opts.nowMs &&
+    opts.latestFiveHourUsedPct !== null &&
+    opts.latestFiveHourUsedPct !== undefined
+  ) {
+    const firstRoom = share * Math.max(0, 100 - opts.latestFiveHourUsedPct) / 100;
+    const afterMs = Math.max(0, opts.endMs - opts.latestFiveHourResetAtMs);
+    const extraWindows = afterMs > 0 ? Math.ceil(afterMs / FIVE_HOUR_MS) : 0;
+    capPct = Math.min(100, firstRoom + extraWindows * share);
+  } else {
+    const windows = Math.ceil(runwayMs / FIVE_HOUR_MS);
+    capPct = Math.min(100, windows * share);
+  }
+  const maxBurnablePct = Math.min(quotaPct, capPct);
+  const lostPct = Math.max(0, quotaPct - maxBurnablePct);
+  return { sessionCapPctPerHour, maxBurnablePct, lostPct };
+}
+
 // ------------------------------------------------------------ DB loader
 
 export async function buildSubscriptionPlans(
@@ -1467,8 +1630,17 @@ export async function buildSubscriptionPlans(
     where window_id = 'seven_day'
     order by provider, source, ts`;
 
+  const fiveHourSinceIso = new Date(nowMs - FIVE_HOUR_LOOKBACK_MS).toISOString();
+  const fiveHourRows = await sql<Record<string, unknown>[]>`
+    select provider, source, ts, used_pct::float8 as used_pct, reset_at, plan
+    from quota_samples
+    where window_id = 'five_hour'
+      and ts >= ${fiveHourSinceIso}
+    order by provider, source, ts`;
+
   // Group samples by (provider, source)
   const samplesByKey = new Map<string, QuotaPoint[]>();
+  const fiveHourByKey = new Map<string, QuotaPoint[]>();
   const providersSeen = new Set<string>();
   for (const r of sampleRows) {
     const p = String(r.provider).trim().toLowerCase();
@@ -1479,6 +1651,21 @@ export async function buildSubscriptionPlans(
     const key = `${p}\0${s}`;
     let list = samplesByKey.get(key);
     if (!list) samplesByKey.set(key, (list = []));
+    list.push({
+      tsMs: toMs(r.ts),
+      usedPct: num(r.used_pct),
+      resetAtMs: toMsOrNull(r.reset_at),
+      plan: r.plan ? String(r.plan) : null,
+    });
+  }
+  for (const r of fiveHourRows) {
+    const p = String(r.provider).trim().toLowerCase();
+    const s = String(r.source).trim();
+    if (!p || !s) continue;
+    if (providerFilter && providerFilter !== "all" && p !== providerFilter) continue;
+    const key = `${p}\0${s}`;
+    let list = fiveHourByKey.get(key);
+    if (!list) fiveHourByKey.set(key, (list = []));
     list.push({
       tsMs: toMs(r.ts),
       usedPct: num(r.used_pct),
@@ -1548,6 +1735,13 @@ export async function buildSubscriptionPlans(
       }
     }
     const latest = clean[clean.length - 1];
+    const fiveHourSamples = fiveHourByKey.get(key) ?? [];
+    const latestFiveHour = fiveHourSamples[fiveHourSamples.length - 1] ?? null;
+    const isFiveHourLimited =
+      latest !== undefined &&
+      latestFiveHour !== null &&
+      latestFiveHour.tsMs >= latest.tsMs - FIVE_HOUR_ACTIVE_TOLERANCE_MS;
+    const measuredShare = isFiveHourLimited ? measureFiveHourSharePct(fiveHourSamples, clean, nowMs) : null;
 
     let list = inputsByProvider.get(provider);
     if (!list) inputsByProvider.set(provider, (list = []));
@@ -1564,7 +1758,33 @@ export async function buildSubscriptionPlans(
       resetAnchorMs,
       latestUsedPct: latest ? latest.usedPct : null,
       latestSampleMs: latest ? latest.tsMs : null,
+      fiveHourSharePct: isFiveHourLimited ? measuredShare : null,
+      latestFiveHourUsedPct: isFiveHourLimited && latestFiveHour ? latestFiveHour.usedPct : null,
+      latestFiveHourResetAtMs: isFiveHourLimited && latestFiveHour ? latestFiveHour.resetAtMs : null,
     });
+  }
+
+  // Idle 5h-limited accounts borrow the median measured 5h share of sibling accounts on the same (provider, plan) or provider.
+  for (const [provider, accounts] of inputsByProvider) {
+    const byPlan = new Map<string, number[]>();
+    const allProvider: number[] = [];
+    for (const acc of accounts) {
+      if (acc.fiveHourSharePct !== null && acc.fiveHourSharePct !== undefined && acc.fiveHourSharePct > 0) {
+        allProvider.push(acc.fiveHourSharePct);
+        const pk = acc.plan ?? "";
+        let list = byPlan.get(pk);
+        if (!list) byPlan.set(pk, (list = []));
+        list.push(acc.fiveHourSharePct);
+      }
+    }
+    if (allProvider.length === 0) continue;
+    for (const acc of accounts) {
+      if (acc.latestFiveHourUsedPct === null || acc.latestFiveHourUsedPct === undefined) continue;
+      if (acc.fiveHourSharePct !== null && acc.fiveHourSharePct !== undefined && acc.fiveHourSharePct > 0) continue;
+      const peers = byPlan.get(acc.plan ?? "") ?? allProvider;
+      acc.fiveHourSharePct = Math.round(medianNumber(peers.length > 0 ? peers : allProvider) * 100) / 100;
+    }
+    void provider;
   }
 
   // Choose providers to plan: explicit filter, else default to providers with >= 2 accounts (or all if none have >= 2).
@@ -1704,6 +1924,11 @@ export function extractBoardSubscriptionOps(
         requiredTokensPerHour: b.requiredTokensPerHour,
         backlogTokens: b.backlogTokens,
         atRiskUsd: b.atRiskUsd,
+        sessionCapPctPerHour: b.sessionCapPctPerHour,
+        maxBurnablePct: b.maxBurnablePct,
+        lostPct: b.lostPct,
+        lostTokens: b.lostTokens,
+        lostUsd: b.lostUsd,
         cutoffHint,
       });
     }

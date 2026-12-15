@@ -39,7 +39,7 @@ test("weekly quota leads the report, with a shortcut to the chronological schedu
 test("quota plans show the action, timing and estimated token targets", () => {
   const board = mockBoard("7d");
   const html = renderToStaticMarkup(<Plan board={board} />);
-  for (const label of ["Cancel", "Today", "Resubscribe", "Upcoming", "5.50B tokens", "8.3%/h", "+2.15B backlog", "$17.71 at risk"]) {
+  for (const label of ["Cancel", "Today", "Resubscribe", "Upcoming", "5.50B tokens", "8.3%/h", "+2.15B at risk", "$17.71 at risk"]) {
     expect(html).toContain(label);
   }
   expect(html).not.toContain("458M/h");
@@ -54,12 +54,65 @@ test("burn targets include the backlog in the total and preserve a partial estim
   const html = renderToStaticMarkup(<Plan board={board} />);
   expect(html).toContain("1.00M tokens");
   expect(html).toContain("650K normal");
-  expect(html).toContain("+350K backlog");
+  expect(html).toContain("+350K at risk");
   board.burnSprints = [{ ...sprint, backlogTokens: null, quotaPct: 60, backlogPct: 12 }];
   const partial = renderToStaticMarkup(<Plan board={board} />);
   expect(partial).toContain("1.00M tokens");
   expect(partial).toContain("48% normal");
-  expect(partial).toContain("+12% backlog");
+  expect(partial).toContain("+12% at risk");
+});
+
+test("5h-capped sprints distinguish yellow at-risk quota from red unburnable lost quota", () => {
+  const board = mockBoard("7d");
+  board.reminders = [];
+  // Achievable 5h-limited sprint: shows 5h cap and yellow at-risk bar without a red lost segment.
+  board.burnSprints = [{
+    ...board.burnSprints[0]!,
+    provider: "antigravity",
+    quotaPct: 100,
+    runwayHours: 32.5,
+    requiredPctPerHour: 3.1,
+    backlogPct: 71,
+    requiredTokens: 4_460_000_000,
+    backlogTokens: 3_180_000_000,
+    atRiskUsd: 32.83,
+    sessionCapPctPerHour: 4.9,
+    maxBurnablePct: 100,
+    lostPct: 0,
+    lostTokens: null,
+    lostUsd: 0,
+  }];
+  const achievable = renderToStaticMarkup(<Plan board={board} />);
+  expect(achievable).toContain("u-burn-seg-risk");
+  expect(achievable).not.toContain("u-burn-seg-lost");
+  expect(achievable).toContain("5h cap 4.9%/h");
+  expect(achievable).not.toContain("lost");
+
+  // Unachievable 12h sprint: 27% cannot fit in 3x5h windows -> yellow at-risk + red lost segments.
+  board.burnSprints = [{
+    ...board.burnSprints[0]!,
+    quotaPct: 100,
+    runwayHours: 12,
+    requiredPctPerHour: 8.3,
+    backlogPct: 89,
+    requiredTokens: 4_460_000_000,
+    backlogTokens: 3_970_000_000,
+    atRiskUsd: 28.5,
+    sessionCapPctPerHour: 4.9,
+    maxBurnablePct: 73,
+    lostPct: 27,
+    lostTokens: 1_204_000_000,
+    lostUsd: 12.42,
+  }];
+  const capped = renderToStaticMarkup(<Plan board={board} />);
+  expect(capped).toContain("u-burn-seg-normal");
+  expect(capped).toContain("u-burn-seg-risk");
+  expect(capped).toContain("u-burn-seg-lost");
+  expect(capped).toContain("$28.50 at risk");
+  expect(capped).toContain("$12.42 lost");
+  expect(capped).toContain("+2.77B at risk");
+  expect(capped).toContain("1.20B lost");
+  expect(capped).toContain("5h cap 4.9%/h");
 });
 
 test("reminder-only schedules keep the UTC due date, timing hint and hold instructions", () => {

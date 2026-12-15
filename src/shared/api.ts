@@ -265,8 +265,18 @@ export interface BurnSprintAlert {
   requiredTokensPerHour: number | null;
   /** Estimated extra backlog tokens above normal burn (null when unavailable). */
   backlogTokens: number | null;
-  /** Approximate USD value of the quota at risk. */
+  /** Approximate USD value of the burnable quota at risk. */
   atRiskUsd: number;
+  /** Max sustainable burn rate (% of weekly quota per hour) imposed by 5h limits (null when not 5h-limited). */
+  sessionCapPctPerHour: number | null;
+  /** Max weekly quota % burnable before cutoff given 5h limits (null when not 5h-limited). */
+  maxBurnablePct: number | null;
+  /** Weekly quota % that cannot be burned before cutoff even at max 5h pace (0 when achievable). */
+  lostPct: number;
+  /** Estimated unburnable tokens due to 5h limits (null when unavailable or lostPct is 0). */
+  lostTokens: number | null;
+  /** Approximate USD value of quota guaranteed lost to 5h limits (0 when achievable). */
+  lostUsd: number;
   /** Optional note when real Stripe renewal is later than Slopboard's 00:00Z cutoff. */
   cutoffHint: string | null;
 }

@@ -81,25 +81,35 @@ function Reminder({ reminder: r }: { reminder: SubscriptionReminder }) {
 
 function BurnTarget({ sprint: s }: { sprint: BurnSprintAlert }) {
   // Only compare like units. A partial token estimate still has a quota breakdown.
-  const { requiredTokens, backlogTokens } = s;
-  const tokens = requiredTokens !== null && backlogTokens !== null;
+  const { requiredTokens, backlogTokens, lostTokens } = s;
+  const tokens = requiredTokens !== null && backlogTokens !== null && (s.lostPct === 0 || lostTokens !== null);
   const total = tokens ? requiredTokens : s.quotaPct;
   const backlog = tokens ? backlogTokens : s.backlogPct;
-  const normal = Math.max(0, total - backlog);
+  const lost = tokens ? (lostTokens ?? 0) : s.lostPct;
+  const burnable = Math.max(0, total - lost);
+  const normal = Math.min(Math.max(0, total - backlog), burnable);
+  const atRisk = Math.max(0, burnable - normal);
   const format = (n: number) => (tokens ? compact(n) : `${n}%`);
   return (
-    <span className="u-burn-target" data-risk={s.severity}>
+    <span className="u-burn-target">
       <span>
         <strong>{requiredTokens !== null ? `${compact(requiredTokens)} tokens` : `${s.quotaPct}% of quota`}</strong>
-        <span className="u-burn-risk">{usd(s.atRiskUsd)} at risk</span>
+        <span className="u-burn-amounts">
+          {(s.lostUsd === 0 || s.atRiskUsd > 0) && <span className="u-burn-risk">{usd(s.atRiskUsd)} at risk</span>}
+          {s.lostUsd > 0 && <span className="u-burn-lost">{usd(s.lostUsd)} lost</span>}
+        </span>
       </span>
       <span className="u-burn-track" aria-hidden="true">
-        <i style={{ flexGrow: normal }} />
-        <i style={{ flexGrow: backlog }} />
+        {normal > 0 && <i className="u-burn-seg-normal" style={{ flexGrow: normal }} />}
+        {atRisk > 0 && <i className="u-burn-seg-risk" style={{ flexGrow: atRisk }} />}
+        {lost > 0 && <i className="u-burn-seg-lost" style={{ flexGrow: lost }} />}
       </span>
       <span className="u-caption">
         <span>{format(normal)} normal</span>
-        <b>+{format(backlog)} backlog</b>
+        <span className="u-burn-amounts">
+          {atRisk > 0 && <b className="u-burn-risk">+{format(atRisk)} at risk</b>}
+          {lost > 0 && <b className="u-burn-lost">{format(lost)} lost</b>}
+        </span>
       </span>
     </span>
   );
@@ -136,6 +146,11 @@ function Sprint({ sprint: s, clock }: { sprint: BurnSprintAlert; clock: Clock })
           <span className="sr-only">Target pace</span>
           <b>{s.requiredPctPerHour}%/h</b>
           <span className="u-caption">{s.paceMultiplier}× normal</span>
+          {s.sessionCapPctPerHour !== null && (
+            <span className={s.lostPct > 0 ? "u-caption u-burn-lost" : "u-caption"}>
+              5h cap {s.sessionCapPctPerHour}%/h
+            </span>
+          )}
         </span>
       </div>
       {s.cutoffHint && <p className="u-plan-hint">{s.cutoffHint}</p>}
