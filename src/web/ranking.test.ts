@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { mockBoard } from "./mock.ts";
 import { replayRows } from "./ranking.tsx";
+import { Spark } from "./ui.tsx";
 
 describe("standings replay", () => {
   const board = mockBoard("7d", "empty");
@@ -35,5 +38,19 @@ describe("standings replay", () => {
     const tied = { ...first, spark: [20, 50, 30] };
     const start = replayRows({ ...board, people: [tied, second] }, 0);
     expect(start.map(({ person }) => person.name)).toEqual(["Ada", "Zoe"]);
+  });
+});
+
+describe("Spark", () => {
+  test("scales sub-dollar hourly spend independently to the full vertical range", () => {
+    const html = renderToStaticMarkup(createElement(Spark, { values: [0, 0.0001, 0.00005], id: "shared" }));
+    expect(html).toContain('points="2.00,27.00 50.00,4.00 98.00,15.50"');
+    expect(html).toContain('cy="15.5"');
+  });
+
+  test("renders a flat baseline when all buckets are zero", () => {
+    const html = renderToStaticMarkup(createElement(Spark, { values: [0, 0, 0], id: "idle" }));
+    expect(html).toContain('points="2.00,27.00 50.00,27.00 98.00,27.00"');
+    expect(html).toContain('cy="27"');
   });
 });

@@ -481,7 +481,9 @@ export async function buildBoard(
          ), '[]'::json),
          'timeline', coalesce((
            select json_agg(t) from (
-             select person_id, date_trunc('${unit}', local_ts) at time zone $2 as bucket, sum(total_tokens)::float8 as tokens
+             select person_id, date_trunc('${unit}', local_ts) at time zone $2 as bucket,
+                    sum(total_tokens)::float8 as tokens,
+                    coalesce(sum(${costCol}), 0)::float8 as cost
              from base group by 1, 2
            ) t
          ), '[]'::json),
@@ -918,6 +920,7 @@ export async function buildBoard(
   const buckets = bucketRows.map((r) => iso(r.bucket)).filter((b): b is string => b !== null);
   const bucketIndex = new Map(buckets.map((b, i) => [b, i]));
   const seriesOf = new Map<string, number[]>();
+  const costSeriesOf = new Map<string, number[]>();
   for (const r of timelineRows) {
     const i = bucketIndex.get(iso(r.bucket) ?? "");
     if (i === undefined) continue;
@@ -925,6 +928,9 @@ export async function buildBoard(
     let series = seriesOf.get(id);
     if (!series) seriesOf.set(id, (series = new Array<number>(buckets.length).fill(0)));
     series[i] = (series[i] ?? 0) + num(r.tokens);
+    let costSeries = costSeriesOf.get(id);
+    if (!costSeries) costSeriesOf.set(id, (costSeries = new Array<number>(buckets.length).fill(0)));
+    costSeries[i] = (costSeries[i] ?? 0) + num(r.cost);
   }
 
   // ---- per person lookups
@@ -1008,6 +1014,10 @@ export async function buildBoard(
             : allTimeLastSeen
           : (rangeLastSeen ?? allTimeLastSeen),
       spark: seriesOf.get(id) ?? new Array<number>(buckets.length).fill(0),
+      costSpark:
+        tokens.total === 0
+          ? new Array<number>(buckets.length).fill(0)
+          : (costSeriesOf.get(id) ?? new Array<number>(buckets.length).fill(0)),
     };
     people.push(person);
     stats.push({

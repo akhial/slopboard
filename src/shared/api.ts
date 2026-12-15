@@ -68,6 +68,8 @@ export interface PersonRow {
   lastSeenAt: string | null;
   /** Total tokens per timeline bucket, aligned with Board.timeline.buckets. */
   spark: number[];
+  /** Primary cost in USD per timeline bucket, aligned with Board.timeline.buckets (0 for empty or unpriced buckets). */
+  costSpark: number[];
 }
 
 export interface ModelRow {

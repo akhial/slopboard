@@ -536,6 +536,7 @@ interface Agg {
   weekend: number;
   last: number;
   spark: number[];
+  costSpark: number[];
 }
 
 function newAgg(buckets: number): Agg {
@@ -560,6 +561,7 @@ function newAgg(buckets: number): Agg {
     weekend: 0,
     last: 0,
     spark: new Array<number>(buckets).fill(0),
+    costSpark: new Array<number>(buckets).fill(0),
   };
 }
 
@@ -742,6 +744,7 @@ function idleRow(who: Profile, rank: number, buckets: number): PersonRow {
     peakHour: null,
     lastSeenAt: null,
     spark: new Array<number>(buckets).fill(0),
+    costSpark: new Array<number>(buckets).fill(0),
   };
 }
 
@@ -854,7 +857,10 @@ export function mockBoard(
     if (hour < 5) a.night += e.total;
     if (weekdayOf(day) >= 5) a.weekend += e.total;
     a.last = e.t;
-    if (bucket >= 0 && bucket < bucketCount) a.spark[bucket] = (a.spark[bucket] ?? 0) + e.total;
+    if (bucket >= 0 && bucket < bucketCount) {
+      a.spark[bucket] = (a.spark[bucket] ?? 0) + e.total;
+      if (e.cost !== null) a.costSpark[bucket] = (a.costSpark[bucket] ?? 0) + e.cost / 50;
+    }
 
     ma.requests++;
     ma.inp += e.inp;
@@ -1014,6 +1020,7 @@ export function mockBoard(
       // Over all time, so somebody idle in this range still has a "last seen".
       lastSeenAt: seen ? new Date(seen).toISOString() : null,
       spark: a.spark,
+      costSpark: a.total === 0 ? new Array<number>(bucketCount).fill(0) : a.costSpark,
     };
   };
   const people: PersonRow[] = [...assigned.map((p, i) => row(p, i + 1)), ...unassigned.map((p) => row(p, 0))];

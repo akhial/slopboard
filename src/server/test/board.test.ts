@@ -175,9 +175,11 @@ describe("board", () => {
     expect(alice.subagentTokenShare).toBeCloseTo(3000 / 14_200, 10);
     expect(alice.cacheHitRate).toBeCloseTo(8000 / 12_100, 10);
     expect(alice.spark.reduce((a, n) => a + n, 0)).toBe(14_200);
+    expect(alice.costSpark.reduce((a, n) => a + n, 0)).toBeCloseTo(0.0262, 10);
     // Registered, but nothing today: zero cost (not "unpriced"), no previous rank.
     expect(person(t, "bob")).toMatchObject({ rank: 2, previousRank: null, requests: 0, costUsd: 0, topModel: null, peakHour: null, streakDays: 0, tokens: { total: 0 } });
     expect(person(t, "bob").spark.every((n) => n === 0)).toBe(true);
+    expect(person(t, "bob").costSpark.every((n) => n === 0)).toBe(true);
     expect(person(t, "bob").lastSeenAt).toBe(new Date(threeDaysAgo3am).toISOString());
 
     expect(t.totals).toMatchObject({ requests: 4, failedRequests: 1, threads: 2, subagents: 1, people: 1, tokens: { total: 14_200 } });
@@ -221,6 +223,7 @@ describe("board", () => {
     // Priced through the manual alias: 5000*1e-6 + 5000*1e-5.
     expect(bob.costUsd).toBeCloseTo(0.055, 10);
     expect(bob.spark[3]).toBe(10_000);
+    expect(bob.costSpark[3]).toBeCloseTo(0.055, 10);
     // The preceding seven days hold only the shared key's traffic, which ranks nobody.
     expect(w.people.map((p) => p.previousRank)).toEqual([null, null, null]);
     // The thinking suffix is not a different model.
@@ -247,7 +250,10 @@ describe("board", () => {
     expect(a.timeline.buckets[0]).toBe(new Date(midnight - 40 * DAY).toISOString());
     expect(person(a, "bob").tokens.total).toBe(10_010);
     expect(a.people.every((p) => p.previousRank === null)).toBe(true);
-    for (const p of a.people) expect(p.spark.reduce((x, n) => x + n, 0)).toBe(p.tokens.total);
+    for (const p of a.people) {
+      expect(p.spark.reduce((x, n) => x + n, 0)).toBe(p.tokens.total);
+      expect(p.costSpark.reduce((x, n) => x + n, 0)).toBeCloseTo(p.costUsd ?? 0, 10);
+    }
 
     // ---- the heatmap covers 28 days whatever the range
     for (const b of [t, w, m, a]) expect(b.heatmap).toEqual(t.heatmap);
@@ -430,6 +436,7 @@ describe("awards", () => {
       peakHour: null,
       lastSeenAt: null,
       spark: [],
+      costSpark: [],
       ...over,
     },
     nightTokens: 0,

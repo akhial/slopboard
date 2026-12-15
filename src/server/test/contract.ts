@@ -161,6 +161,7 @@ const BOARD: Spec = {
       peakHour: "hour?",
       lastSeenAt: "iso?",
       spark: ["int"],
+      costSpark: ["number"],
     },
   ],
   models: [
@@ -419,6 +420,8 @@ export function assertBoard(value: unknown): asserts value is Board {
       if (b.range === "all" && p.previousRank !== null) problems.push(`person ${p.id}: previous rank in range all`);
       if (p.tokens.total === 0 && p.costUsd !== 0) problems.push(`person ${p.id}: no tokens but cost ${p.costUsd}`);
       if (p.spark.length !== b.timeline.buckets.length) problems.push(`person ${p.id}: spark is not aligned with the buckets`);
+      if (p.costSpark.length !== b.timeline.buckets.length) problems.push(`person ${p.id}: costSpark is not aligned with the buckets`);
+      if (p.costSpark.some((v) => v < 0)) problems.push(`person ${p.id}: negative costSpark value`);
       if (JSON.stringify(b.timeline.series[p.id]) !== JSON.stringify(p.spark)) problems.push(`person ${p.id}: series differs from spark`);
       if (p.failedRequests > p.requests) problems.push(`person ${p.id}: more failures than requests`);
       if (p.unassigned !== (p.id === "shared")) problems.push(`person ${p.id}: unassigned flag`);

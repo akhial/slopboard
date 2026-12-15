@@ -144,7 +144,8 @@ export function SplitLegend({ tokens, className = "" }: { tokens: TokenCounts; c
 
 /** Trends use a common time scale with an independent peak for each person. */
 export function Spark({ values, id }: { values: readonly number[]; id: string }) {
-  const peak = Math.max(1, ...values);
+  const max = Math.max(0, ...values);
+  const peak = max > 0 ? max : 1;
   const points = values.map((v, i) => {
     const x = 96 * i / Math.max(1, values.length - 1) + 2;
     return `${x.toFixed(2)},${(27 - v / peak * 23).toFixed(2)}`;
