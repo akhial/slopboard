@@ -4,10 +4,11 @@ import { Heatmap, Timeline } from "./charts.tsx";
 import { go, hrefFor, type UsageSection } from "./data.ts";
 import { compact, count, full, pct } from "./format.ts";
 import { Feed, Models } from "./lists.tsx";
-import { QuotaPlan, type QuotaPlanState } from "./quota-plan.tsx";
+import { QuotaPlan, ScheduleLink, type QuotaPlanState } from "./quota-plan.tsx";
 import { PoolStrip } from "./pools.tsx";
 import { TOKEN_KINDS } from "./ui.tsx";
 import "./usage.css";
+import "./quota-plan.css";
 
 const sections = [
   { id: null, label: "Overview", icon: "activity" },
@@ -126,8 +127,10 @@ export function Usage({ board, section, plan }: { plan: QuotaPlanState; board: B
       </nav>
       {section === "quota" ? (
         <>
+          <PoolStrip board={board}>
+            <ScheduleLink plan={plan} />
+          </PoolStrip>
           <QuotaPlan board={board} plan={plan} />
-          <PoolStrip board={board} />
         </>
       ) : section === "models" ? (
         <Models board={board} />

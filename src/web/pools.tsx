@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import type { Board, PoolPoint, PoolStatus } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { useChartCursor } from "./charts.tsx";
@@ -257,13 +257,14 @@ function PoolCard({ pool, now, timezone }: { pool: PoolStatus; now: number; time
   );
 }
 
-export function PoolStrip({ board }: { board: Board }) {
+export function PoolStrip({ board, children }: { board: Board; children?: ReactNode }) {
   if (!board.pools.length) return <div className="panel u-empty">No weekly quota data for these providers.</div>;
   return (
     <section className="u-quotas">
-      <div className="u-heading">
+      <div className="u-heading u-quota-heading">
         <h2>Weekly quota</h2>
         <p className="u-caption">Past 6 days · 8-day forecast · {board.timezone}</p>
+        {children}
       </div>
       <div className="u-pool-grid">
         {board.pools.map((pool) => (
