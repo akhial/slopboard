@@ -219,6 +219,9 @@ export interface TargetRange {
   max: number;
 }
 
+/** Optional per-provider target map (key `"*"` applies as default to all providers). */
+export type SubscriptionTargets = Record<string, TargetRange>;
+
 export interface PlanOptions {
   nowMs?: number;
   target?: TargetRange | null;
@@ -622,6 +625,46 @@ export function parseTargetRange(raw: string): TargetRange {
     throw new Error(`--target must be a valid MIN-MAX range (e.g. 5-6), got "${raw}"`);
   }
   return { min, max };
+}
+
+/**
+ * Parses `SUBSCRIPTION_TARGET` env syntax:
+ *   - `"5-6"` or `"5"` -> applies to all providers (`{ "*": { min, max } }`)
+ *   - `"claude:5-6"` or `"claude:5-6,antigravity:1"` -> per-provider targets
+ */
+export function parseSubscriptionTargets(raw: string): SubscriptionTargets {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  if (!trimmed.includes(":") && !trimmed.includes(",")) {
+    return { "*": parseTargetRange(trimmed) };
+  }
+  const out: SubscriptionTargets = {};
+  for (const part of trimmed.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const colon = item.indexOf(":");
+    if (colon === -1) {
+      out["*"] = parseTargetRange(item);
+      continue;
+    }
+    const provider = item.slice(0, colon).trim().toLowerCase();
+    const rangeRaw = item.slice(colon + 1).trim();
+    if (!provider) throw new Error(`SUBSCRIPTION_TARGET entry "${item}" is missing a provider name`);
+    out[provider] = parseTargetRange(rangeRaw);
+  }
+  return out;
+}
+
+export function resolveProviderTarget(
+  targets: TargetRange | SubscriptionTargets | null | undefined,
+  provider: string,
+): TargetRange | null {
+  if (!targets) return null;
+  if ("min" in targets && "max" in targets && typeof targets.min === "number" && typeof targets.max === "number") {
+    return targets as TargetRange;
+  }
+  const map = targets as SubscriptionTargets;
+  return map[provider.trim().toLowerCase()] ?? map["*"] ?? null;
 }
 
 // ------------------------------------------------------------ fleet planner
@@ -1394,7 +1437,7 @@ export async function buildSubscriptionPlans(
   sql: Db,
   opts: {
     provider?: string | null;
-    target?: TargetRange | null;
+    target?: TargetRange | SubscriptionTargets | null;
     horizonDays?: number;
     nowMs?: number;
   } = {},
@@ -1584,7 +1627,7 @@ export async function buildSubscriptionPlans(
     plans.push(
       planProviderSubscriptions(provider, accounts, drainCurve, {
         nowMs,
-        target: opts.target,
+        target: resolveProviderTarget(opts.target, provider),
         horizonDays: opts.horizonDays,
       }),
     );
@@ -1693,7 +1736,7 @@ export function extractBoardSubscriptionOps(
         detail = [prefix, resetPart].filter(Boolean).join(" · ");
       } else {
         title = `Keep ${step.source} active`;
-        detail = [step.note, resetPart].filter(Boolean).join(" · ");
+        detail = [step.note.replaceAll("->", "→"), resetPart].filter(Boolean).join(" · ");
       }
 
       reminders.push({
@@ -1727,15 +1770,35 @@ export async function buildBoardSubscriptionOps(
   opts: {
     nowMs?: number;
     providers?: readonly string[] | null;
-    target?: TargetRange | null;
+    target?: TargetRange | SubscriptionTargets | null;
   } = {},
 ): Promise<{ burnSprints: BurnSprintAlert[]; reminders: SubscriptionReminder[] }> {
   const nowMs = opts.nowMs ?? Date.now();
+  // If `target` names specific providers (e.g. `claude:5-6` without a `*` wildcard),
+  // scope board reminders/sprints to those providers so intentionally winding-down
+  // providers aren't pushed back toward a rotation target.
+  let targetProviders: string[] | null = null;
+  if (opts.target && !("min" in opts.target)) {
+    const keys = Object.keys(opts.target);
+    if (keys.length > 0 && !keys.includes("*")) {
+      targetProviders = keys;
+    }
+  }
+  const effectiveProviders =
+    opts.providers && opts.providers.length > 0
+      ? targetProviders
+        ? opts.providers.filter((p) => targetProviders!.includes(p.toLowerCase()))
+        : [...opts.providers]
+      : targetProviders;
+  if (effectiveProviders !== null && effectiveProviders.length === 0) {
+    return { burnSprints: [], reminders: [] };
+  }
+
   const plans = await buildSubscriptionPlans(sql, {
-    provider: opts.providers && opts.providers.length === 1 ? opts.providers[0]! : "all",
+    provider: effectiveProviders && effectiveProviders.length === 1 ? effectiveProviders[0]! : "all",
     target: opts.target ?? null,
     horizonDays: 60,
     nowMs,
   });
-  return extractBoardSubscriptionOps(plans, nowMs, opts.providers ?? null);
+  return extractBoardSubscriptionOps(plans, nowMs, effectiveProviders);
 }

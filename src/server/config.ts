@@ -1,7 +1,7 @@
 // Settings, all from the environment, and the only place the environment is read.
 // Bun loads `.env` from the working directory.
 
-import { parseTargetRange, type TargetRange } from "./subscription-plan.ts";
+import { parseSubscriptionTargets, type SubscriptionTargets } from "./subscription-plan.ts";
 
 export interface Config {
   /** Read-write connection, owner of the schema. */
@@ -26,8 +26,8 @@ export interface Config {
   pricesRefreshHours: number;
   /** Seconds between quota-history syncs and subscription cost recomputations. */
   subscriptionSyncSeconds: number;
-  /** Optional target active subscription count/range (e.g. "5-6") for board reminders & burn sprints. */
-  subscriptionTarget: TargetRange | null;
+  /** Optional target active subscription count/range (e.g. "claude:5-6" or "5-6") for board reminders & burn sprints. */
+  subscriptionTarget: SubscriptionTargets | null;
   sqlTimeoutMs: number;
   sqlMaxRows: number;
   /** Size budget of one POST /api/sql result. */
@@ -89,7 +89,7 @@ export function loadConfig(env: Env = process.env): Config {
     pricesUrl: env.PRICES_URL?.trim() || DEFAULT_PRICES_URL,
     pricesRefreshHours: int(env, "PRICES_REFRESH_HOURS", 24, 1),
     subscriptionSyncSeconds: int(env, "SUBSCRIPTION_SYNC_SECONDS", 300, 10),
-    subscriptionTarget: env.SUBSCRIPTION_TARGET?.trim() ? parseTargetRange(env.SUBSCRIPTION_TARGET) : null,
+    subscriptionTarget: env.SUBSCRIPTION_TARGET?.trim() ? parseSubscriptionTargets(env.SUBSCRIPTION_TARGET) : null,
     sqlTimeoutMs: int(env, "SQL_TIMEOUT_MS", 5000, 100),
     sqlMaxRows: int(env, "SQL_MAX_ROWS", 1000, 1),
     sqlMaxBytes: int(env, "SQL_MAX_BYTES", 4_000_000, 1000),

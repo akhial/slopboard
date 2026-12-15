@@ -20,7 +20,7 @@ import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
 import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
-import { buildBoardSubscriptionOps, type TargetRange } from "./subscription-plan.ts";
+import { buildBoardSubscriptionOps, type SubscriptionTargets, type TargetRange } from "./subscription-plan.ts";
 
 export const RANGES: readonly RangeKey[] = ["today", "7d", "30d", "all"];
 export const SHARED_ID = "shared";
@@ -315,7 +315,7 @@ export async function buildBoard(
   range: RangeKey,
   collectorLagSeconds: number | null,
   rawProviders: readonly string[] | null = null,
-  subscriptionTarget: TargetRange | null = null,
+  subscriptionTarget: TargetRange | SubscriptionTargets | null = null,
 ): Promise<Board> {
   const providers = normalizeProviders(rawProviders);
   const days = range === "all" ? 0 : DAYS_BACK[range];

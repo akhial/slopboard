@@ -16,7 +16,7 @@ import { num, type Db } from "./db.ts";
 import { buildPersonDetail, isPersonId, parseMonthParam, PersonCache } from "./person.ts";
 import { ensureRollupsFresh } from "./rollups.ts";
 import { runReadOnly, SqlGate, SqlRequestError } from "./sqlapi.ts";
-import type { TargetRange } from "./subscription-plan.ts";
+import type { SubscriptionTargets, TargetRange } from "./subscription-plan.ts";
 
 export interface ServerDeps {
   sql: Db;
@@ -33,7 +33,7 @@ export interface ServerDeps {
   sqlMaxRows: number;
   sqlMaxBytes: number;
   /** Optional target active subscription count/range for board reminders & burn sprints. */
-  subscriptionTarget?: TargetRange | null;
+  subscriptionTarget?: TargetRange | SubscriptionTargets | null;
   /** How long /api/health reuses its count of events. */
   healthCacheMs?: number;
   development?: boolean;

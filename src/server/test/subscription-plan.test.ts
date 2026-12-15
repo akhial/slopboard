@@ -6,8 +6,10 @@ import {
   evaluateCycle,
   extractBoardSubscriptionOps,
   findBestResubscribeWindow,
+  parseSubscriptionTargets,
   parseTargetRange,
   planProviderSubscriptions,
+  resolveProviderTarget,
   type PlanAccountInput,
 } from "../subscription-plan.ts";
 
@@ -40,6 +42,17 @@ describe("parseTargetRange", () => {
     expect(() => parseTargetRange("6-5")).toThrow();
     expect(() => parseTargetRange("abc")).toThrow();
     expect(() => parseTargetRange("5-")).toThrow();
+  });
+
+  test("parses per-provider SUBSCRIPTION_TARGET maps", () => {
+    const globalTarget = parseSubscriptionTargets("5-6");
+    expect(resolveProviderTarget(globalTarget, "claude")).toEqual({ min: 5, max: 6 });
+    expect(resolveProviderTarget(globalTarget, "antigravity")).toEqual({ min: 5, max: 6 });
+
+    const scoped = parseSubscriptionTargets("claude:5-6,antigravity:1");
+    expect(resolveProviderTarget(scoped, "claude")).toEqual({ min: 5, max: 6 });
+    expect(resolveProviderTarget(scoped, "antigravity")).toEqual({ min: 1, max: 1 });
+    expect(resolveProviderTarget(scoped, "codex")).toBeNull();
   });
 });
 
