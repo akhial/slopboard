@@ -721,6 +721,9 @@ export function planProviderSubscriptions(
     defaultPlanMonthlyCost(provider, "max20") ??
     200;
   const steadyCostPerReset = refCost / STEADY_WEEKS_PER_MONTH;
+  // Google One (Antigravity) does not allow undoing a pending cancellation: once
+  // cancelled, the slot runs to cycle end and re-enters the rotation pool.
+  const canUncancel = provider.trim().toLowerCase() !== "antigravity";
 
   const defaultMin = Math.max(1, Math.min(currentActive || sortedInputs.length, nonCancelled > 0 ? nonCancelled : currentActive || 1));
   const defaultMax = Math.max(defaultMin, currentActive || sortedInputs.length);
@@ -820,7 +823,15 @@ export function planProviderSubscriptions(
     let plannedEndMs: number | null;
     let plannedFutureExitMs: number | null = null;
 
-    if (isGoodFiveExit) {
+    if (!canUncancel && state === "cancelling") {
+      action = "keep-cancelled";
+      plannedEndMs = cycle0.endMs;
+      reason =
+        `cannot uncancel (ends ${isoDateUtc(cycle0.endMs)}, ${c0.resetCount} resets, $${c0.exitCostPerReset.toFixed(2)})` +
+        (nextResub
+          ? `; pause & resubscribe ${nextResub.startDate}${nextResub.beforeResetLabel ? ` (${nextResub.beforeResetLabel})` : ""} ($${nextResub.costPerReset.toFixed(2)})`
+          : "");
+    } else if (isGoodFiveExit) {
       action = state === "cancelling" ? "keep-cancelled" : "cancel";
       plannedEndMs = cycle0.endMs;
       reason =
@@ -1279,7 +1290,7 @@ export function planProviderSubscriptions(
         if (win.startDate !== isoDateUtc(dayMs)) continue;
 
         const acctSteady = s.rec.input.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
-        const isCleanFive = win.months === 1 && win.resetCount >= 5 && win.costPerReset <= acctSteady - 3.5;
+        const isCleanFive = win.months === 1 && win.resetCount >= 5 && win.costPerReset < acctSteady - 1.0;
         const isGoodBridge = win.months === 2 && win.resetCount >= 9 && win.costPerReset < acctSteady;
 
         // Above targetMin (filling up to targetMax), only resubscribe for genuine 5-reset 1-month deals!

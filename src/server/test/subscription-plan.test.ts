@@ -421,6 +421,66 @@ describe("planProviderSubscriptions", () => {
     expect(rec.nextResubscribe?.startDate).toBe("2026-12-15");
     expect(rec.nextResubscribe?.resetCount).toBe(5);
   });
+
+  test("never recommends uncancel for Antigravity (Google One) and schedules unpaid pause + resubscribe", () => {
+    const accounts: PlanAccountInput[] = [
+      {
+        provider: "antigravity",
+        source: "memo@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 22,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-11T22:00:00Z"),
+        endsAtMs: Date.parse("2026-12-22T00:00:00Z"),
+        resetAnchorMs: Date.parse("2026-12-22T15:30:00Z"),
+        latestUsedPct: 0,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "antigravity",
+        source: "khial@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 7,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-11T22:00:00Z"),
+        endsAtMs: Date.parse("2027-01-07T00:00:00Z"),
+        resetAnchorMs: Date.parse("2026-12-22T15:30:00Z"),
+        latestUsedPct: 0,
+        latestSampleMs: nowMs,
+      },
+      {
+        provider: "antigravity",
+        source: "demo@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 10,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2026-12-17T09:10:00Z"),
+        latestUsedPct: 95,
+        latestSampleMs: nowMs,
+      },
+    ];
+    const plan = planProviderSubscriptions("antigravity", accounts, steadyBurnCurve(1.0), {
+      nowMs,
+      target: { min: 2, max: 3 },
+      horizonDays: 60,
+    });
+    for (const acc of plan.accounts) {
+      expect(acc.action).not.toBe("uncancel");
+    }
+    const memo = plan.accounts.find((a) => a.source === "memo@example.com")!;
+    expect(memo.action).toBe("keep-cancelled");
+    const memoResub = plan.schedule.find((s) => s.source === "memo@example.com" && s.kind === "resubscribe");
+    expect(memoResub).toBeDefined();
+    expect(memoResub!.resetCount).toBe(5);
+  });
 });
 
 describe("computeStagger", () => {
