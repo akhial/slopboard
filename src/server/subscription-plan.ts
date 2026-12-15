@@ -159,6 +159,26 @@ export interface StaggerSummary {
   maxGapHours: number | null;
 }
 
+export interface BurnSprint {
+  source: string;
+  startIso: string;
+  startMs: number;
+  endIso: string;
+  endMs: number;
+  kind: "expiry-cliff" | "reset-overflow";
+  /** Weekly quota percentage to burn during this window (0..100). */
+  quotaPct: number;
+  runwayHours: number;
+  requiredPctPerHour: number;
+  paceMultiplier: number;
+  expectedNormalPct: number;
+  backlogPct: number;
+  atRiskUsd: number;
+  realAnchorRunwayHours: number | null;
+  severity: "high" | "medium";
+  note: string;
+}
+
 export interface ProviderPlan {
   provider: string;
   nowIso: string;
@@ -176,6 +196,8 @@ export interface ProviderPlan {
   };
   accounts: AccountRecommendation[];
   schedule: ScheduledStep[];
+  /** Upcoming tight-runway windows where normal burn won't drain 100% without extra backlog load. */
+  burnSprints: BurnSprint[];
   /** Projected blended $/reset across cycles completed/started during the horizon. */
   plannedCostPerReset: number | null;
   plannedCyclesCount: number;
@@ -898,10 +920,112 @@ export function planProviderSubscriptions(
   });
 
   const schedule: ScheduledStep[] = [];
+  const burnSprints: BurnSprint[] = [];
+  const seenSprints = new Set<string>();
   let plannedTotalCost = 0;
   let plannedTotalUsableResets = 0;
   let plannedCyclesCount = 0;
   let plannedFiveResetCycles = 0;
+
+  const maybeAddExpirySprint = (
+    acc: PlanAccountInput,
+    cycleStartMs: number,
+    endMs: number,
+    isCurrentCycle: boolean,
+  ) => {
+    if (acc.resetAnchorMs === null || endMs <= nowMs) return;
+    const resets = resetsInRange(cycleStartMs, endMs, acc.resetAnchorMs);
+    if (resets.length === 0) return;
+    const lastResetMs = resets[resets.length - 1]!;
+    const startMs = Math.max(nowMs, lastResetMs);
+    const runwayHours = (endMs - startMs) / HOUR_MS;
+    if (runwayHours <= 0) return;
+
+    const alreadyInWindow = isCurrentCycle && lastResetMs <= nowMs;
+    const quotaPct = alreadyInWindow
+      ? acc.latestUsedPct !== null
+        ? Math.max(0, 100 - acc.latestUsedPct)
+        : 0
+      : 100;
+    if (quotaPct < 5) return;
+
+    const expectedNormalPct = Math.min(quotaPct, drainCurve.usableFraction(runwayHours) * 100);
+    const backlogPct = Math.max(0, quotaPct - expectedNormalPct);
+    const requiredPctPerHour = quotaPct / runwayHours;
+    const paceMultiplier = drainCurve.avgPctPerHour > 0 ? requiredPctPerHour / drainCurve.avgPctPerHour : 1;
+    if (backlogPct < 3 && runwayHours > 24 && paceMultiplier < 0.85) return;
+
+    const key = `${acc.source}\0${Math.round(endMs / HOUR_MS)}`;
+    if (seenSprints.has(key)) return;
+    seenSprints.add(key);
+
+    const acctSteady = acc.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
+    const realAnchorRunwayHours =
+      acc.upgradeTimeOfDayMs !== null && acc.upgradeTimeOfDayMs > 0
+        ? (endMs + acc.upgradeTimeOfDayMs - startMs) / HOUR_MS
+        : null;
+    const severity: "high" | "medium" =
+      runwayHours <= 18 || backlogPct >= 20 || paceMultiplier >= 1.25 ? "high" : "medium";
+    const realNote =
+      realAnchorRunwayHours !== null && realAnchorRunwayHours - runwayHours >= 6
+        ? ` (${Math.round(realAnchorRunwayHours)}h if using real Stripe cutoff)`
+        : "";
+    burnSprints.push({
+      source: acc.source,
+      startIso: new Date(startMs).toISOString(),
+      startMs,
+      endIso: new Date(endMs).toISOString(),
+      endMs,
+      kind: "expiry-cliff",
+      quotaPct: Math.round(quotaPct),
+      runwayHours: Math.round(runwayHours * 10) / 10,
+      requiredPctPerHour: Math.round(requiredPctPerHour * 10) / 10,
+      paceMultiplier: Math.round(paceMultiplier * 10) / 10,
+      expectedNormalPct: Math.round(expectedNormalPct),
+      backlogPct: Math.round(backlogPct),
+      atRiskUsd: Math.round((backlogPct / 100) * acctSteady * 100) / 100,
+      realAnchorRunwayHours: realAnchorRunwayHours !== null ? Math.round(realAnchorRunwayHours * 10) / 10 : null,
+      severity,
+      note: `crank burn before expiry (~${Math.round(backlogPct)}% backlog needed)${realNote}`,
+    });
+  };
+
+  // Also check if any currently active account has unburned quota at risk before its upcoming weekly reset (<36h).
+  for (const r of recs) {
+    if (r.state === "lapsed" || r.input.resetAnchorMs === null || r.input.latestUsedPct === null) continue;
+    const remPct = Math.max(0, 100 - r.input.latestUsedPct);
+    if (remPct < 15) continue;
+    const nextResets = resetsInRange(nowMs + MINUTE_MS, nowMs + WEEK_MS + MINUTE_MS, r.input.resetAnchorMs);
+    const nextResetMs = nextResets[0];
+    if (nextResetMs === undefined) continue;
+    if (r.plannedEndMs !== null && r.plannedEndMs <= nextResetMs) continue;
+    const runwayHours = (nextResetMs - nowMs) / HOUR_MS;
+    if (runwayHours <= 0 || runwayHours > 36) continue;
+    const expectedNormalPct = Math.min(remPct, drainCurve.usableFraction(runwayHours) * 100);
+    const backlogPct = Math.max(0, remPct - expectedNormalPct);
+    if (backlogPct < 10) continue;
+    const requiredPctPerHour = remPct / runwayHours;
+    const paceMultiplier = drainCurve.avgPctPerHour > 0 ? requiredPctPerHour / drainCurve.avgPctPerHour : 1;
+    const acctSteady = r.input.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
+    burnSprints.push({
+      source: r.input.source,
+      startIso: new Date(nowMs).toISOString(),
+      startMs: nowMs,
+      endIso: new Date(nextResetMs).toISOString(),
+      endMs: nextResetMs,
+      kind: "reset-overflow",
+      quotaPct: Math.round(remPct),
+      runwayHours: Math.round(runwayHours * 10) / 10,
+      requiredPctPerHour: Math.round(requiredPctPerHour * 10) / 10,
+      paceMultiplier: Math.round(paceMultiplier * 10) / 10,
+      expectedNormalPct: Math.round(expectedNormalPct),
+      backlogPct: Math.round(backlogPct),
+      atRiskUsd: Math.round((backlogPct / 100) * acctSteady * 100) / 100,
+      realAnchorRunwayHours: null,
+      severity: runwayHours <= 12 || backlogPct >= 30 ? "high" : "medium",
+      note: `${Math.round(remPct)}% left before weekly reset (~${Math.round(backlogPct)}% backlog needed)`,
+    });
+  }
 
   const countActive = () => slots.filter((s) => s.active).length;
 
@@ -942,6 +1066,7 @@ export function planProviderSubscriptions(
       plannedTotalUsableResets += rec.c0.effectiveResets;
       plannedCyclesCount += 1;
       if (rec.c0.resetCount >= 5) plannedFiveResetCycles += 1;
+      maybeAddExpirySprint(rec.input, rec.c0.cycle.startMs, rec.c0.cycle.endMs, true);
     }
   }
 
@@ -1036,6 +1161,7 @@ export function planProviderSubscriptions(
             activeAfter: countActive(),
             note: `entered 5-reset cycle -> cancel to end ${isoDateUtc(curCycle.endMs)}`,
           });
+          maybeAddExpirySprint(s.rec.input, curCycle.startMs, curCycle.endMs, false);
         }
       }
     }
@@ -1133,6 +1259,7 @@ export function planProviderSubscriptions(
         activeAfter: countActive(),
         note: cancelInstr,
       });
+      maybeAddExpirySprint(s.rec.input, w.startMs, w.endMs, false);
       return true;
     };
 
@@ -1200,6 +1327,7 @@ export function planProviderSubscriptions(
   }));
 
   schedule.sort((a, b) => a.tsMs - b.tsMs || a.source.localeCompare(b.source));
+  burnSprints.sort((a, b) => a.startMs - b.startMs || a.source.localeCompare(b.source));
 
   return {
     provider,
@@ -1218,6 +1346,7 @@ export function planProviderSubscriptions(
     },
     accounts: accountRecs,
     schedule,
+    burnSprints,
     plannedCostPerReset: plannedTotalUsableResets > 0 ? plannedTotalCost / plannedTotalUsableResets : null,
     plannedCyclesCount,
     plannedFiveResetCycles,

@@ -112,7 +112,22 @@ function fmtAction(action: AccountRecommendation["action"]): string {
   }
 }
 
-function printSubscriptionPlan(plan: ProviderPlan): void {
+function formatLocalStamp(tsMs: number, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    weekday: "short",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(tsMs));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  const hr = get("hour") === "24" ? "00" : get("hour");
+  return `${get("weekday")} ${get("month")} ${get("day")} ${hr}:${get("minute")}`;
+}
+
+function printSubscriptionPlan(plan: ProviderPlan, timeZone: string): void {
   const targetLabel = plan.targetMin === plan.targetMax ? `${plan.targetMin}` : `${plan.targetMin}-${plan.targetMax}`;
   out(
     `${plan.provider.toUpperCase()} rotation plan — target ${targetLabel} active of ${plan.totalSlots} slots (${plan.currentActive} active now, ${plan.horizonDays}d horizon)`,
@@ -154,6 +169,25 @@ function printSubscriptionPlan(plan: ProviderPlan): void {
       a.reason,
     ]),
   );
+
+  if (plan.burnSprints.length > 0) {
+    out("");
+    out(`Burn sprint windows — backlog work needed (${timeZone}):`);
+    table(
+      ["WINDOW", "SEVERITY", "ACCOUNT", "QUOTA", "RUNWAY", "NEED PACE", "BACKLOG", "AT RISK", "DETAILS"],
+      plan.burnSprints.map((b) => [
+        `${formatLocalStamp(b.startMs, timeZone)} -> ${formatLocalStamp(b.endMs, timeZone)}`,
+        b.severity.toUpperCase(),
+        b.source,
+        `${b.quotaPct}%`,
+        `${b.runwayHours}h`,
+        `${b.requiredPctPerHour.toFixed(1)}%/h (${b.paceMultiplier.toFixed(1)}x)`,
+        `+${b.backlogPct}%`,
+        `$${b.atRiskUsd.toFixed(2)}`,
+        b.note,
+      ]),
+    );
+  }
 
   if (plan.schedule.length > 0) {
     out("");
@@ -486,7 +520,7 @@ async function run(argv: string[]): Promise<number> {
         }
         for (let i = 0; i < plans.length; i++) {
           if (i > 0) out("");
-          printSubscriptionPlan(plans[i]!);
+          printSubscriptionPlan(plans[i]!, config.boardTz);
         }
         return 0;
       }

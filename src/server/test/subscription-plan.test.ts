@@ -275,6 +275,47 @@ describe("planProviderSubscriptions", () => {
     // Real-anchor cutoff note for achourouneselma and Feb 28-day warning are surfaced
     expect(plan.warnings.some((w) => w.includes("achourouneselma@gmail.com"))).toBe(true);
     expect(plan.warnings.some((w) => w.includes("Feb 2027 is 28 days"))).toBe(true);
+
+    // Burn sprints surface tight expiry cliffs (Thu Dec 17 memo 12h, Sat Dec 19 oubaye 17h, Mon Jan 4 achourouneselma 12h)
+    const memoSprint = plan.burnSprints.find((b) => b.source === "memo.adel.khial@gmail.com" && b.kind === "expiry-cliff");
+    expect(memoSprint).toBeDefined();
+    expect(memoSprint!.runwayHours).toBe(12);
+    expect(memoSprint!.severity).toBe("high");
+    expect(memoSprint!.backlogPct).toBeGreaterThan(20);
+    expect(memoSprint!.requiredPctPerHour).toBeCloseTo(8.3, 1);
+
+    const achSprint = plan.burnSprints.find((b) => b.source === "achourouneselma@gmail.com" && b.kind === "expiry-cliff");
+    expect(achSprint).toBeDefined();
+    expect(achSprint!.realAnchorRunwayHours).toBeGreaterThan(30);
+  });
+
+  test("flags near-term weekly reset overflow when unburned quota exceeds normal remaining burn", () => {
+    const account: PlanAccountInput = {
+      provider: "claude",
+      source: "overflow@example.com",
+      plan: "max20",
+      monthlyCostUsd: 200,
+      billingDay: 26,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: null,
+      endsAtMs: null,
+      // Weekly reset is only 8h away, with 90% quota still left!
+      resetAnchorMs: nowMs + 8 * HOUR_MS,
+      latestUsedPct: 10,
+      latestSampleMs: nowMs,
+    };
+    const plan = planProviderSubscriptions("claude", [account], steadyBurnCurve(5.0), {
+      nowMs,
+      target: { min: 1, max: 1 },
+      horizonDays: 14,
+    });
+    const sprint = plan.burnSprints.find((b) => b.kind === "reset-overflow");
+    expect(sprint).toBeDefined();
+    expect(sprint!.quotaPct).toBe(90);
+    expect(sprint!.runwayHours).toBe(8);
+    expect(sprint!.backlogPct).toBe(50);
+    expect(sprint!.severity).toBe("high");
   });
 
   test("trims excess ongoing accounts down to targetMax", () => {
