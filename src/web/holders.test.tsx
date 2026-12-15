@@ -22,9 +22,18 @@ test("parseUrl recognizes spending=holders", () => {
 test("Spending shows Holders tab when holders are configured and renders the ledger", () => {
   const board = mockBoard("7d");
   const html = renderToStaticMarkup(<Spending board={board} section="holders" />);
+  const text = html.replace(/<[^>]+>/g, "");
   for (const label of ["Holders", "Memo", "Speed Transfer", "TaalimUP", "Wizuit", "Remainder", "Recent swaps", "$1,400/mo"]) {
-    expect(html).toContain(label);
+    expect(text).toContain(label);
   }
+  expect(html).toContain('aria-pressed="true">Seats');
+  expect(html).toContain('aria-pressed="false">Cost');
+  expect(html).toContain("2.75 seats");
+  expect(html).toContain("39%");
+  expect(html).toContain("0.25 to Wizuit");
+  expect(html).toContain("6 → 5 seats");
+  expect(html).toContain("Covered");
+  expect(html).toContain("Split 4 ways");
 });
 
 test("Spending omits Holders tab when holders is null", () => {
@@ -33,16 +42,58 @@ test("Spending omits Holders tab when holders is null", () => {
   expect(html).not.toContain("spending=holders");
 });
 
-test("HoldersLedger highlights over-allocated and shrinking pools", () => {
-  const board = mockBoard("7d");
+test("HoldersLedger separates current over-allocation from shortfalls after cancellations", () => {
+  const holders = mockBoard("7d").holders!;
   const overview = {
-    ...board.holders!,
+    ...holders,
     pools: [
-      { ...board.holders!.pools[0]!, overAllocatedSeats: 1.5, allocatedSeats: 7.5 },
-      { ...board.holders!.pools[1]!, continuingSeats: 0.5, continuingDeficitSeats: 0.25 },
+      { ...holders.pools[0]!, overAllocatedSeats: 1.5, allocatedSeats: 7.5, remainderSeats: 0, continuingDeficitSeats: 2.5 },
+      { ...holders.pools[1]!, continuingSeats: 0.5, continuingDeficitSeats: 0.25 },
     ],
   };
   const html = renderToStaticMarkup(<HoldersLedger overview={overview} />);
   expect(html).toContain("Over by 1.5");
-  expect(html).toContain("Drops to 0.5");
+  expect(html).toContain("After cancellations");
+  expect(html).toContain("2.5 short");
+  expect(html).toContain("1 → 0.5 seats");
+  expect(html).toContain("0.25 short");
+  expect(html).not.toContain("Covered");
+});
+
+test("a single provider keeps unassigned supply in the cost share and omits the unit switch", () => {
+  const overview = mockBoard("7d", "normal", ["codex"]).holders!;
+  const html = renderToStaticMarkup(
+    <HoldersLedger
+      overview={{
+        ...overview,
+        holders: overview.holders.filter((holder) => !holder.isRemainder),
+        remainderHolderName: null,
+        allocatedMonthlyCostUsd: 150,
+      }}
+    />,
+  );
+  expect(html).toContain("0.25 unassigned");
+  expect(html).toContain("$150 allocated");
+  expect(html).toContain("$50 of $200");
+  expect(html).toContain("25%");
+  expect(html).not.toContain("Provider columns");
+  expect(html).not.toContain("After cancellations");
+});
+
+test("a holder without pools still has a readable row and note", () => {
+  const overview = mockBoard("7d").holders!;
+  const holder = { ...overview.holders[0]!, providers: [], totalSeats: 0, monthlyCostUsd: 0, note: "On hold" };
+  const empty = {
+    ...overview,
+    totalMonthlyCostUsd: 0,
+    allocatedMonthlyCostUsd: 0,
+    pools: [],
+    holders: [holder],
+    recentChanges: [],
+  };
+  const html = renderToStaticMarkup(<HoldersLedger overview={empty} />);
+  expect(html).toContain("No seats currently assigned.");
+  expect(html).toContain("On hold");
+  expect(html).not.toContain("NaN");
+  expect(html).not.toContain("Recent swaps");
 });

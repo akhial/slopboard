@@ -1,0 +1,583 @@
+.sp-holders {
+  --pad: clamp(1rem, 2.1cqi, 1.75rem);
+  overflow: clip;
+  border-radius: 0 0 var(--r-l) var(--r-l);
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.holder-overview {
+  display: grid;
+  grid-template-columns: minmax(17.5rem, 1.18fr) minmax(0, 3fr);
+  align-items: center;
+  gap: 1.25rem 0;
+  padding-block: 1.65rem;
+}
+.holder-total,
+.holder-pool h3,
+.holder-ending,
+.holder-ending > *,
+.holder-key,
+.holder-head > div:first-child,
+.holder-unit,
+.holder-name,
+.holder-share,
+.holder-changes summary {
+  display: flex;
+  align-items: center;
+}
+.holder-total {
+  padding-inline: var(--pad);
+  gap: clamp(0.8rem, 1.45cqi, 1.35rem);
+}
+.holder-total strong {
+  color: var(--fg);
+  font: 820 clamp(1.9rem, 3.1cqi, 2.65rem)/1.1 var(--display);
+  letter-spacing: -0.055em;
+}
+.holder-total strong span {
+  font: 550 1rem var(--font);
+  color: var(--muted);
+  letter-spacing: 0;
+  margin-left: 0.2rem;
+}
+.holder-total p {
+  margin-top: 0.36rem;
+}
+.holder-ring {
+  flex: none;
+  position: relative;
+  width: clamp(4.8rem, 7.5cqi, 6.5rem);
+  aspect-ratio: 1;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  font-size: 0.8rem;
+}
+.holder-ring svg {
+  position: absolute;
+  inset: 0;
+  transform: rotate(-90deg);
+}
+.holder-ring b {
+  color: var(--fg);
+  font: 780 clamp(1.2rem, 1.9cqi, 1.6rem)/1 var(--display);
+  letter-spacing: -0.035em;
+}
+.holder-ring b[data-long] {
+  font-size: 0.95rem;
+}
+.holder-pools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  row-gap: 1.25rem;
+}
+.holder-pool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: center;
+  gap: 0.16rem 0.5rem;
+  border-left: 1px solid var(--line-2);
+  padding-inline: var(--pad);
+}
+.holder-pool:only-child strong {
+  display: none;
+}
+.holder-pool h3,
+.holder-pool strong {
+  color: var(--fg);
+}
+.holder-pool h3 {
+  gap: 0.54rem;
+  letter-spacing: -0.025em;
+}
+.holder-pool svg {
+  flex: none;
+  width: 1.35rem;
+  height: 1.35rem;
+  color: var(--prov);
+}
+.holder-pool strong {
+  font-size: 1.05rem;
+  font-weight: 670;
+}
+.holder-pool > span,
+.holder-pool p {
+  grid-column: 1/-1;
+}
+.holder-pool > span {
+  margin-top: 0.32rem;
+}
+.holder-over {
+  color: var(--red);
+}
+.holder-warning {
+  color: var(--hot);
+}
+.holder-ending {
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0 var(--pad) 1.4rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--r-m);
+  background: var(--card-2);
+}
+.holder-ending[data-warning] {
+  background: color-mix(in srgb, var(--gold) 7%, var(--card));
+}
+.holder-ending > * {
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+.holder-ending b {
+  color: var(--fg);
+  font-weight: 650;
+}
+.holder-ending[data-warning] > b {
+  color: var(--hot);
+}
+.holder-ending > span {
+  border-left: 1px solid color-mix(in srgb, var(--muted) 35%, transparent);
+  padding-left: 1.5rem;
+}
+.holder-ending > span > :last-child {
+  font-size: 0.83rem;
+  font-weight: 640;
+}
+.holder-ending > span > span:last-child {
+  color: var(--green);
+}
+
+/* Keep the same provider order in the header, amounts and stacked cost bars. */
+.holder-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(7rem, 1fr) max(5.6rem, 10%) 1rem;
+  gap: 0.6rem clamp(0.7rem, 1.8cqi, 1.75rem);
+  align-items: center;
+  padding: 0.88rem var(--pad);
+  text-align: right;
+}
+.holder-head {
+  background: color-mix(in srgb, var(--card-2) 65%, transparent);
+  border-top: 1px solid var(--line);
+  padding-block: 0.55rem;
+  font-weight: 610;
+  font-size: 0.85rem;
+}
+.holder-head > div:first-child {
+  justify-content: space-between;
+}
+.holder-unit {
+  gap: 0.15rem;
+  background: light-dark(var(--line), var(--bg));
+  border-radius: var(--r-s);
+  padding: 0.18rem;
+}
+.holder-unit button {
+  font-size: 0.81rem;
+  font-weight: 620;
+  padding: 0.3rem 0.85rem;
+  border-radius: 0.32rem;
+}
+.holder-unit button[aria-pressed="true"] {
+  color: var(--fg);
+  background: light-dark(var(--card), var(--line-2));
+  box-shadow: 0 1px 3px #0002;
+}
+.holder-unit button:hover {
+  color: var(--fg);
+}
+.holder-providers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  grid-row: 2;
+  grid-column: 1/-1;
+}
+.holder-head .holder-providers,
+.holder-providers:not(:has([data-provider])),
+.holder-none {
+  display: none;
+}
+.holder-rows .holder-providers > [data-provider] {
+  display: flex;
+  gap: 0.3rem;
+  align-items: baseline;
+}
+.holder-key {
+  gap: 0.42rem;
+}
+.holder-key::before {
+  content: "";
+  width: 0.52rem;
+  height: 0.52rem;
+  flex: none;
+  background: var(--prov);
+  border-radius: 2px;
+}
+.holder-rows .holder-key {
+  color: var(--muted);
+  font-weight: 500;
+}
+.holder-head > span:first-of-type {
+  text-align: left;
+}
+.holder-rows li,
+.holder-changes {
+  border-top: 1px solid var(--line);
+}
+.sp-holders summary:focus-visible {
+  outline-offset: -3px;
+}
+.sp-holders details:not([open]) summary:hover,
+.sp-holders details[open] {
+  background: color-mix(in srgb, var(--card-2) 55%, transparent);
+}
+.sp-holders summary > .icon:last-child {
+  width: 1rem;
+  height: 1rem;
+}
+.sp-holders summary:hover > .icon:last-child,
+.sp-holders details[open] > summary > .icon:last-child {
+  color: var(--hot);
+}
+.sp-holders details[open] > summary > .icon:last-child {
+  transform: rotate(90deg);
+}
+.holder-name {
+  gap: 0.8rem;
+  text-align: left;
+}
+.holder-initial {
+  --tone: light-dark(#6250aa, #baa8ff);
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.35rem;
+  aspect-ratio: 1;
+  border-radius: 0.76rem;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, var(--card));
+  font: 750 1rem var(--display);
+}
+.holder-initial[data-tone="0"] {
+  --tone: light-dark(#2162a2, #81bbff);
+}
+.holder-initial[data-tone="3"] {
+  --tone: light-dark(#985800, #f8bf64);
+}
+.holder-initial[data-tone="1"] {
+  --tone: light-dark(#a5396d, #f698bd);
+}
+.holder-name b,
+.holder-grid strong {
+  color: var(--fg);
+  font-size: 1rem;
+  font-weight: 670;
+}
+.holder-name small {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.83rem;
+}
+.holder-rows .holder-providers {
+  font-size: 0.87rem;
+  color: var(--fg);
+  font-weight: 640;
+}
+.holder-share {
+  gap: 0.8rem;
+  font-size: 0.92rem;
+  font-weight: 570;
+}
+.holder-track {
+  flex: 1;
+  background: var(--line);
+  border-radius: 0.25rem;
+  height: 0.65rem;
+}
+.holder-track > span {
+  height: 100%;
+  display: flex;
+  border-radius: inherit;
+  overflow: hidden;
+}
+.holder-track i {
+  background: var(--prov);
+}
+.holder-track i + i {
+  box-shadow: inset 1px 0 var(--card);
+}
+.holder-share > span:last-child {
+  min-width: 4ch;
+}
+.holder-grid strong {
+  font: 740 1.14rem/1.2 var(--display);
+  letter-spacing: -0.03em;
+}
+.holder-detail {
+  display: grid;
+  gap: 0.8rem;
+  padding: 0.2rem var(--pad) 1.25rem calc(var(--pad) + 3.15rem);
+}
+.holder-detail dl {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+}
+.holder-detail dd:first-of-type {
+  color: var(--fg);
+  font-weight: 620;
+  margin: 0.2rem 0;
+}
+.holder-changes summary {
+  gap: 0.65rem;
+  padding: 1rem var(--pad);
+  font-weight: 620;
+}
+.holder-changes summary:hover {
+  color: var(--fg);
+}
+.holder-changes summary span {
+  background: var(--line);
+  border-radius: var(--r-s);
+  font-size: 0.8rem;
+  padding: 0.05rem 0.4rem;
+}
+.holder-changes summary .icon:last-child {
+  margin-left: auto;
+}
+.holder-changes ul {
+  padding: 0 var(--pad) 0.65rem;
+}
+.holder-changes li {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr 1fr 1.2fr 2fr;
+  gap: 0.4rem 1rem;
+  align-items: baseline;
+  border-top: 1px solid var(--line);
+  padding: 0.68rem 0;
+}
+.holder-changes b,
+.holder-changes li span:nth-child(4) {
+  color: var(--fg);
+}
+
+/* Wider ledgers can line up the provider amounts without repeating their labels. */
+@container spending (min-width: 48rem) {
+  .sp-holders[data-columns] {
+    .holder-grid {
+      grid-template-columns: minmax(12rem, 1.1fr) calc(var(--pools) * max(5.6rem, 11%)) minmax(0, 1fr) max(5.6rem, 10%) 1rem;
+    }
+    .holder-providers {
+      display: grid;
+      grid-template-columns: repeat(var(--pools), minmax(0, 1fr));
+      grid-row: auto;
+      grid-column: auto;
+      gap: 0;
+      justify-items: center;
+      align-items: center;
+      text-align: center;
+    }
+    .holder-rows .holder-providers {
+      font-size: 1rem;
+      font-weight: 580;
+    }
+    .holder-none {
+      display: block;
+      color: var(--faint);
+    }
+    .holder-rows .holder-providers .holder-key {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+  }
+}
+@container spending (max-width: 61rem) {
+  .holder-overview {
+    grid-template-columns: 17.25rem minmax(0, 1fr);
+    padding-block: 1.2rem;
+  }
+  .holder-pools {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.8rem;
+    border-left: 1px solid var(--line-2);
+  }
+  .holder-pool {
+    grid-template-columns: 1fr 1fr 1.5fr auto;
+    border: 0;
+  }
+  .holder-pool > span,
+  .holder-pool p {
+    grid-column: auto;
+    margin: 0;
+  }
+  .holder-pool strong {
+    grid-column: 4;
+    grid-row: 1;
+    text-align: right;
+    min-width: 3.6rem;
+  }
+  .holder-pool h3,
+  .holder-pool strong {
+    font-size: 0.93rem;
+  }
+  .holder-ending {
+    margin-bottom: 1.2rem;
+    column-gap: 1rem;
+  }
+  .holder-ending > span {
+    padding-left: 1rem;
+  }
+}
+@container spending (max-width: 50rem) {
+  .holder-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .holder-pools {
+    border: 0;
+  }
+  .holder-total {
+    justify-content: center;
+  }
+  .holder-ending {
+    display: grid;
+  }
+  .holder-ending > span {
+    padding: 0;
+    border: 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+  }
+  .holder-ending > span > :last-child {
+    text-align: right;
+  }
+  .holder-changes li {
+    grid-template-columns: 4rem 1fr 1fr 1.2fr;
+  }
+  .holder-changes li > :nth-child(5) {
+    grid-column: 2/-1;
+  }
+}
+@container spending (max-width: 35rem) {
+  .sp-holders {
+    --pad: 0.85rem;
+  }
+  .holder-total {
+    gap: 1.25rem;
+  }
+  .holder-pool {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.15rem 0.5rem;
+  }
+  .holder-pool > span {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: right;
+  }
+  .holder-pool strong {
+    grid-column: 2;
+  }
+  .holder-pool p,
+  .holder-pool > span {
+    font-size: 0.8rem;
+  }
+  .holder-ending > span {
+    grid-template-columns: minmax(0, 1fr) auto 4.1rem;
+  }
+  .holder-grid {
+    grid-template-columns: minmax(0, 1fr) 28% 1rem;
+    gap: 0.1rem 0.5rem;
+  }
+  .holder-head {
+    display: block;
+  }
+  .holder-head > span {
+    display: none;
+  }
+  .holder-unit button {
+    padding-block: 0.48rem;
+  }
+  .holder-name {
+    grid-row: 1/3;
+    gap: 0.6rem;
+  }
+  .holder-grid strong {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: end;
+  }
+  .holder-grid > .icon {
+    grid-row: 1/3;
+    grid-column: 3;
+  }
+  .holder-share {
+    align-self: start;
+    font-size: 0.8rem;
+    gap: 0.3rem;
+  }
+  .holder-track {
+    height: 0.4rem;
+  }
+  .holder-track i + i {
+    box-shadow: none;
+  }
+  .holder-providers {
+    grid-row: 3;
+    gap: 0.3rem 0.85rem;
+    margin-top: 0.48rem;
+  }
+  .holder-rows .holder-providers {
+    font-size: 0.81rem;
+  }
+  .holder-key {
+    gap: 0.3rem;
+  }
+  .holder-detail {
+    padding-inline: var(--pad);
+  }
+  .holder-rows details[open] .holder-providers {
+    display: none;
+  }
+  .holder-detail dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.6rem;
+  }
+  .holder-detail dl > div {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    text-align: right;
+    border-top: 1px solid var(--line);
+    padding-top: 0.6rem;
+  }
+  .holder-detail dd:first-of-type {
+    margin: 0;
+  }
+  .holder-detail dd:last-child {
+    grid-column: 1/-1;
+  }
+  .holder-changes li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.2rem;
+  }
+  .holder-changes time {
+    grid-column: 2;
+    grid-row: 1;
+    text-align: right;
+  }
+  .holder-changes li > :nth-child(5) {
+    grid-column: 1/-1;
+  }
+}
+@container spending (max-width: 22rem) {
+  .holder-rows .holder-providers {
+    column-gap: 0.65rem;
+  }
+  .holder-providers .holder-key::before {
+    display: none;
+  }
+}
