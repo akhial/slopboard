@@ -974,3 +974,90 @@
     font-size: 0.58rem;
   }
 }
+
+/* Keep urgent quota work visible even when the main navigation collapses to icons. */
+.quota-dot {
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+.main-nav .quota-dot {
+  position: absolute;
+  right: 0.45rem;
+  top: 0.45rem;
+}
+.u-plan {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space);
+}
+.u-plan .u-heading button:hover {
+  text-decoration: underline;
+  color: var(--fg);
+}
+.u-plan-row {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+.u-plan-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.6rem;
+}
+.u-plan-tag {
+  padding: 0.2rem 0.5rem;
+  border-radius: var(--r-s);
+  font-size: 0.77rem;
+  font-weight: 700;
+  background: var(--card-2);
+}
+.u-plan-tag[data-urgent="true"] {
+  background: color-mix(in srgb, var(--gold) 18%, var(--card));
+  color: var(--hot);
+}
+.u-plan-target {
+  margin-top: 0.35rem;
+}
+.u-plan-target b {
+  font: 760 1.15rem/1.25 var(--display);
+  letter-spacing: -0.03em;
+}
+.u-plan-target span {
+  color: var(--hot);
+  font-weight: 650;
+}
+.u-reminder {
+  position: relative;
+  padding-right: 2.75rem;
+}
+.u-dismiss {
+  position: absolute;
+  top: 0.75rem;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-m);
+  color: var(--muted);
+}
+.u-dismiss:hover {
+  color: var(--green);
+  background: var(--card-2);
+}
+@container (max-width: 52rem) {
+  .u-plan {
+    grid-auto-flow: row;
+  }
+}

@@ -234,6 +234,68 @@ export interface PoolStatus {
   projected: PoolPoint[];
 }
 
+/** Tight-runway window where normal burn won't drain quota before cutoff ("required token burn"). */
+export interface BurnSprintAlert {
+  provider: string;
+  /** Upstream account label (for operator context). */
+  account: string;
+  kind: "expiry-cliff" | "reset-overflow";
+  severity: "high" | "medium";
+  /** ISO start timestamp of the sprint window (max(now, lastReset)). */
+  startAt: string;
+  /** ISO cutoff timestamp (subscription expiry or weekly reset). */
+  endAt: string;
+  /** True when the sprint window is active right now (`startAt <= now < endAt`). */
+  activeNow: boolean;
+  /** Weekly quota percentage to burn during this window (0..100). */
+  quotaPct: number;
+  /** Remaining runway in hours. */
+  runwayHours: number;
+  /** Required average burn rate (% of one weekly quota per hour) to finish 100%. */
+  requiredPctPerHour: number;
+  /** Empirical normal burn rate (% per hour) for comparison. */
+  normalPctPerHour: number;
+  /** Required rate / normal rate (e.g. 1.5 means 1.5x normal pace). */
+  paceMultiplier: number;
+  /** Extra quota % above normal burn needed via backlog work. */
+  backlogPct: number;
+  /** Estimated total tokens needed to finish the window (null when unavailable). */
+  requiredTokens: number | null;
+  /** Estimated tokens/hour required during the window (null when unavailable). */
+  requiredTokensPerHour: number | null;
+  /** Estimated extra backlog tokens above normal burn (null when unavailable). */
+  backlogTokens: number | null;
+  /** Approximate USD value of the quota at risk. */
+  atRiskUsd: number;
+  /** Optional note when real Stripe renewal is later than Slopboard's 00:00Z cutoff. */
+  cutoffHint: string | null;
+}
+
+/** Actionable subscription reminder for the operator ("what to do and when"). */
+export interface SubscriptionReminder {
+  /** Stable id for UI keying/dismissal, e.g. "claude:cancel:education.appdev@gmail.com:2026-12-15". */
+  id: string;
+  provider: string;
+  account: string;
+  action: "cancel" | "resubscribe" | "uncancel";
+  /** "now" when actionable today, "soon" within 7 days, "upcoming" within 30 days. */
+  urgency: "now" | "soon" | "upcoming";
+  /** ISO UTC date ("YYYY-MM-DD") when the action should be taken. */
+  dueDate: string;
+  /** Short human-ready headline, e.g. "Cancel education.appdev@gmail.com". */
+  title: string;
+  /** Concise one-line explanation, e.g. "Ends 2027-01-15 · 5 resets ($40.03/reset)". */
+  detail: string;
+  /** Effective cycle end date ("YYYY-MM-DD"), when applicable. */
+  endsDate: string | null;
+  /** Expected weekly resets in this cycle (e.g. 5 or 9 for a 2-month Feb bridge). */
+  resetCount: number | null;
+  /** Expected $/weekly reset for this action. */
+  costPerReset: number | null;
+  /** Optional same-day clock hint, e.g. "before Mon 21:00Z". */
+  timingHint: string | null;
+}
+
 export interface MonthlyPersonSpend {
   /** Person id, always present in Board.people. */
   personId: string;
@@ -402,6 +464,10 @@ export interface Board {
   availableProviders: string[];
   /** Live weekly quota pools (filtered by `providers` when active). Empty when no quota history exists. */
   pools: PoolStatus[];
+  /** Upcoming or active tight-runway burn sprints ("required token burn" backlog alerts), soonest first. */
+  burnSprints: BurnSprintAlert[];
+  /** Actionable subscription reminders (cancel / resubscribe / uncancel) over the next 30 days, soonest first. */
+  reminders: SubscriptionReminder[];
   /** Newest event stored, null when the store is empty. */
   lastEventAt: string | null;
   /**

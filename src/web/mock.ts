@@ -765,6 +765,8 @@ function emptyBoard(range: RangeKey, now: number, registered: boolean, providers
     availableProviders: [],
     providers,
     pools: [],
+    burnSprints: [],
+    reminders: [],
     lastEventAt: null,
     collectorLagSeconds: registered ? 4 : null,
     totals: { requests: 0, failedRequests: 0, tokens: { ...ZERO }, costUsd: 0, listCostUsd: 0, threads: 0, subagents: 0, people: 0, tokensPerMinuteNow: 0 },
@@ -1290,6 +1292,85 @@ export function mockBoard(
     },
   ];
   const pools = activeProviders ? allMockPools.filter((p) => activeProviders.includes(p.provider)) : allMockPools;
+  const isoDay = (offsetDays: number) => new Date(now + offsetDays * DAY).toISOString().slice(0, 10);
+  const allMockBurnSprints = [
+    {
+      provider: "anthropic",
+      account: "team-slot-1@example.com",
+      kind: "expiry-cliff" as const,
+      severity: "high" as const,
+      startAt: new Date(now + 2 * DAY).toISOString(),
+      endAt: new Date(now + 2 * DAY + 12 * HOUR).toISOString(),
+      activeNow: false,
+      quotaPct: 100,
+      runwayHours: 12,
+      requiredPctPerHour: 8.3,
+      normalPctPerHour: 5.6,
+      paceMultiplier: 1.5,
+      backlogPct: 39,
+      requiredTokens: 5_500_000_000,
+      requiredTokensPerHour: 458_000_000,
+      backlogTokens: 2_145_000_000,
+      atRiskUsd: 17.71,
+      cutoffHint: null,
+    },
+    {
+      provider: "anthropic",
+      account: "team-slot-2@example.com",
+      kind: "expiry-cliff" as const,
+      severity: "medium" as const,
+      startAt: new Date(now + 4 * DAY).toISOString(),
+      endAt: new Date(now + 4 * DAY + 17 * HOUR).toISOString(),
+      activeNow: false,
+      quotaPct: 100,
+      runwayHours: 17,
+      requiredPctPerHour: 5.9,
+      normalPctPerHour: 5.6,
+      paceMultiplier: 1.1,
+      backlogPct: 24,
+      requiredTokens: 5_500_000_000,
+      requiredTokensPerHour: 324_000_000,
+      backlogTokens: 1_320_000_000,
+      atRiskUsd: 10.95,
+      cutoffHint: null,
+    },
+  ];
+  const allMockReminders = [
+    {
+      id: `anthropic:cancel:team-slot-3@example.com:${isoDay(0)}`,
+      provider: "anthropic",
+      account: "team-slot-3@example.com",
+      action: "cancel" as const,
+      urgency: "now" as const,
+      dueDate: isoDay(0),
+      title: "Cancel team-slot-3@example.com",
+      detail: `Ends ${isoDay(31)} · 5 resets ($40.03/reset)`,
+      endsDate: isoDay(31),
+      resetCount: 5,
+      costPerReset: 40.03,
+      timingHint: null,
+    },
+    {
+      id: `anthropic:resubscribe:team-slot-1@example.com:${isoDay(6)}`,
+      provider: "anthropic",
+      account: "team-slot-1@example.com",
+      action: "resubscribe" as const,
+      urgency: "soon" as const,
+      dueDate: isoDay(6),
+      title: "Resubscribe team-slot-1@example.com",
+      detail: `Resubscribe & cancel for ${isoDay(37)} · 5 resets ($40.14/reset)`,
+      endsDate: isoDay(37),
+      resetCount: 5,
+      costPerReset: 40.14,
+      timingHint: null,
+    },
+  ];
+  const burnSprints = activeProviders
+    ? allMockBurnSprints.filter((b) => activeProviders.includes(b.provider))
+    : allMockBurnSprints;
+  const reminders = activeProviders
+    ? allMockReminders.filter((r) => activeProviders.includes(r.provider))
+    : allMockReminders;
 
   return {
     generatedAt: new Date(now).toISOString(),
@@ -1300,6 +1381,8 @@ export function mockBoard(
     availableProviders,
     providers: activeProviders,
     pools,
+    burnSprints,
+    reminders,
     lastEventAt: lastEvent ? new Date(lastEvent.t).toISOString() : null,
     collectorLagSeconds: lag || 2 + (Math.floor(now / 1000) % 5),
     totals: {

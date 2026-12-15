@@ -20,6 +20,7 @@ import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
 import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
+import { buildBoardSubscriptionOps, type TargetRange } from "./subscription-plan.ts";
 
 export const RANGES: readonly RangeKey[] = ["today", "7d", "30d", "all"];
 export const SHARED_ID = "shared";
@@ -314,6 +315,7 @@ export async function buildBoard(
   range: RangeKey,
   collectorLagSeconds: number | null,
   rawProviders: readonly string[] | null = null,
+  subscriptionTarget: TargetRange | null = null,
 ): Promise<Board> {
   const providers = normalizeProviders(rawProviders);
   const days = range === "all" ? 0 : DAYS_BACK[range];
@@ -382,6 +384,7 @@ export async function buildBoard(
     monthlyRows,
     poolSampleRows,
     poolSubRows,
+    subscriptionOps,
   ] = await Promise.all([
     query(sql, `select id, name from people order by id`),
     // 1. Single scan of compact 15-min bucket rollup for all range aggregates.
@@ -848,6 +851,11 @@ export async function buildBoard(
        from subscriptions ${whereP(1)}`,
       withP([]),
     ),
+    buildBoardSubscriptionOps(sql, {
+      nowMs: now.getTime(),
+      providers,
+      target: subscriptionTarget,
+    }),
   ]);
 
   const rollup = asJson<RangeRollupPayload>(rangeRollupRows[0]?.data);
@@ -1273,6 +1281,8 @@ export async function buildBoard(
     providers,
     availableProviders,
     pools,
+    burnSprints: subscriptionOps.burnSprints,
+    reminders: subscriptionOps.reminders,
     lastEventAt: iso(bounds?.last_event_at),
     collectorLagSeconds,
     totals,

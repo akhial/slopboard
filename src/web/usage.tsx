@@ -4,6 +4,7 @@ import { Heatmap, Timeline } from "./charts.tsx";
 import { go, hrefFor, type UsageSection } from "./data.ts";
 import { compact, count, full, pct } from "./format.ts";
 import { Feed, Models } from "./lists.tsx";
+import { QuotaPlan, type QuotaPlanState } from "./quota-plan.tsx";
 import { PoolStrip } from "./pools.tsx";
 import { TOKEN_KINDS } from "./ui.tsx";
 import "./usage.css";
@@ -111,7 +112,7 @@ function Overview({ board }: { board: Board }) {
   );
 }
 
-export function Usage({ board, section }: { board: Board; section: UsageSection }) {
+export function Usage({ board, section, plan }: { plan: QuotaPlanState; board: Board; section: UsageSection }) {
   return (
     <div className="usage-view">
       <nav className="u-tabs" aria-label="Usage reports">
@@ -119,11 +120,15 @@ export function Usage({ board, section }: { board: Board; section: UsageSection 
           <a key={label} href={hrefFor({ usage: id })} onClick={go} aria-current={section === id ? "page" : undefined}>
             <Icon name={icon} />
             {label}
+            {id === "quota" && plan.urgent && <i className="quota-dot" role="img" aria-label="Needs attention" />}
           </a>
         ))}
       </nav>
       {section === "quota" ? (
-        <PoolStrip board={board} />
+        <>
+          <QuotaPlan board={board} plan={plan} />
+          <PoolStrip board={board} />
+        </>
       ) : section === "models" ? (
         <Models board={board} />
       ) : section === "requests" ? (

@@ -16,6 +16,7 @@ import { num, type Db } from "./db.ts";
 import { buildPersonDetail, isPersonId, parseMonthParam, PersonCache } from "./person.ts";
 import { ensureRollupsFresh } from "./rollups.ts";
 import { runReadOnly, SqlGate, SqlRequestError } from "./sqlapi.ts";
+import type { TargetRange } from "./subscription-plan.ts";
 
 export interface ServerDeps {
   sql: Db;
@@ -31,6 +32,8 @@ export interface ServerDeps {
   sqlTimeoutMs: number;
   sqlMaxRows: number;
   sqlMaxBytes: number;
+  /** Optional target active subscription count/range for board reminders & burn sprints. */
+  subscriptionTarget?: TargetRange | null;
   /** How long /api/health reuses its count of events. */
   healthCacheMs?: number;
   development?: boolean;
@@ -51,7 +54,8 @@ function fail(error: string, status: number): Response {
 export function startServer(deps: ServerDeps): Server<undefined> {
   const lag = () => deps.collector?.lagSeconds() ?? null;
   const boards = new BoardCache(
-    (range: RangeKey, providers: string[] | null) => buildBoard(deps.sql, deps.boardTz, range, lag(), providers),
+    (range: RangeKey, providers: string[] | null) =>
+      buildBoard(deps.sql, deps.boardTz, range, lag(), providers, deps.subscriptionTarget ?? null),
     deps.boardCacheMs,
   );
   const peopleCache = new PersonCache(

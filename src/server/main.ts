@@ -83,6 +83,7 @@ const server = startServer({
   sqlTimeoutMs: config.sqlTimeoutMs,
   sqlMaxRows: config.sqlMaxRows,
   sqlMaxBytes: config.sqlMaxBytes,
+  subscriptionTarget: config.subscriptionTarget,
   development: config.development,
 });
 log(`listening on ${server.url} (board timezone ${config.boardTz})`);

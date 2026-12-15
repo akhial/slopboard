@@ -296,11 +296,13 @@ function QuickFind({ people }: { people: PersonRef[] }) {
 }
 
 export function Masthead({
+  quotaUrgent,
   url,
   status,
   refresh,
   people = [],
 }: {
+  quotaUrgent: boolean;
   url: UrlState;
   status: PageStatus;
   refresh: () => void;
@@ -326,11 +328,12 @@ export function Masthead({
             href={hrefFor({ personId: null, view })}
             onClick={go}
             aria-current={!url.personId && url.view === view ? "page" : undefined}
-            aria-label={name}
-            title={name}
+            aria-label={view === "usage" && quotaUrgent ? "Usage, quota needs attention" : name}
+            title={view === "usage" && quotaUrgent ? "Usage · Quota needs attention" : name}
           >
             <Icon name={icon} />
             <span>{name}</span>
+            {view === "usage" && quotaUrgent && <i className="quota-dot" aria-hidden="true" />}
           </a>
         ))}
       </nav>

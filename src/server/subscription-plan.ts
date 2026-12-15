@@ -12,6 +12,7 @@
 //     resubscribe lapsed slots to re-anchor onto fresh 5-reset cycles while
 //     avoiding 28-day February traps and keeping weekly resets well-staggered.
 
+import type { BurnSprintAlert, SubscriptionReminder } from "../shared/api.ts";
 import { num, numOrNull, type Db } from "./db.ts";
 import {
   billingCycleFor,
@@ -72,6 +73,8 @@ export interface DrainCurve {
   lookbackDays: number;
   avgPctPerHour: number;
   avgWeeklyDemand: number | null;
+  /** Empirical total tokens consumed per 100% weekly quota, or null when unavailable. */
+  tokensPerQuotaWeek: number | null;
   /** Expected usable fraction (0..1) of a fresh 100% weekly quota given `runwayHours`. */
   usableFraction: (runwayHours: number) => number;
 }
@@ -173,6 +176,9 @@ export interface BurnSprint {
   paceMultiplier: number;
   expectedNormalPct: number;
   backlogPct: number;
+  requiredTokens: number | null;
+  requiredTokensPerHour: number | null;
+  backlogTokens: number | null;
   atRiskUsd: number;
   realAnchorRunwayHours: number | null;
   severity: "high" | "medium";
@@ -193,6 +199,7 @@ export interface ProviderPlan {
     lookbackDays: number;
     avgPctPerHour: number;
     avgWeeklyDemand: number | null;
+    tokensPerQuotaWeek: number | null;
   };
   accounts: AccountRecommendation[];
   schedule: ScheduledStep[];
@@ -315,7 +322,15 @@ export function computeStagger(phaseHours: readonly number[], labels: readonly s
  * Builds an empirical expected-drain curve `E[min(100, burn over h hours)] / 100`
  * from a contiguous hourly burn series (in % of one weekly quota per hour).
  */
-export function buildDrainCurve(hourlyBurnPct: readonly number[], lookbackDays = BURN_LOOKBACK_DAYS): DrainCurve {
+export function buildDrainCurve(
+  hourlyBurnPct: readonly number[],
+  lookbackDays = BURN_LOOKBACK_DAYS,
+  tokensPerQuotaWeek: number | null = null,
+): DrainCurve {
+  const validTpqw =
+    tokensPerQuotaWeek !== null && Number.isFinite(tokensPerQuotaWeek) && tokensPerQuotaWeek > 0
+      ? tokensPerQuotaWeek
+      : null;
   const n = hourlyBurnPct.length;
   const totalPct = hourlyBurnPct.reduce((s, v) => s + Math.max(0, v), 0);
   if (n < MIN_EMPIRICAL_HOURS || totalPct <= 0) {
@@ -324,6 +339,7 @@ export function buildDrainCurve(hourlyBurnPct: readonly number[], lookbackDays =
       lookbackDays,
       avgPctPerHour: FALLBACK_BURN_PCT_PER_HOUR,
       avgWeeklyDemand: null,
+      tokensPerQuotaWeek: validTpqw,
       usableFraction: (hours: number) => {
         if (hours <= 0) return 0;
         return Math.min(1, (hours * FALLBACK_BURN_PCT_PER_HOUR) / 100);
@@ -358,6 +374,7 @@ export function buildDrainCurve(hourlyBurnPct: readonly number[], lookbackDays =
     lookbackDays,
     avgPctPerHour,
     avgWeeklyDemand,
+    tokensPerQuotaWeek: validTpqw,
     usableFraction: (hours: number) => {
       if (hours <= 0) return 0;
       if (hours >= maxH) return table[maxH]!;
@@ -970,6 +987,10 @@ export function planProviderSubscriptions(
       realAnchorRunwayHours !== null && realAnchorRunwayHours - runwayHours >= 6
         ? ` (${Math.round(realAnchorRunwayHours)}h if using real Stripe cutoff)`
         : "";
+    const tpqw = drainCurve.tokensPerQuotaWeek;
+    const requiredTokens = tpqw !== null ? Math.round((quotaPct / 100) * tpqw) : null;
+    const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
+    const backlogTokens = tpqw !== null ? Math.round((backlogPct / 100) * tpqw) : null;
     burnSprints.push({
       source: acc.source,
       startIso: new Date(startMs).toISOString(),
@@ -983,6 +1004,9 @@ export function planProviderSubscriptions(
       paceMultiplier: Math.round(paceMultiplier * 10) / 10,
       expectedNormalPct: Math.round(expectedNormalPct),
       backlogPct: Math.round(backlogPct),
+      requiredTokens,
+      requiredTokensPerHour,
+      backlogTokens,
       atRiskUsd: Math.round((backlogPct / 100) * acctSteady * 100) / 100,
       realAnchorRunwayHours: realAnchorRunwayHours !== null ? Math.round(realAnchorRunwayHours * 10) / 10 : null,
       severity,
@@ -1007,6 +1031,10 @@ export function planProviderSubscriptions(
     const requiredPctPerHour = remPct / runwayHours;
     const paceMultiplier = drainCurve.avgPctPerHour > 0 ? requiredPctPerHour / drainCurve.avgPctPerHour : 1;
     const acctSteady = r.input.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
+    const tpqw = drainCurve.tokensPerQuotaWeek;
+    const requiredTokens = tpqw !== null ? Math.round((remPct / 100) * tpqw) : null;
+    const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
+    const backlogTokens = tpqw !== null ? Math.round((backlogPct / 100) * tpqw) : null;
     burnSprints.push({
       source: r.input.source,
       startIso: new Date(nowMs).toISOString(),
@@ -1020,6 +1048,9 @@ export function planProviderSubscriptions(
       paceMultiplier: Math.round(paceMultiplier * 10) / 10,
       expectedNormalPct: Math.round(expectedNormalPct),
       backlogPct: Math.round(backlogPct),
+      requiredTokens,
+      requiredTokensPerHour,
+      backlogTokens,
       atRiskUsd: Math.round((backlogPct / 100) * acctSteady * 100) / 100,
       realAnchorRunwayHours: null,
       severity: runwayHours <= 12 || backlogPct >= 30 ? "high" : "medium",
@@ -1343,6 +1374,7 @@ export function planProviderSubscriptions(
       lookbackDays: drainCurve.lookbackDays,
       avgPctPerHour: drainCurve.avgPctPerHour,
       avgWeeklyDemand: drainCurve.avgWeeklyDemand,
+      tokensPerQuotaWeek: drainCurve.tokensPerQuotaWeek,
     },
     accounts: accountRecs,
     schedule,
@@ -1495,17 +1527,36 @@ export async function buildSubscriptionPlans(
     const accounts = inputsByProvider.get(provider) ?? [];
     if (accounts.length === 0) continue;
 
-    const burnRows = await sql<Record<string, unknown>[]>`
-      select date_trunc('hour', ts at time zone 'UTC') as hr,
-             coalesce(sum(quota_weeks), 0)::float8 * 100.0 as pct
-      from events
+    // Prefer the 15m rollup table (fast ~10ms), falling back to raw events when empty.
+    let burnRows = await sql<Record<string, unknown>[]>`
+      select date_trunc('hour', bucket_utc at time zone 'UTC') as hr,
+             coalesce(sum(quota_weeks), 0)::float8 * 100.0 as pct,
+             coalesce(sum(total_tokens), 0)::float8 as tokens,
+             coalesce(sum(quota_weeks), 0)::float8 as qw
+      from events_bucket_rollup
       where lower(provider) = ${provider}
-        and ts >= ${lookbackStartIso}
-        and quota_weeks is not null
+        and bucket_utc >= ${lookbackStartIso}
+        and has_quota
       group by 1
       order by 1`;
 
+    if (burnRows.length === 0) {
+      burnRows = await sql<Record<string, unknown>[]>`
+        select date_trunc('hour', ts at time zone 'UTC') as hr,
+               coalesce(sum(quota_weeks), 0)::float8 * 100.0 as pct,
+               coalesce(sum(total_tokens), 0)::float8 as tokens,
+               coalesce(sum(quota_weeks), 0)::float8 as qw
+        from events
+        where lower(provider) = ${provider}
+          and ts >= ${lookbackStartIso}
+          and quota_weeks is not null
+        group by 1
+        order by 1`;
+    }
+
     const hourlySeries: number[] = [];
+    let totalTokensSum = 0;
+    let totalQwSum = 0;
     if (burnRows.length > 0) {
       const byHr = new Map<number, number>();
       let minHr = Infinity;
@@ -1516,6 +1567,8 @@ export async function buildSubscriptionPlans(
         if (!Number.isFinite(raw)) continue;
         const h = Math.floor(raw / HOUR_MS) * HOUR_MS;
         byHr.set(h, num(r.pct));
+        totalTokensSum += num(r.tokens);
+        totalQwSum += num(r.qw);
         if (h < minHr) minHr = h;
         if (h > maxHr) maxHr = h;
       }
@@ -1526,7 +1579,8 @@ export async function buildSubscriptionPlans(
       }
     }
 
-    const drainCurve = buildDrainCurve(hourlySeries, BURN_LOOKBACK_DAYS);
+    const tokensPerQuotaWeek = totalQwSum > 0.1 && totalTokensSum > 0 ? totalTokensSum / totalQwSum : null;
+    const drainCurve = buildDrainCurve(hourlySeries, BURN_LOOKBACK_DAYS, tokensPerQuotaWeek);
     plans.push(
       planProviderSubscriptions(provider, accounts, drainCurve, {
         nowMs,
@@ -1537,4 +1591,151 @@ export async function buildSubscriptionPlans(
   }
 
   return plans;
+}
+
+// ------------------------------------------------------------ board UI projection
+
+const BOARD_REMINDER_HORIZON_DAYS = 30;
+const BOARD_SPRINT_HORIZON_DAYS = 30;
+
+/**
+ * Projects full provider plans into compact, UI-ready `burnSprints` and
+ * actionable `reminders` for `Board` (GET /api/board).
+ */
+export function extractBoardSubscriptionOps(
+  plans: readonly ProviderPlan[],
+  nowMs: number,
+  providersFilter: readonly string[] | null = null,
+): { burnSprints: BurnSprintAlert[]; reminders: SubscriptionReminder[] } {
+  const filterSet =
+    providersFilter && providersFilter.length > 0
+      ? new Set(providersFilter.map((p) => p.trim().toLowerCase()))
+      : null;
+
+  const todayUtcMs = Date.UTC(
+    new Date(nowMs).getUTCFullYear(),
+    new Date(nowMs).getUTCMonth(),
+    new Date(nowMs).getUTCDate(),
+  );
+  const sprintCutoffMs = nowMs + BOARD_SPRINT_HORIZON_DAYS * DAY_MS;
+  const reminderCutoffMs = todayUtcMs + (BOARD_REMINDER_HORIZON_DAYS + 1) * DAY_MS;
+
+  const burnSprints: BurnSprintAlert[] = [];
+  const reminders: SubscriptionReminder[] = [];
+
+  for (const plan of plans) {
+    if (filterSet && !filterSet.has(plan.provider.toLowerCase())) continue;
+
+    for (const b of plan.burnSprints) {
+      if (b.endMs <= nowMs || b.startMs > sprintCutoffMs) continue;
+      const cutoffHint =
+        b.realAnchorRunwayHours !== null && b.realAnchorRunwayHours - b.runwayHours >= 6
+          ? `Real Stripe renewal gives ~${Math.round(b.realAnchorRunwayHours)}h (proxy cuts at 00:00Z)`
+          : null;
+      burnSprints.push({
+        provider: plan.provider,
+        account: b.source,
+        kind: b.kind,
+        severity: b.severity,
+        startAt: b.startIso,
+        endAt: b.endIso,
+        activeNow: b.startMs <= nowMs && nowMs < b.endMs,
+        quotaPct: b.quotaPct,
+        runwayHours: b.runwayHours,
+        requiredPctPerHour: b.requiredPctPerHour,
+        normalPctPerHour: Math.round(plan.drainCurve.avgPctPerHour * 10) / 10,
+        paceMultiplier: b.paceMultiplier,
+        backlogPct: b.backlogPct,
+        requiredTokens: b.requiredTokens,
+        requiredTokensPerHour: b.requiredTokensPerHour,
+        backlogTokens: b.backlogTokens,
+        atRiskUsd: b.atRiskUsd,
+        cutoffHint,
+      });
+    }
+
+    for (const step of plan.schedule) {
+      if (step.kind === "expires") continue;
+      if (step.tsMs >= reminderCutoffMs) continue;
+
+      const stepDayMs = Date.parse(`${step.date}T00:00:00Z`);
+      const daysOut = Math.max(0, Math.round((stepDayMs - todayUtcMs) / DAY_MS));
+      const urgency: SubscriptionReminder["urgency"] =
+        daysOut === 0 ? "now" : daysOut <= 7 ? "soon" : "upcoming";
+
+      const rangeParts = step.cycleLabel.includes("..") ? step.cycleLabel.split("..") : [];
+      const endsDate = rangeParts.length === 2 ? rangeParts[1]! : null;
+      const timingMatch = /\((before [^)]+)\)/.exec(step.note);
+      const timingHint = timingMatch ? timingMatch[1]! : null;
+
+      const resetPart =
+        step.resetCount !== null && step.costPerReset !== null
+          ? `${step.resetCount} resets ($${step.costPerReset.toFixed(2)}/reset)`
+          : step.costPerReset !== null
+            ? `$${step.costPerReset.toFixed(2)}/reset`
+            : null;
+
+      let title: string;
+      let detail: string;
+      if (step.kind === "cancel") {
+        title = `Cancel ${step.source}`;
+        detail = [endsDate ? `Ends ${endsDate}` : null, resetPart].filter(Boolean).join(" · ") || step.note;
+      } else if (step.kind === "resubscribe") {
+        title = `Resubscribe ${step.source}`;
+        const isBridge = step.note.includes("2-mo bridge");
+        const prefix = isBridge
+          ? endsDate
+            ? `2-mo bridge -> ${endsDate}`
+            : "2-mo bridge"
+          : endsDate
+            ? `Resubscribe & cancel for ${endsDate}`
+            : "Resubscribe & cancel";
+        detail = [prefix, resetPart].filter(Boolean).join(" · ");
+      } else {
+        title = `Keep ${step.source} active`;
+        detail = [step.note, resetPart].filter(Boolean).join(" · ");
+      }
+
+      reminders.push({
+        id: `${plan.provider}:${step.kind}:${step.source}:${step.date}`,
+        provider: plan.provider,
+        account: step.source,
+        action: step.kind,
+        urgency,
+        dueDate: step.date,
+        title,
+        detail,
+        endsDate,
+        resetCount: step.resetCount,
+        costPerReset: step.costPerReset !== null ? Math.round(step.costPerReset * 100) / 100 : null,
+        timingHint,
+      });
+    }
+  }
+
+  burnSprints.sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt) || a.account.localeCompare(b.account));
+  reminders.sort(
+    (a, b) => a.dueDate.localeCompare(b.dueDate) || a.action.localeCompare(b.action) || a.account.localeCompare(b.account),
+  );
+
+  return { burnSprints, reminders };
+}
+
+/** Loads subscription plans from Postgres and projects them to `Board` reminders and burn sprints. */
+export async function buildBoardSubscriptionOps(
+  sql: Db,
+  opts: {
+    nowMs?: number;
+    providers?: readonly string[] | null;
+    target?: TargetRange | null;
+  } = {},
+): Promise<{ burnSprints: BurnSprintAlert[]; reminders: SubscriptionReminder[] }> {
+  const nowMs = opts.nowMs ?? Date.now();
+  const plans = await buildSubscriptionPlans(sql, {
+    provider: opts.providers && opts.providers.length === 1 ? opts.providers[0]! : "all",
+    target: opts.target ?? null,
+    horizonDays: 60,
+    nowMs,
+  });
+  return extractBoardSubscriptionOps(plans, nowMs, opts.providers ?? null);
 }

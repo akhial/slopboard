@@ -2,6 +2,7 @@ import { Component, useEffect, useState } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import type { Board } from "../shared/api.ts";
 import { Cabinet } from "./cabinet.tsx";
+import { useQuotaPlan, type QuotaPlanState } from "./quota-plan.tsx";
 import { Usage } from "./usage.tsx";
 import { providerLabel, VIEWS, sameProviders, useBoard, usePersonDetail, useUrlState } from "./data.ts";
 import type { UrlState } from "./data.ts";
@@ -39,9 +40,9 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   }
 }
 
-function Reports({ board, url, compact }: { board: Board; url: UrlState; compact: boolean }) {
+function Reports({ board, url, compact, plan }: { plan: QuotaPlanState; board: Board; url: UrlState; compact: boolean }) {
   if (url.view === "awards") return <Cabinet board={board} section={url.awards} />;
-  if (url.view === "usage") return <Usage board={board} section={url.usage} />;
+  if (url.view === "usage") return <Usage plan={plan} board={board} section={url.usage} />;
   if (url.view === "spending") return <Spending board={board} section={url.spending} />;
   if (!board.totals.requests) {
     return (
@@ -85,6 +86,7 @@ export function App() {
   const onPersonPage = url.personId !== null;
 
   const { board } = boardState;
+  const plan = useQuotaPlan(board);
   const { detail } = personState;
 
   const leader = board ? contenders(board)[0]?.name : undefined;
@@ -124,6 +126,7 @@ export function App() {
     <div className="page">
       {url.mock ? <DemoBar url={url} /> : null}
       <Masthead
+        quotaUrgent={plan.urgent}
         url={url}
         status={status}
         refresh={state.refresh}
@@ -145,7 +148,7 @@ export function App() {
               </Guard>
             )}
             <Guard>
-              <Reports board={board} url={url} compact={compact} />
+              <Reports plan={plan} board={board} url={url} compact={compact} />
             </Guard>
           </main>
         ) : url.personId && state.error?.startsWith("404:") ? (

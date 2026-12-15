@@ -4,6 +4,7 @@ import {
   buildDrainCurve,
   computeStagger,
   evaluateCycle,
+  extractBoardSubscriptionOps,
   findBestResubscribeWindow,
   parseTargetRange,
   planProviderSubscriptions,
@@ -287,6 +288,45 @@ describe("planProviderSubscriptions", () => {
     const achSprint = plan.burnSprints.find((b) => b.source === "achourouneselma@gmail.com" && b.kind === "expiry-cliff");
     expect(achSprint).toBeDefined();
     expect(achSprint!.realAnchorRunwayHours).toBeGreaterThan(30);
+  });
+
+  test("projects plans into compact Board reminders and burnSprints with token burn estimates", () => {
+    const curveWithTokens = buildDrainCurve(
+      Array.from({ length: 21 * 24 }, (_, i) => [2, 2, 2, 3, 4, 5, 6, 8, 9, 10, 8, 6, 4, 3, 3, 4, 6, 8, 9, 10, 7, 5, 3, 2][i % 24]!),
+      21,
+      5_500_000_000,
+    );
+    const plan = planProviderSubscriptions("claude", makeFleet(), curveWithTokens, {
+      nowMs,
+      target: { min: 5, max: 6 },
+      horizonDays: 60,
+    });
+    const ops = extractBoardSubscriptionOps([plan], nowMs);
+
+    // Immediate cancel reminder for education.appdev
+    const cancelNow = ops.reminders.find((r) => r.account === "education.appdev@gmail.com" && r.action === "cancel");
+    expect(cancelNow).toBeDefined();
+    expect(cancelNow!.urgency).toBe("now");
+    expect(cancelNow!.dueDate).toBe("2026-12-15");
+    expect(cancelNow!.endsDate).toBe("2027-01-15");
+    expect(cancelNow!.resetCount).toBe(5);
+    expect(cancelNow!.costPerReset).toBeCloseTo(40.0, 1);
+
+    // Passive "expires" events are excluded from operator reminders
+    expect(ops.reminders.every((r) => r.action === "cancel" || r.action === "resubscribe" || r.action === "uncancel")).toBe(true);
+
+    // Burn sprint includes required token burn derived from 5.5B tokens/quota-week
+    const memoSprint = ops.burnSprints.find((b) => b.account === "memo.adel.khial@gmail.com");
+    expect(memoSprint).toBeDefined();
+    expect(memoSprint!.activeNow).toBe(false);
+    expect(memoSprint!.requiredTokens).toBe(5_500_000_000);
+    expect(memoSprint!.requiredTokensPerHour).toBeCloseTo(5_500_000_000 / 12, -5);
+    expect(memoSprint!.backlogTokens!).toBeGreaterThan(1_000_000_000);
+
+    // Provider filtering excludes non-matching providers
+    const codexOnly = extractBoardSubscriptionOps([plan], nowMs, ["codex"]);
+    expect(codexOnly.burnSprints).toEqual([]);
+    expect(codexOnly.reminders).toEqual([]);
   });
 
   test("flags near-term weekly reset overflow when unburned quota exceeds normal remaining burn", () => {
