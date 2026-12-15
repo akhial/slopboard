@@ -27,7 +27,7 @@ test("weekly quota leads the report, with a shortcut to the chronological schedu
     expect(html).toContain('href="#quota-schedule"');
     expect(html).toContain("1 due now");
     expect(html).toContain("Filter schedule");
-    const headings = ["Weekly quota", "Quota schedule", "Cancel renewal", "458M/h", "324M/h", "Resubscribe"];
+    const headings = ["Weekly quota", "Quota schedule", "Cancel renewal", "8.3%/h", "5.9%/h", "Resubscribe"];
     const positions = headings.map((heading) => html.indexOf(heading));
     expect(positions).not.toContain(-1);
     expect(positions).toEqual(positions.toSorted((a, b) => a - b));
@@ -39,9 +39,11 @@ test("weekly quota leads the report, with a shortcut to the chronological schedu
 test("quota plans show the action, timing and estimated token targets", () => {
   const board = mockBoard("7d");
   const html = renderToStaticMarkup(<Plan board={board} />);
-  for (const label of ["Cancel", "Today", "Resubscribe", "Upcoming", "5.50B tokens", "458M/h", "+2.15B backlog", "$17.71 at risk"]) {
+  for (const label of ["Cancel", "Today", "Resubscribe", "Upcoming", "5.50B tokens", "8.3%/h", "+2.15B backlog", "$17.71 at risk"]) {
     expect(html).toContain(label);
   }
+  expect(html).not.toContain("458M/h");
+  expect(html).not.toContain("<details");
   expect(html).not.toContain("Dismiss");
 });
 
@@ -79,7 +81,7 @@ test("reminder-only schedules keep the UTC due date, timing hint and hold instru
   expect(html).not.toContain("Filter schedule");
 });
 
-test("active sprints fall back to quota pace and show both local dates across midnight", () => {
+test("active sprints show quota pace without token estimates and local dates across midnight", () => {
   const board = mockBoard("7d");
   board.timezone = "Africa/Algiers";
   board.reminders = [];
@@ -98,7 +100,7 @@ test("active sprints fall back to quota pace and show both local dates across mi
   expect(html).toContain("Active now");
   expect(html).toContain("Burn before reset");
   expect(html).toContain("1h 30m left");
-  expect(html).toContain("Tue 15 Dec 23:00 – Wed 16 Dec 00:30");
+  expect(html).toContain("23:00 – Wed 16 Dec 00:30");
   expect(html).toContain("8.3%/h");
   expect(html).toContain("Renewal is later");
   expect(html).not.toContain("Reminders");

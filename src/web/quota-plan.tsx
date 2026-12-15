@@ -110,55 +110,34 @@ function Sprint({ sprint: s, clock }: { sprint: BurnSprintAlert; clock: Clock })
   const end = clock.date(s.endAt);
   const times = `${clock.time(s.startAt)} – ${start !== end ? end + " " : ""}${clock.time(s.endAt)}`;
   const seconds = (Date.parse(s.endAt) - Date.parse(s.startAt)) / 1000;
-  const rate = `${s.requiredPctPerHour}%/h`;
   return (
     <li className="u-burn" data-now={s.activeNow}>
-      <details>
-        <summary className="u-plan-row">
-          <time className="u-plan-date" dateTime={s.startAt}>
-            <span>{s.activeNow ? "Active now" : clock.weekday(s.startAt)}</span>
-            {clock.dayOfMonth(s.startAt)} {clock.month(s.startAt)}
-          </time>
-          <span className="u-plan-marker">
-            <Icon name="flame" />
+      <div className="u-plan-row">
+        <time className="u-plan-date" dateTime={s.startAt} title={start}>
+          <span>{s.activeNow ? "Active now" : clock.weekday(s.startAt)}</span>
+          {clock.dayOfMonth(s.startAt)} {clock.month(s.startAt)}
+        </time>
+        <span className="u-plan-marker">
+          <Icon name="flame" />
+        </span>
+        <span className="u-plan-task">
+          <strong>
+            {!s.activeNow && <span className="sr-only">Upcoming · </span>}
+            Burn before {s.kind === "expiry-cliff" ? "expiry" : "reset"}
+          </strong>
+          <Account {...s} />
+          <span className="u-caption u-burn-time">
+            <Icon name="time" /> {times} · {duration(seconds)}
+            {s.activeNow && " left"}
           </span>
-          <span className="u-plan-task">
-            <strong>
-              {!s.activeNow && <span className="sr-only">Upcoming · </span>}
-              Burn before {s.kind === "expiry-cliff" ? "expiry" : "reset"}
-            </strong>
-            <Account {...s} />
-            <span className="u-caption u-burn-time">
-              <Icon name="time" /> {times} · {duration(seconds)}
-              {s.activeNow && " left"}
-            </span>
-          </span>
-          <BurnTarget sprint={s} />
-          <span className="u-burn-rate">
-            <b>{s.requiredTokensPerHour !== null ? compact(s.requiredTokensPerHour) + "/h" : rate}</b>
-            <span className="u-caption">{s.paceMultiplier}× normal</span>
-          </span>
-          <Icon name="chevron" />
-        </summary>
-        <dl className="u-burn-details u-caption">
-          <div>
-            <dt>{s.severity === "high" ? "High" : "Medium"} risk · {clock.timezone}</dt>
-            <dd>{start} {times}</dd>
-          </div>
-          <div>
-            <dt>Normal pace</dt>
-            <dd>{s.normalPctPerHour}%/h</dd>
-          </div>
-          <div>
-            <dt>Target pace</dt>
-            <dd>{rate}</dd>
-          </div>
-          <div>
-            <dt>Backlog</dt>
-            <dd>+{s.backlogPct}%</dd>
-          </div>
-        </dl>
-      </details>
+        </span>
+        <BurnTarget sprint={s} />
+        <span className="u-burn-rate">
+          <span className="sr-only">Target pace</span>
+          <b>{s.requiredPctPerHour}%/h</b>
+          <span className="u-caption">{s.paceMultiplier}× normal</span>
+        </span>
+      </div>
       {s.cutoffHint && <p className="u-plan-hint">{s.cutoffHint}</p>}
     </li>
   );
