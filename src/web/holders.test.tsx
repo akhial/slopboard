@@ -42,6 +42,18 @@ test("Spending omits Holders tab when holders is null", () => {
   expect(html).not.toContain("spending=holders");
 });
 
+test("holder icons follow stable IDs and unknown holders keep their initials", () => {
+  const overview = mockBoard("7d").holders!;
+  overview.holders[0]!.name = "Memo Studio";
+  overview.holders.push({ ...overview.holders[0]!, id: "studio", name: "Studio" });
+  const html = renderToStaticMarkup(<HoldersLedger overview={overview} />);
+  for (const id of ["memo", "wizuit", "speed-transfer", "taalimup"]) {
+    expect(html).toContain(`data-holder="${id}"`);
+  }
+  expect(html.match(/class="holder-icon"/g)).toHaveLength(4);
+  expect(html).toMatch(/class="holder-initial"[^>]*>S<\/span>/);
+});
+
 test("HoldersLedger separates current over-allocation from shortfalls after cancellations", () => {
   const holders = mockBoard("7d").holders!;
   const overview = {

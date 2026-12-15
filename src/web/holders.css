@@ -249,14 +249,37 @@
   gap: 0.8rem;
   text-align: left;
 }
+.holder-icon,
+.holder-initial {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 26%;
+}
+.holder-icon {
+  object-fit: contain;
+  outline: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+  outline-offset: -1px;
+}
+.holder-icon[data-holder="memo"] {
+  padding: 0.25rem;
+  background: light-dark(white, #1c354a);
+}
+.holder-icon[data-holder="wizuit"] {
+  padding: 0.5rem;
+  background: light-dark(#f1eaff, #312449);
+}
+.holder-icon[data-holder="wizuit"]::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: light-dark(#5b00e5, #bb99ff);
+  mask: url("./holder-icons/wizuit.svg") center / contain no-repeat;
+}
 .holder-initial {
   --tone: light-dark(#6250aa, #baa8ff);
   display: grid;
-  flex: none;
   place-items: center;
-  width: 2.35rem;
-  aspect-ratio: 1;
-  border-radius: 0.76rem;
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 14%, var(--card));
   font: 750 1rem var(--display);
@@ -319,7 +342,7 @@
 .holder-detail {
   display: grid;
   gap: 0.8rem;
-  padding: 0.2rem var(--pad) 1.25rem calc(var(--pad) + 3.15rem);
+  padding: 0.2rem var(--pad) 1.25rem calc(var(--pad) + 3.3rem);
 }
 .holder-detail dl {
   display: grid;

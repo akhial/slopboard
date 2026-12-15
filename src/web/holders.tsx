@@ -4,6 +4,9 @@ import type { HolderOverview, HolderPoolBalance, HolderSummary } from "../shared
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
 import { dayLabel, pct } from "./format.ts";
+import memo from "./holder-icons/memo.svg";
+import speedTransfer from "./holder-icons/speed-transfer.svg";
+import taalimup from "./holder-icons/taalimup.webp";
 import "./holders.css";
 
 const seats = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format;
@@ -192,6 +195,27 @@ function ProviderAmounts({ holder, pools, unit }: { holder: HolderSummary; pools
   );
 }
 
+const holderIcons = new Map([
+  ["memo", memo],
+  ["speed-transfer", speedTransfer],
+  ["taalimup", taalimup],
+]);
+
+function HolderIcon({ holder }: { holder: HolderSummary }) {
+  // Wizuit uses a mask so its ink follows the board theme even when the OS theme differs.
+  if (holder.id === "wizuit") return <span className="holder-icon" data-holder="wizuit" aria-hidden="true" />;
+  const icon = holderIcons.get(holder.id);
+  if (icon) return <img className="holder-icon" data-holder={holder.id} src={icon} alt="" />;
+
+  // Keep each initial's color stable when filtering changes the cost ranking.
+  const tone = Array.from(holder.id).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
+  return (
+    <span className="holder-initial" data-tone={tone} aria-hidden="true">
+      {Array.from(holder.name)[0]?.toUpperCase()}
+    </span>
+  );
+}
+
 function HolderRow({
   holder,
   pools,
@@ -203,16 +227,12 @@ function HolderRow({
   total: number;
   unit: Unit;
 }) {
-  // Keep each initial's color stable when filtering changes the cost ranking.
-  const tone = Array.from(holder.id).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
   return (
     <li>
       <details>
         <summary className="holder-grid">
           <span className="holder-name">
-            <span className="holder-initial" data-tone={tone} aria-hidden="true">
-              {Array.from(holder.name)[0]?.toUpperCase()}
-            </span>
+            <HolderIcon holder={holder} />
             <span>
               <b>{holder.name}</b>
               <small>
