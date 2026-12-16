@@ -1,6 +1,18 @@
 import "./navigation.css";
-import { useEffect, useRef, useState } from "react";
-import { boardHref, go, hrefFor, navigate, personHref, providerLabel, RANGES, REFRESH_MS, toggleProvider, useNow, VIEWS } from "./data.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  boardHref,
+  go,
+  hrefFor,
+  navigate,
+  personHref,
+  providerLabel,
+  RANGES,
+  REFRESH_MS,
+  toggleProvider,
+  useNow,
+  VIEWS,
+} from "./data.ts";
 import type { UrlState, View } from "./data.ts";
 import { ago, clockFor, duration } from "./format.ts";
 import { SCENARIOS } from "./mock.ts";
@@ -170,13 +182,13 @@ function QuickFind({ people }: { people: PersonRef[] }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const open = () => {
+  const open = useCallback(() => {
     setQuery("");
     setActive(0);
     dialog.current?.showModal();
     dialog.current?.querySelector("input")?.focus();
     dialog.current?.querySelector("ul")?.scrollTo(0, 0);
-  };
+  }, []);
   useEffect(() => {
     const shortcut = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
@@ -186,7 +198,7 @@ function QuickFind({ people }: { people: PersonRef[] }) {
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, []);
+  }, [open]);
   const choices = [
     ...reports.map((r) => ({
       name: r.name,
@@ -194,8 +206,18 @@ function QuickFind({ people }: { people: PersonRef[] }) {
       href: hrefFor({ personId: null, view: r.view, usage: null, spending: null, awards: null }),
       group: "Report",
     })),
-    { name: "Weekly quota", icon: <Icon name="gauge" />, href: hrefFor({ personId: null, view: "usage", usage: "quota" }), group: "Usage" },
-    { name: "Models", icon: <Icon name="layers" />, href: hrefFor({ personId: null, view: "usage", usage: "models" }), group: "Usage" },
+    {
+      name: "Weekly quota",
+      icon: <Icon name="gauge" />,
+      href: hrefFor({ personId: null, view: "usage", usage: "quota" }),
+      group: "Usage",
+    },
+    {
+      name: "Models",
+      icon: <Icon name="layers" />,
+      href: hrefFor({ personId: null, view: "usage", usage: "models" }),
+      group: "Usage",
+    },
     {
       name: "Recent requests",
       icon: <Icon name="requests" />,
@@ -220,11 +242,18 @@ function QuickFind({ people }: { people: PersonRef[] }) {
       href: hrefFor({ personId: null, view: "awards", awards: "records" }),
       group: "Awards",
     },
-    ...people.map((p) => ({ name: p.name, icon: <Avatar id={p.id} ghost={p.unassigned} />, href: personHref(p.id), group: "Team" })),
+    ...people.map((p) => ({
+      name: p.name,
+      icon: <Avatar id={p.id} ghost={p.unassigned} />,
+      href: personHref(p.id),
+      group: "Team",
+    })),
   ].filter((c) => (c.name + " " + c.group).toLowerCase().includes(query.toLowerCase().trim()));
   const index = Math.min(active, choices.length - 1);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll active option into view when selection or query changes
   useEffect(() => {
-    if (dialog.current?.open) dialog.current.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    if (dialog.current?.open)
+      dialog.current.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [index, query]);
   function select(href: string) {
     dialog.current?.close();
@@ -281,13 +310,24 @@ function QuickFind({ people }: { people: PersonRef[] }) {
                 }
               }}
             />
-            <button className="round-btn" type="button" aria-label="Close search" onClick={() => dialog.current?.close()}>
+            <button
+              className="round-btn"
+              type="button"
+              aria-label="Close search"
+              onClick={() => dialog.current?.close()}
+            >
               <Icon name="close" />
             </button>
           </div>
           <ul role="listbox" id="jump-list" aria-label="Results">
             {choices.map((c, i) => (
-              <li key={c.href} id={"jump-" + i} role="option" aria-selected={i === index} onClick={() => select(c.href)}>
+              <li
+                key={c.href}
+                id={"jump-" + i}
+                role="option"
+                aria-selected={i === index}
+                onClick={() => select(c.href)}
+              >
                 {c.icon}
                 <span>{c.name}</span>
                 <small>{c.group}</small>
@@ -317,7 +357,9 @@ export function Masthead({
   const now = useNow(5000);
   const health = healthOf(status, now);
   const last = status.fetchedAt ? "Updated " + ago(now - status.fetchedAt) : "Waiting for data";
-  const roster = [...people].sort((a, b) => Number(a.unassigned) - Number(b.unassigned) || a.name.localeCompare(b.name));
+  const roster = [...people].sort(
+    (a, b) => Number(a.unassigned) - Number(b.unassigned) || a.name.localeCompare(b.name),
+  );
   return (
     <header className="masthead">
       <a className="wordmark" aria-label="Slopboard" href={hrefFor({ personId: null, view: "board" })} onClick={go}>
@@ -368,7 +410,10 @@ export function Masthead({
       )}
       <div className="utilities">
         <div className="sync">
-          <span className={"status status-" + health.level} title={last + ". Refreshes every " + REFRESH_MS / 1000 + "s."}>
+          <span
+            className={"status status-" + health.level}
+            title={last + ". Refreshes every " + REFRESH_MS / 1000 + "s."}
+          >
             <i aria-hidden="true" />
             {health.label}
           </span>
@@ -420,7 +465,11 @@ function ProviderFilter({ url, meta }: { url: UrlState; meta: PageMeta | null })
           }
         }}
       >
-        <summary title={label} className={url.providers ? "filtered" : undefined} aria-label={`Filter providers: ${label}`}>
+        <summary
+          title={label}
+          className={url.providers ? "filtered" : undefined}
+          aria-label={`Filter providers: ${label}`}
+        >
           <Icon name="filter" />
           <span>{summary}</span>
           <Icon name="chevron" />
@@ -452,7 +501,12 @@ function ProviderFilter({ url, meta }: { url: UrlState; meta: PageMeta | null })
         </nav>
       </details>
       {url.providers && (
-        <a className="clear-providers" href={hrefFor({ providers: null })} onClick={go} aria-label="Clear provider filter">
+        <a
+          className="clear-providers"
+          href={hrefFor({ providers: null })}
+          onClick={go}
+          aria-label="Clear provider filter"
+        >
           <Icon name="close" />
         </a>
       )}

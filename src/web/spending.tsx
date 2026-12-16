@@ -20,7 +20,12 @@ type Line = {
   service?: Service;
 };
 
-function linesFor(board: Board, section: string | null, month?: MonthlySpendMonth, previous?: MonthlySpendMonth): Line[] {
+function linesFor(
+  board: Board,
+  section: string | null,
+  month?: MonthlySpendMonth,
+  previous?: MonthlySpendMonth,
+): Line[] {
   if (section === "providers" || section === "models") {
     const rows = section === "providers" ? board.providerEconomics : board.models;
     return rows.map((row) => ({
@@ -140,13 +145,25 @@ function Ledger({
     <section className="sp-ledger" aria-label="Cost breakdown">
       <div className="sp-controls">
         <nav aria-label="Spend by">
-          <a href={hrefFor({ spending: null })} onClick={go} aria-current={!services && !month && !isHolders ? "page" : undefined}>
+          <a
+            href={hrefFor({ spending: null })}
+            onClick={go}
+            aria-current={!services && !month && !isHolders ? "page" : undefined}
+          >
             Developers
           </a>
-          <a href={hrefFor({ spending: "models" })} onClick={go} aria-current={section === "models" ? "page" : undefined}>
+          <a
+            href={hrefFor({ spending: "models" })}
+            onClick={go}
+            aria-current={section === "models" ? "page" : undefined}
+          >
             Models
           </a>
-          <a href={hrefFor({ spending: "providers" })} onClick={go} aria-current={section === "providers" ? "page" : undefined}>
+          <a
+            href={hrefFor({ spending: "providers" })}
+            onClick={go}
+            aria-current={section === "providers" ? "page" : undefined}
+          >
             Providers
           </a>
           {board.monthlySpend[0] && (
@@ -183,93 +200,99 @@ function Ledger({
       ) : (
         <>
           {month && <MonthPicker board={board} month={month} previous={previous} />}
-      {!rows.length ? (
-        <p className="sp-empty">
-          No {title.toLowerCase()} activity {rangeInfo(board.range).phrase}. Try another range or provider.
-        </p>
-      ) : (
-        <div className={isSub ? "sp-rows" : "sp-rows sp-api"}>
-          <div className="sp-grid sp-labels" aria-hidden="true">
-            <span>{title}</span>
-            <span className="sp-share">Share</span>
-            <span className="sp-volume">Tokens</span>
-            <span className="sp-compare">{comparison}</span>
-            {isSub && <span className="sp-list">API value</span>}
-            <span>{valueLabel}</span>
-          </div>
-          <ul>
-            {rows.map((row) => {
-              const service = row.service;
-              const share = row.cost !== null && total !== null && total > 0 ? row.cost / total : null;
-              const cells = (
-                <>
-                  <span className="sp-name">
-                    {service ? <i /> : <Avatar id={row.id} ghost={cast.ghost(row.id)} />}
-                    <span>
-                      <b>{row.name}</b>
-                      <small>{caption(row, by.id, prior(row.id), previous?.month)}</small>
-                    </span>
-                  </span>
-                  <span className="sp-share">
-                    <i aria-hidden="true">{share !== null && <i style={{ width: `${Math.min(100, share * 100)}%` }} />}</i>
-                    <span>
-                      <span className="sr-only">Share </span>
-                      {share === null ? "–" : pct(share)}
-                    </span>
-                  </span>
-                  <span className="sp-volume" title={`${full(row.tokens)} tokens`}>
-                    {compact(row.tokens)} <span className="sr-only">tokens</span>
-                  </span>
-                  <span className="sp-compare">
-                    <span className="sr-only">{comparison} </span>
-                    {previous
-                      ? change(row.cost, prior(row.id))
-                      : service && isSub
-                        ? multiplier(service.subsidyMultiplier)
-                        : count(row.requests)}
-                  </span>
-                  {isSub && (
-                    <span className="sp-list">
-                      <span className="sr-only">API value </span>
-                      {row.list === null ? "–" : usd(row.list)}
-                    </span>
-                  )}
-                  <strong className={row.cost === null ? "sp-unpriced" : undefined}>
-                    <span className="sr-only">{valueLabel} </span>
-                    {row.cost === null ? "Unpriced" : usd(row.cost)}
-                  </strong>
-                  <Icon name={service ? "chevron" : "open"} />
-                </>
-              );
-              return (
-                <li key={row.id} style={service ? undefined : personStyle(row.id)} data-provider={service?.provider.toLowerCase()}>
-                  {service ? (
-                    <details>
-                      <summary className="sp-grid" title={row.name}>
-                        {cells}
-                      </summary>
-                      <ServiceDetails board={board} row={service} />
-                    </details>
-                  ) : (
-                    <a
-                      className="sp-grid sp-person"
-                      onMouseEnter={() => highlight(row.id)}
-                      onMouseLeave={() => highlight(null)}
-                      onFocus={() => highlight(row.id)}
-                      onBlur={() => highlight(null)}
-                      href={personHref(row.id, month?.month ?? (board.range === "all" ? "all" : null))}
-                      onClick={go}
-                      title={`${row.name} · ${full(row.tokens)} tokens · ${full(row.requests)} requests`}
+          {!rows.length ? (
+            <p className="sp-empty">
+              No {title.toLowerCase()} activity {rangeInfo(board.range).phrase}. Try another range or provider.
+            </p>
+          ) : (
+            <div className={isSub ? "sp-rows" : "sp-rows sp-api"}>
+              <div className="sp-grid sp-labels" aria-hidden="true">
+                <span>{title}</span>
+                <span className="sp-share">Share</span>
+                <span className="sp-volume">Tokens</span>
+                <span className="sp-compare">{comparison}</span>
+                {isSub && <span className="sp-list">API value</span>}
+                <span>{valueLabel}</span>
+              </div>
+              <ul>
+                {rows.map((row) => {
+                  const service = row.service;
+                  const share = row.cost !== null && total !== null && total > 0 ? row.cost / total : null;
+                  const cells = (
+                    <>
+                      <span className="sp-name">
+                        {service ? <i /> : <Avatar id={row.id} ghost={cast.ghost(row.id)} />}
+                        <span>
+                          <b>{row.name}</b>
+                          <small>{caption(row, by.id, prior(row.id), previous?.month)}</small>
+                        </span>
+                      </span>
+                      <span className="sp-share">
+                        <i aria-hidden="true">
+                          {share !== null && <i style={{ width: `${Math.min(100, share * 100)}%` }} />}
+                        </i>
+                        <span>
+                          <span className="sr-only">Share </span>
+                          {share === null ? "–" : pct(share)}
+                        </span>
+                      </span>
+                      <span className="sp-volume" title={`${full(row.tokens)} tokens`}>
+                        {compact(row.tokens)} <span className="sr-only">tokens</span>
+                      </span>
+                      <span className="sp-compare">
+                        <span className="sr-only">{comparison} </span>
+                        {previous
+                          ? change(row.cost, prior(row.id))
+                          : service && isSub
+                            ? multiplier(service.subsidyMultiplier)
+                            : count(row.requests)}
+                      </span>
+                      {isSub && (
+                        <span className="sp-list">
+                          <span className="sr-only">API value </span>
+                          {row.list === null ? "–" : usd(row.list)}
+                        </span>
+                      )}
+                      <strong className={row.cost === null ? "sp-unpriced" : undefined}>
+                        <span className="sr-only">{valueLabel} </span>
+                        {row.cost === null ? "Unpriced" : usd(row.cost)}
+                      </strong>
+                      <Icon name={service ? "chevron" : "open"} />
+                    </>
+                  );
+                  return (
+                    <li
+                      key={row.id}
+                      style={service ? undefined : personStyle(row.id)}
+                      data-provider={service?.provider.toLowerCase()}
                     >
-                      {cells}
-                    </a>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
+                      {service ? (
+                        <details>
+                          <summary className="sp-grid" title={row.name}>
+                            {cells}
+                          </summary>
+                          <ServiceDetails board={board} row={service} />
+                        </details>
+                      ) : (
+                        <a
+                          className="sp-grid sp-person"
+                          onMouseEnter={() => highlight(row.id)}
+                          onMouseLeave={() => highlight(null)}
+                          onFocus={() => highlight(row.id)}
+                          onBlur={() => highlight(null)}
+                          href={personHref(row.id, month?.month ?? (board.range === "all" ? "all" : null))}
+                          onClick={go}
+                          title={`${row.name} · ${full(row.tokens)} tokens · ${full(row.requests)} requests`}
+                        >
+                          {cells}
+                        </a>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </section>

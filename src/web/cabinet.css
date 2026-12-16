@@ -82,7 +82,7 @@
 .cup-stage h2,
 .cup-head {
   color: var(--muted);
-  font: 600 0.68rem/1.25 var(--mono);
+  font: 600 0.68rem / 1.25 var(--mono);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -92,7 +92,7 @@
 }
 .cup-stage p {
   color: #dedad6;
-  font: 600 1.35rem/1 var(--display);
+  font: 600 1.35rem / 1 var(--display);
   letter-spacing: -0.055em;
   margin: 0.5rem 0 0.4rem;
 }
@@ -123,7 +123,7 @@
 }
 .cup-tally-title h2,
 .cup-toggle {
-  font: 780 1.04rem/1.2 var(--display);
+  font: 780 1.04rem / 1.2 var(--display);
   letter-spacing: -0.025em;
 }
 .cup-tally-title small,
@@ -367,7 +367,7 @@ button.cup-counts[aria-pressed="true"] {
   .cup-summary {
     display: grid;
     grid-template-columns: subgrid;
-    grid-column: 1/3;
+    grid-column: 1 / 3;
     column-gap: inherit;
   }
   .cup-value {

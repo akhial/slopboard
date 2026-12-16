@@ -12,13 +12,7 @@ import type {
   PersonRef,
   TokenCounts,
 } from "../shared/api.ts";
-import {
-  normalizeProviders,
-  SHARED_ID,
-  SHARED_NAME,
-  sortAvailableProviders,
-  streakDays,
-} from "./board.ts";
+import { normalizeProviders, SHARED_ID, SHARED_NAME, sortAvailableProviders, streakDays } from "./board.ts";
 import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
@@ -30,9 +24,7 @@ export function isPersonId(value: unknown): value is string {
   return typeof value === "string" && (value === SHARED_ID || PERSON_ID_RE.test(value));
 }
 
-export function parseMonthParam(
-  raw: string | null,
-): { ok: true; month: string | null } | { ok: false; error: string } {
+export function parseMonthParam(raw: string | null): { ok: true; month: string | null } | { ok: false; error: string } {
   if (raw === null) return { ok: true, month: null };
   const clean = raw.trim();
   if (!clean) return { ok: true, month: null };
@@ -102,9 +94,7 @@ function daysInMonthPeriod(ym: string, today: string): number {
 }
 
 function subsidyOf(pairedApi: number | null, pairedSub: number | null): number | null {
-  return pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0
-    ? pairedApi / pairedSub
-    : null;
+  return pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0 ? pairedApi / pairedSub : null;
 }
 
 interface AllTimeRollupPayload {
@@ -682,9 +672,7 @@ export async function buildPersonDetail(
   const failedByMonth = new Map<string, number>(
     allTimeFailedMonthRows.map((r) => [String(r.month), num(r.failed_reqs)]),
   );
-  const threadsByMonth = new Map<string, number>(
-    allTimeMonthThreadRows.map((r) => [String(r.month), num(r.threads)]),
-  );
+  const threadsByMonth = new Map<string, number>(allTimeMonthThreadRows.map((r) => [String(r.month), num(r.threads)]));
   const subagentsByMonth = new Map<string, number>(
     allTimeMonthSubagentRows.map((r) => [String(r.month), num(r.subagents)]),
   );
@@ -692,9 +680,7 @@ export async function buildPersonDetail(
   const failedByDay = new Map<string, number>(periodFailed.byDay.map((r) => [String(r.day), num(r.n)]));
   const failedByModel = new Map<string, number>(periodFailed.byModel.map((r) => [String(r.model), num(r.n)]));
   const failedByProvider = new Map<string, number>(periodFailed.byProvider.map((r) => [String(r.provider), num(r.n)]));
-  const failedByHeat = new Map<string, number>(
-    periodFailed.byHeat.map((r) => [`${r.weekday}:${r.hour}`, num(r.n)]),
-  );
+  const failedByHeat = new Map<string, number>(periodFailed.byHeat.map((r) => [`${r.weekday}:${r.hour}`, num(r.n)]));
   const threadsByDay = new Map<string, number>(periodThreadSub.dailyThreads.map((r) => [String(r.day), num(r.n)]));
   const subagentsByDay = new Map<string, number>(periodThreadSub.dailySubagents.map((r) => [String(r.day), num(r.n)]));
 
@@ -881,15 +867,12 @@ export async function buildPersonDetail(
         subsidyMultiplier: subsidyOf(numOrNull(r.paired_api_cost), numOrNull(r.paired_sub_cost)),
         priced,
         tokenShare: ratio(tokens.total, sTokens.total),
-        costShare:
-          sCost !== null && sCost > 0 && costUsd !== null ? ratio(costUsd, sCost) : null,
+        costShare: sCost !== null && sCost > 0 && costUsd !== null ? ratio(costUsd, sCost) : null,
       };
     })
     .sort(
       (a, b) =>
-        (b.costUsd ?? -1) - (a.costUsd ?? -1) ||
-        b.tokens.total - a.tokens.total ||
-        a.model.localeCompare(b.model),
+        (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens.total - a.tokens.total || a.model.localeCompare(b.model),
     );
 
   // ---- per-provider breakdown

@@ -113,7 +113,14 @@ describe("token accounting", () => {
       }),
     )!;
     const b = buckets(row);
-    expect(b).toEqual({ input: 5000, cacheRead: 55_000, cacheWrite: 0, output: 1500, reasoning: 1000, unclassified: 0 });
+    expect(b).toEqual({
+      input: 5000,
+      cacheRead: 55_000,
+      cacheWrite: 0,
+      output: 1500,
+      reasoning: 1000,
+      unclassified: 0,
+    });
     // Adding the flat fields naively would give 60000 + 55000 + 1500 = 116500.
     expect(total(b)).toBe(61_500);
   });
@@ -165,7 +172,14 @@ describe("token accounting", () => {
         },
       }),
     )!;
-    expect(buckets(row)).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, unclassified: 1000 });
+    expect(buckets(row)).toEqual({
+      input: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+      reasoning: 0,
+      unclassified: 1000,
+    });
     expect(row.token_quality).toBe("unclassified");
   });
 
@@ -173,14 +187,28 @@ describe("token accounting", () => {
     const row = normalizeRecord(
       record({ tokens: { input_tokens: 60_000, output_tokens: 1500, cached_tokens: 55_000, total_tokens: 61_500 } }),
     )!;
-    expect(buckets(row)).toEqual({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, unclassified: 61_500 });
+    expect(buckets(row)).toEqual({
+      input: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+      reasoning: 0,
+      unclassified: 61_500,
+    });
     expect(row.token_quality).toBe("legacy");
   });
 
   test.each(["claude", "codex", "gemini", "other"] as ProviderKind[])(
     "synthetic %s records round-trip without double counting",
     (kind) => {
-      const usage: Usage = { input: 1234, cacheRead: 40_960, cacheWrite: 777, cacheWrite1h: 77, answer: 555, reasoning: 2222 };
+      const usage: Usage = {
+        input: 1234,
+        cacheRead: 40_960,
+        cacheWrite: 777,
+        cacheWrite1h: 77,
+        answer: 555,
+        reasoning: 2222,
+      };
       const rec = usageRecord({ kind, at: new Date(), apiKey: KEY, model: "m", usage });
       const row = normalizeRecord(rec)!;
       expect(buckets(row)).toEqual({
@@ -266,7 +294,9 @@ describe("identity and privacy", () => {
       }),
     )!;
     const body = (row.raw.fail as { body: string }).body;
-    expect(body).toBe('forbidden. headers: {"Authorization":"Bearer [redacted]","X-Api-Key":"[redacted]"} api_key=[redacted]');
+    expect(body).toBe(
+      'forbidden. headers: {"Authorization":"Bearer [redacted]","X-Api-Key":"[redacted]"} api_key=[redacted]',
+    );
     expect(row.source).toBe("someone@example.com");
     // Ordinary error texts are left alone.
     for (const text of [
@@ -276,7 +306,9 @@ describe("identity and privacy", () => {
       expect(redactCredentials(text)).toBe(text);
     }
     // A short source is replaced where it stands but not hunted through the record.
-    const short = normalizeRecord(record({ tokens: {}, auth_type: "api_key", source: "abc", fail: { status_code: 200, body: "abcdef" } }))!;
+    const short = normalizeRecord(
+      record({ tokens: {}, auth_type: "api_key", source: "abc", fail: { status_code: 200, body: "abcdef" } }),
+    )!;
     expect(short.source).toMatch(/^sha256:/);
     expect((short.raw.fail as { body: string }).body).toBe("abcdef");
   });
@@ -314,13 +346,19 @@ describe("identity and privacy", () => {
 
   test("the requested model drops the thinking suffix, the alias keeps it", () => {
     const row = normalizeRecord(record({ tokens: {}, model: "gpt-5.3-codex", alias: "gpt-5.3-codex(high)" }))!;
-    expect([row.model, row.alias, row.requested_model]).toEqual(["gpt-5.3-codex", "gpt-5.3-codex(high)", "gpt-5.3-codex"]);
+    expect([row.model, row.alias, row.requested_model]).toEqual([
+      "gpt-5.3-codex",
+      "gpt-5.3-codex(high)",
+      "gpt-5.3-codex",
+    ]);
     expect(stripThinkingSuffix("claude-sonnet-4-5(16384)")).toBe("claude-sonnet-4-5");
     expect(stripThinkingSuffix("(odd)")).toBe("(odd)");
   });
 
   test("failures carry their status, successes are 200", () => {
-    const failed = normalizeRecord(record({ tokens: {}, failed: true, fail: { status_code: 429, body: "slow down", code: "rate_limit" } }))!;
+    const failed = normalizeRecord(
+      record({ tokens: {}, failed: true, fail: { status_code: 429, body: "slow down", code: "rate_limit" } }),
+    )!;
     expect([failed.failed, failed.status_code, failed.fail_code]).toEqual([true, 429, "rate_limit"]);
     expect(normalizeRecord(record({ tokens: {} }))!.status_code).toBe(200);
   });
@@ -344,7 +382,9 @@ describe("identity and privacy", () => {
   });
 
   test("NUL bytes cannot reach Postgres", () => {
-    const row = normalizeRecord(record({ tokens: {}, user_agent: "bad\u0000agent", fail: { status_code: 200, body: "a\u0000b" } }))!;
+    const row = normalizeRecord(
+      record({ tokens: {}, user_agent: "bad\u0000agent", fail: { status_code: 200, body: "a\u0000b" } }),
+    )!;
     expect(row.user_agent).toBe("badagent");
     expect(JSON.stringify(row)).not.toContain("\\u0000");
   });

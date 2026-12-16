@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { displayModelName, fmtCount, fmtDay, fmtDuration, fmtPct, fmtUsd, fmtWhen, plural, slugify } from "../format.ts";
+import {
+  displayModelName,
+  fmtCount,
+  fmtDay,
+  fmtDuration,
+  fmtPct,
+  fmtUsd,
+  fmtWhen,
+  plural,
+  slugify,
+} from "../format.ts";
 
 test("model ids become names people recognise", () => {
   const cases: [string, string][] = [
@@ -21,15 +31,35 @@ test("model ids become names people recognise", () => {
 });
 
 test("numbers", () => {
-  expect([0, 999, 1000, 1234, 14_000, 99_949, 99_950, 999_499, 999_500, 41_234_000, 170_400_000, 3_772_853_154].map(fmtCount)).toEqual([
-    "0", "999", "1K", "1.2K", "14K", "99.9K", "100K", "999K", "1M", "41.2M", "170M", "3.8B",
+  expect(
+    [0, 999, 1000, 1234, 14_000, 99_949, 99_950, 999_499, 999_500, 41_234_000, 170_400_000, 3_772_853_154].map(
+      fmtCount,
+    ),
+  ).toEqual(["0", "999", "1K", "1.2K", "14K", "99.9K", "100K", "999K", "1M", "41.2M", "170M", "3.8B"]);
+  expect([0, 0.004, 0.0142, 7.456, 43.02, 571.58, 1555.2].map(fmtUsd)).toEqual([
+    "$0.00",
+    "<$0.01",
+    "$0.01",
+    "$7.46",
+    "$43.02",
+    "$572",
+    "$1,555",
   ]);
-  expect([0, 0.004, 0.0142, 7.456, 43.02, 571.58, 1555.2].map(fmtUsd)).toEqual(["$0.00", "<$0.01", "$0.01", "$7.46", "$43.02", "$572", "$1,555"]);
   expect([0, 0.004, 0.5, 0.876, 1].map(fmtPct)).toEqual(["0%", "0%", "50%", "88%", "100%"]);
   expect([843, 9000, 14_300, 74_000, 843_000, 33_120_000, 201_600_000].map(fmtDuration)).toEqual([
-    "0.8s", "9.0s", "14s", "1m 14s", "14m 03s", "9h 12m", "2d 8h",
+    "0.8s",
+    "9.0s",
+    "14s",
+    "1m 14s",
+    "14m 03s",
+    "9h 12m",
+    "2d 8h",
   ]);
-  expect([plural(1, "subagent"), plural(0, "subagent"), plural(1204, "request")]).toEqual(["1 subagent", "0 subagents", "1,204 requests"]);
+  expect([plural(1, "subagent"), plural(0, "subagent"), plural(1204, "request")]).toEqual([
+    "1 subagent",
+    "0 subagents",
+    "1,204 requests",
+  ]);
 });
 
 test("moments are written in the board's timezone", () => {

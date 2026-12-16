@@ -117,7 +117,11 @@ const err = (line = "") => process.stderr.write(`${line}\n`);
 
 function table(headers: string[], rows: string[][], print: (line: string) => void = out): void {
   const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)));
-  const line = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i] ?? 0)).join("  ").trimEnd();
+  const line = (cells: string[]) =>
+    cells
+      .map((c, i) => c.padEnd(widths[i] ?? 0))
+      .join("  ")
+      .trimEnd();
   print(line(headers));
   print(line(widths.map((w) => "-".repeat(w))));
   for (const r of rows) print(line(r));
@@ -163,7 +167,9 @@ function printSubscriptionPlan(plan: ProviderPlan, timeZone: string): void {
   const burnDesc =
     plan.drainCurve.source === "empirical"
       ? `empirical ${plan.drainCurve.lookbackDays}d (${plan.drainCurve.avgPctPerHour.toFixed(1)}%/h` +
-        (plan.drainCurve.avgWeeklyDemand !== null ? `, ~${plan.drainCurve.avgWeeklyDemand.toFixed(1)} quota-wks/wk)` : ")")
+        (plan.drainCurve.avgWeeklyDemand !== null
+          ? `, ~${plan.drainCurve.avgWeeklyDemand.toFixed(1)} quota-wks/wk)`
+          : ")")
       : `fallback (${plan.drainCurve.avgPctPerHour.toFixed(1)}%/h — limited history)`;
   out(`Burn model: ${burnDesc} | Steady-state benchmark: $${plan.steadyCostPerReset.toFixed(2)}/reset`);
   out("");
@@ -252,7 +258,9 @@ function printSubscriptionPlan(plan: ProviderPlan, timeZone: string): void {
     summaryParts.push(`Stagger now: max gap ${plan.staggerNow.maxGapHours}h [${plan.staggerNow.slots.join(", ")}]`);
   }
   if (plan.staggerTarget.maxGapHours !== null) {
-    summaryParts.push(`End-of-horizon stagger: max gap ${plan.staggerTarget.maxGapHours}h [${plan.staggerTarget.slots.join(", ")}]`);
+    summaryParts.push(
+      `End-of-horizon stagger: max gap ${plan.staggerTarget.maxGapHours}h [${plan.staggerTarget.slots.join(", ")}]`,
+    );
   }
   for (const line of summaryParts) out(line);
 
@@ -359,8 +367,11 @@ async function run(argv: string[]): Promise<number> {
         needArgs(args, 1, "keys add <name> [--first-key]");
         const added = await addKey(sql, proxy(), args[0]!, { allowFirstKey: flags.has("--first-key") });
         err(`Key for ${added.person.name} (${added.person.id}).`);
-        err(`The proxy accepted ${plural(added.proxyKeysBefore)} before and accepts ${plural(added.proxyKeysAfter)} now.`);
-        if (added.proxyKeysBefore === 0) err(`It had none, so until now it accepted everyone. From now on a key is required.`);
+        err(
+          `The proxy accepted ${plural(added.proxyKeysBefore)} before and accepts ${plural(added.proxyKeysAfter)} now.`,
+        );
+        if (added.proxyKeysBefore === 0)
+          err(`It had none, so until now it accepted everyone. From now on a key is required.`);
         err("This is the only time the key is shown; Slopboard keeps just its hash.");
         out(added.key);
         return 0;
@@ -385,7 +396,7 @@ async function run(argv: string[]): Promise<number> {
         const loose = keys.filter((k) => k.status === "unassigned").length;
         if (loose > 0) {
           err(`\n${loose} key(s) accepted by the proxy belong to nobody; their traffic counts as "shared".`);
-          err('Label one with: keys assign <name>  (key on standard input)');
+          err("Label one with: keys assign <name>  (key on standard input)");
         }
         return 0;
       }
@@ -402,7 +413,9 @@ async function run(argv: string[]): Promise<number> {
           err,
         );
         if (!flags.has("--yes")) {
-          err(`\nNothing was changed. Everyone using ${keys.length === 1 ? "this key" : "one of these keys"} loses access when it is revoked.`);
+          err(
+            `\nNothing was changed. Everyone using ${keys.length === 1 ? "this key" : "one of these keys"} loses access when it is revoked.`,
+          );
           err("Run again with --yes to revoke all of the above.");
           return 2;
         }
@@ -416,7 +429,11 @@ async function run(argv: string[]): Promise<number> {
         const client = proxy();
         const hashes = await proxyKeysByHash(client, args[0]!);
         if (hashes.length !== 1) {
-          throw new UsageError(hashes.length === 0 ? `the proxy has no key whose SHA-256 starts with ${args[0]}` : `${hashes.length} proxy keys start with ${args[0]}; give more digits`);
+          throw new UsageError(
+            hashes.length === 0
+              ? `the proxy has no key whose SHA-256 starts with ${args[0]}`
+              : `${hashes.length} proxy keys start with ${args[0]}; give more digits`,
+          );
         }
         const owner: Record<string, unknown>[] = await sql`
           select p.name, (select count(*) from events e where e.key_hash = ${hashes[0]!}) as events
@@ -447,7 +464,10 @@ async function run(argv: string[]): Promise<number> {
                  count(k.key_hash) as total
           from people p left join api_keys k on k.person_id = p.id
           group by p.id order by p.name`;
-        table(["NAME", "ID", "ACTIVE KEYS", "ALL KEYS"], rows.map((r) => [String(r.name), String(r.id), String(r.active), String(r.total)]));
+        table(
+          ["NAME", "ID", "ACTIVE KEYS", "ALL KEYS"],
+          rows.map((r) => [String(r.name), String(r.id), String(r.active), String(r.total)]),
+        );
         return 0;
       }
       case "people rename": {
@@ -469,10 +489,24 @@ async function run(argv: string[]): Promise<number> {
                  (mp.input_cost * 1e6)::float8 as input, (mp.output_cost * 1e6)::float8 as output,
                  (mp.cache_read_cost * 1e6)::float8 as cache_read, (mp.cache_write_cost * 1e6)::float8 as cache_write
           from model_pricing mp order by (mp.price_source is null) desc, mp.model`;
-        const usd = (v: unknown) => (v === null || v === undefined ? "-" : `$${Number(v).toFixed(3).replace(/\.?0+$/, "")}`);
+        const usd = (v: unknown) =>
+          v === null || v === undefined
+            ? "-"
+            : `$${Number(v)
+                .toFixed(3)
+                .replace(/\.?0+$/, "")}`;
         table(
           ["MODEL", "PROVIDER", "PRICE FROM", "LITELLM ID", "IN/M", "OUT/M", "CACHE READ/M", "CACHE WRITE/M"],
-          rows.map((r) => [String(r.model), String(r.provider), String(r.source), String(r.litellm_id), usd(r.input), usd(r.output), usd(r.cache_read), usd(r.cache_write)]),
+          rows.map((r) => [
+            String(r.model),
+            String(r.provider),
+            String(r.source),
+            String(r.litellm_id),
+            usd(r.input),
+            usd(r.output),
+            usd(r.cache_read),
+            usd(r.cache_write),
+          ]),
         );
         return 0;
       }
@@ -511,7 +545,18 @@ async function run(argv: string[]): Promise<number> {
           return r.configured ? "configured" : r.monthlyCostUsd !== null ? "auto" : "unpriced";
         };
         table(
-          ["PROVIDER", "ACCOUNT", "PLAN", "COST/MO", "BILL DAY", "CYCLE WKS", "$/WEEK", "EVENTS", "REAL SPEND", "STATUS"],
+          [
+            "PROVIDER",
+            "ACCOUNT",
+            "PLAN",
+            "COST/MO",
+            "BILL DAY",
+            "CYCLE WKS",
+            "$/WEEK",
+            "EVENTS",
+            "REAL SPEND",
+            "STATUS",
+          ],
           rows.map((r) => [
             r.provider,
             r.source,
@@ -566,7 +611,11 @@ async function run(argv: string[]): Promise<number> {
         return 0;
       }
       case "subscriptions set": {
-        needArgs(args, 2, "subscriptions set <provider> <account> --cost <usd> [--billing-day <1-31>] [--plan <plan>] [--note <text>]");
+        needArgs(
+          args,
+          2,
+          "subscriptions set <provider> <account> --cost <usd> [--billing-day <1-31>] [--plan <plan>] [--note <text>]",
+        );
         const costRaw = options.get("--cost");
         const billRaw = options.get("--billing-day");
         const planRaw = options.get("--plan");
@@ -598,7 +647,8 @@ async function run(argv: string[]): Promise<number> {
           ignored: false,
         });
         const res = await recomputeSubscriptionCosts(sql);
-        const costLabel = sub.monthly_cost_usd !== null ? `$${sub.monthly_cost_usd.toFixed(2)}/mo` : "auto plan default";
+        const costLabel =
+          sub.monthly_cost_usd !== null ? `$${sub.monthly_cost_usd.toFixed(2)}/mo` : "auto plan default";
         out(
           `Saved ${sub.provider} ${sub.source}: ${costLabel}` +
             (sub.billing_day ? `, billing day ${sub.billing_day}` : "") +
@@ -652,8 +702,9 @@ async function run(argv: string[]): Promise<number> {
         const gone = await deleteSubscription(sql, args[0]!, args[1]!);
         const res = await recomputeSubscriptionCosts(sql);
         out(
-          (gone ? `Removed explicit subscription for ${args[0]} ${args[1]}.` : `No explicit subscription for ${args[0]} ${args[1]}.`) +
-            ` Recomputed ${res.eventsUpdated} event(s).`,
+          (gone
+            ? `Removed explicit subscription for ${args[0]} ${args[1]}.`
+            : `No explicit subscription for ${args[0]} ${args[1]}.`) + ` Recomputed ${res.eventsUpdated} event(s).`,
         );
         if (gone) await maybeSyncEndDatesToProxy([{ provider: args[0]!, source: args[1]! }]);
         return 0;
@@ -705,7 +756,9 @@ async function run(argv: string[]): Promise<number> {
             out("No holders configured. Create one with: holders add <name> [--remainder]");
             return 0;
           }
-          out(`Quota holders — ${report.month} (${report.days}d prorated; remainder: ${report.remainderHolderName ?? "none"})`);
+          out(
+            `Quota holders — ${report.month} (${report.days}d prorated; remainder: ${report.remainderHolderName ?? "none"})`,
+          );
           out("");
           if (report.rows.length > 0) {
             table(
@@ -818,7 +871,9 @@ async function run(argv: string[]): Promise<number> {
             );
           }
           if (!overview.remainderHolderName && p.remainderSeats > 0) {
-            warnings.push(`${p.provider} has ${fmtSeats(p.remainderSeats)} unassigned seat(s) and no remainder holder.`);
+            warnings.push(
+              `${p.provider} has ${fmtSeats(p.remainderSeats)} unassigned seat(s) and no remainder holder.`,
+            );
           }
         }
         if (warnings.length > 0) {
@@ -834,10 +889,7 @@ async function run(argv: string[]): Promise<number> {
           isRemainder: flags.has("--remainder"),
           note: options.get("--note") ?? null,
         });
-        out(
-          `Added holder ${holder.name} (${holder.id})` +
-            (holder.isRemainder ? " as remainder holder." : "."),
-        );
+        out(`Added holder ${holder.name} (${holder.id})` + (holder.isRemainder ? " as remainder holder." : "."));
         return 0;
       }
       case "holders rename": {
@@ -960,7 +1012,9 @@ try {
     err(`error: ${error.message}`);
     err(`The new key could not be removed from the proxy again either: ${error.cleanupError.message}`);
     err(`The proxy may now accept a key that nobody holds. Its SHA-256 is ${error.keyHash}.`);
-    err(`It must be removed by hand: run "keys drop ${error.keyHash.slice(0, 12)} --yes" once the proxy answers, or check keys list.`);
+    err(
+      `It must be removed by hand: run "keys drop ${error.keyHash.slice(0, 12)} --yes" once the proxy answers, or check keys list.`,
+    );
     process.exit(1);
   }
   if (error instanceof ProxyError) {

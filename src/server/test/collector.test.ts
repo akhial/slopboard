@@ -142,7 +142,14 @@ describe("collector", () => {
       grant usage on schema public to slop_writer_${db.name};
       grant select, update on all tables in schema public to slop_writer_${db.name};`);
     const restricted = connect(`postgres://slop_writer_${db.name}:w@127.0.0.1:${db.container.port}/${db.name}`, 1);
-    const denied = new Collector({ sql: restricted, proxy: new ProxyClient(proxy.url, proxy.managementKey), pollIntervalMs: 50, batch: 500, maxPending: 100, log: quiet });
+    const denied = new Collector({
+      sql: restricted,
+      proxy: new ProxyClient(proxy.url, proxy.managementKey),
+      pollIntervalMs: 50,
+      batch: 500,
+      maxPending: 100,
+      log: quiet,
+    });
     try {
       proxy.queue.push(rec(), rec());
       expect(await denied.tick()).toMatchObject({ pulled: 2, stored: 0, dbOk: false });
@@ -223,7 +230,14 @@ describe("requests and threads", () => {
   test("retries count once, and every turn on a shared trace counts", async () => {
     const fresh = await createTestDb("requests");
     try {
-      const c = new Collector({ sql: fresh.sql, proxy: new ProxyClient(proxy.url, proxy.managementKey), pollIntervalMs: 50, batch: 500, maxPending: 1000, log: quiet });
+      const c = new Collector({
+        sql: fresh.sql,
+        proxy: new ProxyClient(proxy.url, proxy.managementKey),
+        pollIntervalMs: 50,
+        batch: 500,
+        maxPending: 1000,
+        log: quiet,
+      });
       const usage = { input: 100, cacheRead: 0, cacheWrite: 0, answer: 50, reasoning: 0 };
       const retried = randomUUID();
       const doomed = randomUUID();
@@ -256,7 +270,14 @@ describe("requests and threads", () => {
   test("a thread is the root session plus everything under it, in whatever order records arrive", async () => {
     const fresh = await createTestDb("threads");
     try {
-      const c = new Collector({ sql: fresh.sql, proxy: new ProxyClient(proxy.url, proxy.managementKey), pollIntervalMs: 50, batch: 500, maxPending: 1000, log: quiet });
+      const c = new Collector({
+        sql: fresh.sql,
+        proxy: new ProxyClient(proxy.url, proxy.managementKey),
+        pollIntervalMs: 50,
+        batch: 500,
+        maxPending: 1000,
+        log: quiet,
+      });
       const root = randomUUID();
       const child = randomUUID();
       const grandchild = randomUUID();
@@ -267,7 +288,9 @@ describe("requests and threads", () => {
 
       const threadOf = async () => {
         const rows = await fresh.sql`select session_id, thread_id, is_subagent from events order by ts`;
-        return Object.fromEntries(rows.map((r: Record<string, unknown>) => [String(r.session_id), [r.thread_id, r.is_subagent]]));
+        return Object.fromEntries(
+          rows.map((r: Record<string, unknown>) => [String(r.session_id), [r.thread_id, r.is_subagent]]),
+        );
       };
 
       // The deepest session reports first: nothing above it is known yet.

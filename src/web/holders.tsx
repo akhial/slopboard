@@ -10,19 +10,24 @@ import taalimup from "./holder-icons/taalimup.webp";
 import "./holders.css";
 
 const seats = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format;
-const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", trailingZeroDisplay: "stripIfInteger" })
-  .format;
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  trailingZeroDisplay: "stripIfInteger",
+}).format;
 
 function seatLabel(value: number) {
   return `${seats(value)} ${value === 1 ? "seat" : "seats"}`;
 }
 
+const CLAUDE_RAY_ANGLES = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
+
 function ProviderMark({ provider }: { provider: string }) {
   if (provider === "claude") {
     return (
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        {Array.from({ length: 12 }, (_, i) => (
-          <path key={i} transform={`rotate(${i * 30} 12 12)`} d="M10.8 1.3 13 .6 12.9 12h-1.7z" />
+        {CLAUDE_RAY_ANGLES.map((angle) => (
+          <path key={angle} transform={`rotate(${angle} 12 12)`} d="M10.8 1.3 13 .6 12.9 12h-1.7z" />
         ))}
       </svg>
     );
@@ -107,7 +112,9 @@ function PoolSummary({ pool, remainder }: { pool: HolderPoolBalance; remainder: 
         {seats(pool.allocatedSeats)} fixed
         {pool.overAllocatedSeats > 0 && <b className="holder-over"> · Over by {seats(pool.overAllocatedSeats)}</b>}
         {pool.remainderSeats > 0 && remainder && ` · ${seats(pool.remainderSeats)} to ${remainder}`}
-        {pool.remainderSeats > 0 && !remainder && <b className="holder-warning"> · {seats(pool.remainderSeats)} unassigned</b>}
+        {pool.remainderSeats > 0 && !remainder && (
+          <b className="holder-warning"> · {seats(pool.remainderSeats)} unassigned</b>
+        )}
       </p>
     </div>
   );
@@ -124,7 +131,10 @@ function Cancellations({ pools }: { pools: HolderPoolBalance[] }) {
         After cancellations
       </b>
       {ending.map((pool) => (
-        <span key={pool.provider} title={`${seatLabel(pool.continuingSeats)} remaining for ${seats(pool.allocatedSeats)} fixed`}>
+        <span
+          key={pool.provider}
+          title={`${seatLabel(pool.continuingSeats)} remaining for ${seats(pool.allocatedSeats)} fixed`}
+        >
           <b>{providerLabel(pool.provider)}</b>
           <span>
             {seats(pool.activeSeats)} → {seatLabel(pool.continuingSeats)}
@@ -280,11 +290,17 @@ export function HoldersLedger({ overview }: { overview: HolderOverview }) {
   const [unit, setUnit] = useState<Unit>("Seats");
   const { pools, holders, recentChanges } = overview;
   const hasColumns = pools.length === 2 || pools.length === 3;
-  const unbalanced = pools.some((p) => p.overAllocatedSeats > 0 || (!overview.remainderHolderName && p.remainderSeats > 0));
+  const unbalanced = pools.some(
+    (p) => p.overAllocatedSeats > 0 || (!overview.remainderHolderName && p.remainderSeats > 0),
+  );
   // Leave unassigned spend visible in the track and cap combined shares at 100% when over-allocated.
   const denominator = Math.max(overview.totalMonthlyCostUsd, overview.allocatedMonthlyCostUsd);
   return (
-    <div className="sp-holders" data-columns={hasColumns || undefined} style={{ "--pools": pools.length } as CSSProperties}>
+    <div
+      className="sp-holders"
+      data-columns={hasColumns || undefined}
+      style={{ "--pools": pools.length } as CSSProperties}
+    >
       <div className="holder-overview">
         <div className="holder-total">
           <SeatRing pools={pools} />

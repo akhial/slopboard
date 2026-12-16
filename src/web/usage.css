@@ -13,7 +13,7 @@
   padding: var(--u-pad);
 }
 .usage-view h2 {
-  font: 780 1.08rem/1.2 var(--display);
+  font: 780 1.08rem / 1.2 var(--display);
   letter-spacing: -0.03em;
 }
 .u-tabs,
@@ -110,7 +110,7 @@
 }
 .u-total b {
   color: var(--fg);
-  font: 820 clamp(1.8rem, 3.3cqw, 2.65rem)/1 var(--display);
+  font: 820 clamp(1.8rem, 3.3cqw, 2.65rem) / 1 var(--display);
   letter-spacing: -0.055em;
 }
 .u-mode {
@@ -148,7 +148,7 @@
 .u-heat-grid span {
   fill: var(--muted);
   color: var(--muted);
-  font: 500 0.68rem/1 var(--mono);
+  font: 500 0.68rem / 1 var(--mono);
 }
 .u-gridline {
   stroke: var(--line-2);
@@ -175,7 +175,7 @@
 .u-summary dd,
 .u-pool-intro dd {
   margin-top: 0.23rem;
-  font: 760 1.1rem/1.1 var(--display);
+  font: 760 1.1rem / 1.1 var(--display);
   letter-spacing: -0.03em;
 }
 .u-share {
@@ -278,14 +278,14 @@
 }
 .u-number {
   text-align: right;
-  font: 600 0.76rem/1.2 var(--mono);
+  font: 600 0.76rem / 1.2 var(--mono);
 }
 .u-number + .u-number {
   color: var(--muted);
 }
 .u-share-track,
 .u-model-share > span {
-  grid-column: 2/-1;
+  grid-column: 2 / -1;
   background: var(--line);
   height: 4px;
   border-radius: 8px;
@@ -332,7 +332,7 @@
 .u-ring svg,
 .u-gauge svg {
   width: 100%;
-  grid-area: 1/1;
+  grid-area: 1 / 1;
 }
 .u-ring svg {
   transform: rotate(-90deg);
@@ -355,7 +355,7 @@
 }
 .u-ring span,
 .u-gauge span {
-  grid-area: 1/1;
+  grid-area: 1 / 1;
   text-align: center;
   color: var(--muted);
   font-weight: 570;
@@ -364,7 +364,7 @@
 .u-ring b,
 .u-gauge b {
   display: block;
-  font: 800 clamp(1.4rem, 2.2cqw, 1.95rem)/1.1 var(--display);
+  font: 800 clamp(1.4rem, 2.2cqw, 1.95rem) / 1.1 var(--display);
   color: var(--fg);
   letter-spacing: -0.05em;
 }
@@ -396,7 +396,7 @@
 }
 .u-mix dd {
   text-align: right;
-  font: 600 0.77rem/1.3 var(--mono);
+  font: 600 0.77rem / 1.3 var(--mono);
 }
 .u-mix dd + dd {
   color: var(--muted);
@@ -569,7 +569,7 @@
   border-radius: var(--r-m);
   background: var(--card);
   color: var(--fg);
-  font: 590 0.83rem/1.3 var(--font);
+  font: 590 0.83rem / 1.3 var(--font);
   min-width: 0;
 }
 .u-controls input {
@@ -611,7 +611,7 @@
 .u-list .u-columns {
   min-height: 0;
   color: var(--muted);
-  font: 600 0.68rem/1.2 var(--mono);
+  font: 600 0.68rem / 1.2 var(--mono);
   letter-spacing: 0.04em;
   text-transform: uppercase;
   padding-block: 0.65rem;
@@ -651,7 +651,7 @@
   align-items: center;
   grid-template-columns: minmax(0, 1fr) 2.6rem;
   gap: 0.4rem;
-  font: 550 0.78rem/1.3 var(--mono);
+  font: 550 0.78rem / 1.3 var(--mono);
 }
 .u-model-share > span {
   grid-column: 1;
@@ -690,7 +690,7 @@
   font-family: var(--mono);
 }
 .u-requests time {
-  font: 500 0.78rem/1.2 var(--mono);
+  font: 500 0.78rem / 1.2 var(--mono);
   color: var(--muted);
 }
 .u-requests a {
@@ -755,7 +755,7 @@
   transform: rotate(180deg);
 }
 
-@container (max-width:59rem) {
+@container (max-width: 59rem) {
   .u-insights {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -769,7 +769,7 @@
     gap: 3px;
   }
 }
-@container (max-width:49rem) {
+@container (max-width: 49rem) {
   .usage-view .u-traffic,
   .u-insights {
     grid-template-columns: minmax(0, 1fr);
@@ -803,7 +803,7 @@
     gap: 0.55rem;
   }
 }
-@container (max-width:39rem) {
+@container (max-width: 39rem) {
   .u-tabs {
     gap: 0;
   }
@@ -909,7 +909,7 @@
     padding: 0.5rem;
   }
 }
-@container (max-width:28rem) {
+@container (max-width: 28rem) {
   .u-account-quotas:has(> :nth-child(4)):not(.has-five-hour) {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -928,7 +928,7 @@
     flex: none;
   }
 }
-@container (max-width:24rem) {
+@container (max-width: 24rem) {
   /* Keep the chart stationary when the peak caption wraps to a second line. */
   .u-heat [role="status"] {
     min-height: 2lh;

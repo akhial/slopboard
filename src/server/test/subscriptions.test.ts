@@ -392,17 +392,89 @@ describe("empirical model weighting and tick attribution", () => {
 
     const events: AttrEvent[] = [
       // Tick 1: 0% -> 1% across e1 ($10) and e2 ($30) -> 0.0025 and 0.0075 wk
-      { eventId: "e1", tsMs: t0, model: "opus", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 0, quotaResetAtMs: reset1 },
-      { eventId: "e2", tsMs: t0 + 1000, model: "opus", apiCostUsd: 30, totalTokens: 3000, failed: false, quotaUsedPct: 1, quotaResetAtMs: reset1 },
+      {
+        eventId: "e1",
+        tsMs: t0,
+        model: "opus",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: 0,
+        quotaResetAtMs: reset1,
+      },
+      {
+        eventId: "e2",
+        tsMs: t0 + 1000,
+        model: "opus",
+        apiCostUsd: 30,
+        totalTokens: 3000,
+        failed: false,
+        quotaUsedPct: 1,
+        quotaResetAtMs: reset1,
+      },
       // Concurrent jitter: 1% -> 0% -> 1% must NOT double-count!
-      { eventId: "e3", tsMs: t0 + 2000, model: "opus", apiCostUsd: 20, totalTokens: 2000, failed: false, quotaUsedPct: 0, quotaResetAtMs: reset1 },
-      { eventId: "e4", tsMs: t0 + 3000, model: "opus", apiCostUsd: 20, totalTokens: 2000, failed: false, quotaUsedPct: 1, quotaResetAtMs: reset1 },
+      {
+        eventId: "e3",
+        tsMs: t0 + 2000,
+        model: "opus",
+        apiCostUsd: 20,
+        totalTokens: 2000,
+        failed: false,
+        quotaUsedPct: 0,
+        quotaResetAtMs: reset1,
+      },
+      {
+        eventId: "e4",
+        tsMs: t0 + 3000,
+        model: "opus",
+        apiCostUsd: 20,
+        totalTokens: 2000,
+        failed: false,
+        quotaUsedPct: 1,
+        quotaResetAtMs: reset1,
+      },
       // Tick 2: 1% -> 2% closes e3 + e4 + e5 ($20 + $20 + $40 = $80)
-      { eventId: "e5", tsMs: t0 + 4000, model: "opus", apiCostUsd: 40, totalTokens: 4000, failed: false, quotaUsedPct: 2, quotaResetAtMs: reset1 },
+      {
+        eventId: "e5",
+        tsMs: t0 + 4000,
+        model: "opus",
+        apiCostUsd: 40,
+        totalTokens: 4000,
+        failed: false,
+        quotaUsedPct: 2,
+        quotaResetAtMs: reset1,
+      },
       // Scheduled reset to 0% with reset2, followed 1s later by a stale in-flight response from reset1 at 100%!
-      { eventId: "e6", tsMs: t0 + 10_000, model: "opus", apiCostUsd: 25, totalTokens: 2500, failed: false, quotaUsedPct: 0, quotaResetAtMs: reset2 },
-      { eventId: "e7-stale", tsMs: t0 + 11_000, model: "opus", apiCostUsd: 25, totalTokens: 2500, failed: false, quotaUsedPct: 100, quotaResetAtMs: reset1 },
-      { eventId: "e8", tsMs: t0 + 12_000, model: "opus", apiCostUsd: 50, totalTokens: 5000, failed: false, quotaUsedPct: 1, quotaResetAtMs: reset2 },
+      {
+        eventId: "e6",
+        tsMs: t0 + 10_000,
+        model: "opus",
+        apiCostUsd: 25,
+        totalTokens: 2500,
+        failed: false,
+        quotaUsedPct: 0,
+        quotaResetAtMs: reset2,
+      },
+      {
+        eventId: "e7-stale",
+        tsMs: t0 + 11_000,
+        model: "opus",
+        apiCostUsd: 25,
+        totalTokens: 2500,
+        failed: false,
+        quotaUsedPct: 100,
+        quotaResetAtMs: reset1,
+      },
+      {
+        eventId: "e8",
+        tsMs: t0 + 12_000,
+        model: "opus",
+        apiCostUsd: 50,
+        totalTokens: 5000,
+        failed: false,
+        quotaUsedPct: 1,
+        quotaResetAtMs: reset2,
+      },
     ];
 
     const res = attributeAccountEvents(events, [], {
@@ -433,8 +505,26 @@ describe("empirical model weighting and tick attribution", () => {
     const t0 = Date.UTC(2026, 10, 20, 10, 0);
     const reset = t0 + 7 * DAY;
     const events: AttrEvent[] = [
-      { eventId: "a", tsMs: t0 + 1000, model: "opus", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: null, quotaResetAtMs: null },
-      { eventId: "b", tsMs: t0 + 2000, model: "opus", apiCostUsd: 30, totalTokens: 3000, failed: false, quotaUsedPct: null, quotaResetAtMs: null },
+      {
+        eventId: "a",
+        tsMs: t0 + 1000,
+        model: "opus",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: null,
+        quotaResetAtMs: null,
+      },
+      {
+        eventId: "b",
+        tsMs: t0 + 2000,
+        model: "opus",
+        apiCostUsd: 30,
+        totalTokens: 3000,
+        failed: false,
+        quotaUsedPct: null,
+        quotaResetAtMs: null,
+      },
     ];
     const samples: QuotaPoint[] = [
       { tsMs: t0, usedPct: 10, resetAtMs: reset },
@@ -459,9 +549,36 @@ describe("empirical model weighting and tick attribution", () => {
 
     // 1) Header stream: first new-window event already reports 10%, next reports 20% -> full 20% attributed.
     const headerEvents: AttrEvent[] = [
-      { eventId: "old", tsMs: t0, model: "opus", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 80, quotaResetAtMs: reset1 },
-      { eventId: "new1", tsMs: reset1 + 1000, model: "opus", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 10, quotaResetAtMs: reset2 },
-      { eventId: "new2", tsMs: reset1 + 2000, model: "opus", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 20, quotaResetAtMs: reset2 },
+      {
+        eventId: "old",
+        tsMs: t0,
+        model: "opus",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: 80,
+        quotaResetAtMs: reset1,
+      },
+      {
+        eventId: "new1",
+        tsMs: reset1 + 1000,
+        model: "opus",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: 10,
+        quotaResetAtMs: reset2,
+      },
+      {
+        eventId: "new2",
+        tsMs: reset1 + 2000,
+        model: "opus",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: 20,
+        quotaResetAtMs: reset2,
+      },
     ];
     const headerRes = attributeAccountEvents(headerEvents, [], {
       weights: { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() },
@@ -473,9 +590,39 @@ describe("empirical model weighting and tick attribution", () => {
 
     // 2) Poll-only stream (e.g. Antigravity): headerless event arrives after reset1 before next poll at 12%.
     const pollEvents: AttrEvent[] = [
-      { eventId: "pre", tsMs: reset1 - 5000, model: "gemini-4-neon", apiCostUsd: null, totalTokens: 1000, effectiveTokens: 1000, failed: false, quotaUsedPct: null, quotaResetAtMs: null },
-      { eventId: "post1", tsMs: reset1 + 1000, model: "gemini-4-neon", apiCostUsd: null, totalTokens: 1000, effectiveTokens: 1000, failed: false, quotaUsedPct: null, quotaResetAtMs: null },
-      { eventId: "post2", tsMs: reset1 + 2000, model: "gemini-4-neon", apiCostUsd: null, totalTokens: 3000, effectiveTokens: 3000, failed: false, quotaUsedPct: null, quotaResetAtMs: null },
+      {
+        eventId: "pre",
+        tsMs: reset1 - 5000,
+        model: "gemini-4-neon",
+        apiCostUsd: null,
+        totalTokens: 1000,
+        effectiveTokens: 1000,
+        failed: false,
+        quotaUsedPct: null,
+        quotaResetAtMs: null,
+      },
+      {
+        eventId: "post1",
+        tsMs: reset1 + 1000,
+        model: "gemini-4-neon",
+        apiCostUsd: null,
+        totalTokens: 1000,
+        effectiveTokens: 1000,
+        failed: false,
+        quotaUsedPct: null,
+        quotaResetAtMs: null,
+      },
+      {
+        eventId: "post2",
+        tsMs: reset1 + 2000,
+        model: "gemini-4-neon",
+        apiCostUsd: null,
+        totalTokens: 3000,
+        effectiveTokens: 3000,
+        failed: false,
+        quotaUsedPct: null,
+        quotaResetAtMs: null,
+      },
     ];
     const pollSamples: QuotaPoint[] = [
       { tsMs: t0, usedPct: 90, resetAtMs: reset1 },
@@ -495,9 +642,29 @@ describe("empirical model weighting and tick attribution", () => {
     const reset = t0 + 7 * DAY;
     const events: AttrEvent[] = [
       // Unpriced model (e.g. gemini-4-neon-high) with 3x the effective tokens
-      { eventId: "unpriced", tsMs: t0 + 1000, model: "gemini-4-neon-high", apiCostUsd: null, totalTokens: 3000, effectiveTokens: 3000, failed: false, quotaUsedPct: null, quotaResetAtMs: null },
+      {
+        eventId: "unpriced",
+        tsMs: t0 + 1000,
+        model: "gemini-4-neon-high",
+        apiCostUsd: null,
+        totalTokens: 3000,
+        effectiveTokens: 3000,
+        failed: false,
+        quotaUsedPct: null,
+        quotaResetAtMs: null,
+      },
       // Priced model (e.g. gemini-3.1-flash-lite) in the same poll interval
-      { eventId: "priced", tsMs: t0 + 2000, model: "gemini-3.1-flash-lite", apiCostUsd: 0.05, totalTokens: 1000, effectiveTokens: 1000, failed: false, quotaUsedPct: null, quotaResetAtMs: null },
+      {
+        eventId: "priced",
+        tsMs: t0 + 2000,
+        model: "gemini-3.1-flash-lite",
+        apiCostUsd: 0.05,
+        totalTokens: 1000,
+        effectiveTokens: 1000,
+        failed: false,
+        quotaUsedPct: null,
+        quotaResetAtMs: null,
+      },
     ];
     const samples: QuotaPoint[] = [
       { tsMs: t0, usedPct: 10, resetAtMs: reset },
@@ -683,17 +850,84 @@ describe("end-to-end subscription sync, board and CLI", () => {
 
     await insertEvents(db.sql, [
       // Ada burns 50% of the Claude Max20x weekly quota (0.00 -> 0.50)
-      normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0), apiKey: KEY_ADA, model: "priced-model", source: "ultra@example.com", usage, responseHeaders: claudeHeaders(0.0) }))!,
-      normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 1000), apiKey: KEY_ADA, model: "priced-model", source: "ultra@example.com", usage, responseHeaders: claudeHeaders(0.5) }))!,
+      normalizeRecord(
+        usageRecord({
+          kind: "claude",
+          at: new Date(t0),
+          apiKey: KEY_ADA,
+          model: "priced-model",
+          source: "ultra@example.com",
+          usage,
+          responseHeaders: claudeHeaders(0.0),
+        }),
+      )!,
+      normalizeRecord(
+        usageRecord({
+          kind: "claude",
+          at: new Date(t0 + 1000),
+          apiKey: KEY_ADA,
+          model: "priced-model",
+          source: "ultra@example.com",
+          usage,
+          responseHeaders: claudeHeaders(0.5),
+        }),
+      )!,
       // Bob burns 50% of the Claude Pro ($20) quota (will be ignored -> $0)
-      normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 2000), apiKey: KEY_BOB, model: "priced-model", source: "pro@example.com", usage, responseHeaders: claudeHeaders(0.0) }))!,
-      normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 3000), apiKey: KEY_BOB, model: "priced-model", source: "pro@example.com", usage, responseHeaders: claudeHeaders(0.5) }))!,
+      normalizeRecord(
+        usageRecord({
+          kind: "claude",
+          at: new Date(t0 + 2000),
+          apiKey: KEY_BOB,
+          model: "priced-model",
+          source: "pro@example.com",
+          usage,
+          responseHeaders: claudeHeaders(0.0),
+        }),
+      )!,
+      normalizeRecord(
+        usageRecord({
+          kind: "claude",
+          at: new Date(t0 + 3000),
+          apiKey: KEY_BOB,
+          model: "priced-model",
+          source: "pro@example.com",
+          usage,
+          responseHeaders: claudeHeaders(0.5),
+        }),
+      )!,
       // Bob burns 25% of the Codex Pro ($200) quota
-      normalizeRecord(usageRecord({ kind: "codex", at: new Date(t0 + 4000), apiKey: KEY_BOB, model: "priced-model", source: "codex@example.com", usage, responseHeaders: codexHeaders(0) }))!,
-      normalizeRecord(usageRecord({ kind: "codex", at: new Date(t0 + 5000), apiKey: KEY_BOB, model: "priced-model", source: "codex@example.com", usage, responseHeaders: codexHeaders(25) }))!,
+      normalizeRecord(
+        usageRecord({
+          kind: "codex",
+          at: new Date(t0 + 4000),
+          apiKey: KEY_BOB,
+          model: "priced-model",
+          source: "codex@example.com",
+          usage,
+          responseHeaders: codexHeaders(0),
+        }),
+      )!,
+      normalizeRecord(
+        usageRecord({
+          kind: "codex",
+          at: new Date(t0 + 5000),
+          apiKey: KEY_BOB,
+          model: "priced-model",
+          source: "codex@example.com",
+          usage,
+          responseHeaders: codexHeaders(25),
+        }),
+      )!,
       // Ada also sends an Antigravity request (no subscription pricing -> unpriced)
       normalizeRecord({
-        ...usageRecord({ kind: "gemini", at: new Date(t0 + 6000), apiKey: KEY_ADA, model: "gemini-4-neon", source: "ag@example.com", usage }),
+        ...usageRecord({
+          kind: "gemini",
+          at: new Date(t0 + 6000),
+          apiKey: KEY_ADA,
+          model: "gemini-4-neon",
+          source: "ag@example.com",
+          usage,
+        }),
         provider: "antigravity",
       })!,
     ]);
@@ -706,7 +940,16 @@ describe("end-to-end subscription sync, board and CLI", () => {
 
     // Configure exact billing day for Claude Max20x via CLI and ignore the $20 Pro account via CLI.
     const billingDay = new Date(t0).getUTCDate();
-    const setRes = await cli(["subscriptions", "set", "claude", "ultra@example.com", "--cost", "200", "--billing-day", String(billingDay)]);
+    const setRes = await cli([
+      "subscriptions",
+      "set",
+      "claude",
+      "ultra@example.com",
+      "--cost",
+      "200",
+      "--billing-day",
+      String(billingDay),
+    ]);
     expect(setRes.code).toBe(0);
     expect(setRes.stdout).toContain("ultra@example.com");
 
@@ -758,7 +1001,12 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(listRes.stdout).toContain("codex@example.com");
 
     // Verify upsertSubscription + deleteSubscription + recompute via CLI.
-    await upsertSubscription(db.sql, { provider: "codex", source: "codex@example.com", monthlyCostUsd: 200, billingDay: 15 });
+    await upsertSubscription(db.sql, {
+      provider: "codex",
+      source: "codex@example.com",
+      monthlyCostUsd: 200,
+      billingDay: 15,
+    });
     const delRes = await cli(["subscriptions", "delete", "codex", "codex@example.com"]);
     expect(delRes.code).toBe(0);
     const recomputeRes = await recomputeSubscriptionCosts(db.sql);
@@ -788,9 +1036,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
           label: "late@example.com",
           email: "late@example.com",
           plan: "max20",
-          windows: [
-            { id: "seven_day", period_seconds: 604800, points: [[baseSec - 60_000, 0, reset]] },
-          ],
+          windows: [{ id: "seven_day", period_seconds: 604800, points: [[baseSec - 60_000, 0, reset]] }],
         },
         {
           auth_id: "ag-ultra",
@@ -824,20 +1070,54 @@ describe("end-to-end subscription sync, board and CLI", () => {
       // Sub-second ordering: "z-first" at .100 (10%) must sort before "a-second" at .900 (30%).
       // If timestamps were truncated to whole seconds, lexical tie-break would invert them!
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(baseSec + 100), apiKey: KEY_ADA, model: "priced-model", source: "late@example.com", usage, responseHeaders: hdr(0.1) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(baseSec + 100),
+            apiKey: KEY_ADA,
+            model: "priced-model",
+            source: "late@example.com",
+            usage,
+            responseHeaders: hdr(0.1),
+          }),
+        )!,
         event_id: "z-first",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(baseSec + 900), apiKey: KEY_BOB, model: "priced-model", source: "late@example.com", usage, responseHeaders: hdr(0.3) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(baseSec + 900),
+            apiKey: KEY_BOB,
+            model: "priced-model",
+            source: "late@example.com",
+            usage,
+            responseHeaders: hdr(0.3),
+          }),
+        )!,
         event_id: "a-second",
       },
       // Antigravity poll-only events: unpriced gemini-4-neon + priced model in the same 20% interval
       normalizeRecord({
-        ...usageRecord({ kind: "gemini", at: new Date(baseSec + 2000), apiKey: KEY_ADA, model: "gemini-4-neon-high", source: "ag-metered@example.com", usage }),
+        ...usageRecord({
+          kind: "gemini",
+          at: new Date(baseSec + 2000),
+          apiKey: KEY_ADA,
+          model: "gemini-4-neon-high",
+          source: "ag-metered@example.com",
+          usage,
+        }),
         provider: "antigravity",
       })!,
       normalizeRecord({
-        ...usageRecord({ kind: "gemini", at: new Date(baseSec + 3000), apiKey: KEY_BOB, model: "priced-model", source: "ag-metered@example.com", usage }),
+        ...usageRecord({
+          kind: "gemini",
+          at: new Date(baseSec + 3000),
+          apiKey: KEY_BOB,
+          model: "priced-model",
+          source: "ag-metered@example.com",
+          usage,
+        }),
         provider: "antigravity",
       })!,
     ]);
@@ -933,17 +1213,47 @@ describe("end-to-end subscription sync, board and CLI", () => {
     await insertEvents(db.sql, [
       // Pre-upgrade on Pro: burns 90% of a Pro week across 2 days
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(max5At - 60_000), apiKey: KEY_ADA, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(0.9) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(max5At - 60_000),
+            apiKey: KEY_ADA,
+            model: "priced-model",
+            source: "upgraded@example.com",
+            usage,
+            responseHeaders: hdr(0.9),
+          }),
+        )!,
         event_id: "pre-upgrade-pro",
       },
       // Pre-upgrade on Max5: burns 100% of a Max5 week across 2 days
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(max20At - 60_000), apiKey: KEY_ADA, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(1.0) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(max20At - 60_000),
+            apiKey: KEY_ADA,
+            model: "priced-model",
+            source: "upgraded@example.com",
+            usage,
+            responseHeaders: hdr(1.0),
+          }),
+        )!,
         event_id: "pre-upgrade-max5",
       },
       // Post-upgrade on Max20: burns 50% of a Max20 week with 12h left to reset
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(max20At + 30 * 60_000), apiKey: KEY_BOB, model: "priced-model", source: "upgraded@example.com", usage, responseHeaders: hdr(0.5) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(max20At + 30 * 60_000),
+            apiKey: KEY_BOB,
+            model: "priced-model",
+            source: "upgraded@example.com",
+            usage,
+            responseHeaders: hdr(0.5),
+          }),
+        )!,
         event_id: "post-upgrade-max20",
       },
     ]);
@@ -1130,8 +1440,20 @@ describe("end-to-end subscription sync, board and CLI", () => {
       insert into model_prices (id, provider, mode, input_cost_per_token, output_cost_per_token, cache_read_input_token_cost, raw)
       values ('claude-opus-5-5', 'anthropic', 'chat', 0.000004, 0.000020, 0.00000020, '{}'::jsonb)
     `;
-    await upsertSubscription(db.sql, { provider: "claude", source: "inc@example.com", monthlyCostUsd: 200, billingDay: 1, plan: "max20" });
-    await upsertSubscription(db.sql, { provider: "claude", source: "idle@example.com", monthlyCostUsd: 200, billingDay: 1, plan: "max20" });
+    await upsertSubscription(db.sql, {
+      provider: "claude",
+      source: "inc@example.com",
+      monthlyCostUsd: 200,
+      billingDay: 1,
+      plan: "max20",
+    });
+    await upsertSubscription(db.sql, {
+      provider: "claude",
+      source: "idle@example.com",
+      monthlyCostUsd: 200,
+      billingDay: 1,
+      plan: "max20",
+    });
 
     // Place settled ticks > 10 minutes in the past so checkpoints advance past them.
     const now = Date.now();
@@ -1146,24 +1468,74 @@ describe("end-to-end subscription sync, board and CLI", () => {
     await insertEvents(db.sql, [
       // Idle account events (should never be re-read on inc@example.com nudges)
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0), apiKey: KEY_BOB, model: "claude-opus-5-5", source: "idle@example.com", usage, responseHeaders: hdr(0.05) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(t0),
+            apiKey: KEY_BOB,
+            model: "claude-opus-5-5",
+            source: "idle@example.com",
+            usage,
+            responseHeaders: hdr(0.05),
+          }),
+        )!,
         event_id: "idle-1",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 60_000), apiKey: KEY_BOB, model: "claude-opus-5-5", source: "idle@example.com", usage, responseHeaders: hdr(0.10) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(t0 + 60_000),
+            apiKey: KEY_BOB,
+            model: "claude-opus-5-5",
+            source: "idle@example.com",
+            usage,
+            responseHeaders: hdr(0.1),
+          }),
+        )!,
         event_id: "idle-2",
       },
       // Active account: 3 settled ticks (0% -> 10% -> 20%)
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.0) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(t0),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "inc@example.com",
+            usage,
+            responseHeaders: hdr(0.0),
+          }),
+        )!,
         event_id: "inc-0",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 60_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.10) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(t0 + 60_000),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "inc@example.com",
+            usage,
+            responseHeaders: hdr(0.1),
+          }),
+        )!,
         event_id: "inc-1",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(t0 + 120_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.20) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(t0 + 120_000),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "inc@example.com",
+            usage,
+            responseHeaders: hdr(0.2),
+          }),
+        )!,
         event_id: "inc-2",
       },
     ]);
@@ -1175,17 +1547,39 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(first.eventsUpdated).toBe(5);
 
     // Persisted applied weights must store cleanly in Postgres jsonb (no NUL bytes).
-    const [weightsMeta] = await db.sql<{ value: unknown }[]>`select value from meta where key = 'subscriptions.applied_weights_v1'`;
+    const [weightsMeta] = await db.sql<
+      { value: unknown }[]
+    >`select value from meta where key = 'subscriptions.applied_weights_v1'`;
     expect(Array.isArray(weightsMeta?.value)).toBe(true);
 
     // Now insert 2 new events for inc@example.com forming a new 20% -> 35% tick.
     await insertEvents(db.sql, [
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(now - 20_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.20) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(now - 20_000),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "inc@example.com",
+            usage,
+            responseHeaders: hdr(0.2),
+          }),
+        )!,
         event_id: "inc-3",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date(now - 10_000), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "inc@example.com", usage, responseHeaders: hdr(0.35) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date(now - 10_000),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "inc@example.com",
+            usage,
+            responseHeaders: hdr(0.35),
+          }),
+        )!,
         event_id: "inc-4",
       },
     ]);
@@ -1201,7 +1595,13 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(fullCheck.eventsUpdated).toBe(0);
 
     // Verify changing subscription cost triggers automatic full refresh on next incremental tick.
-    await upsertSubscription(db.sql, { provider: "claude", source: "inc@example.com", monthlyCostUsd: 400, billingDay: 1, plan: "max20" });
+    await upsertSubscription(db.sql, {
+      provider: "claude",
+      source: "inc@example.com",
+      monthlyCostUsd: 400,
+      billingDay: 1,
+      plan: "max20",
+    });
     const afterConfigChange = await engine.syncDirtyAccounts([], { nowMs: now });
     expect(afterConfigChange.accounts).toBe(2);
     expect(afterConfigChange.eventsUpdated).toBeGreaterThanOrEqual(4);
@@ -1218,7 +1618,13 @@ describe("end-to-end subscription sync, board and CLI", () => {
         ('gpt-6.2-astra', 'openai', 'chat', 0.00001, 0.00001, 0.00001, '{}'::jsonb),
         ('gpt-6.3-astra', 'openai', 'chat', 0.00001, 0.00001, 0.00001, '{}'::jsonb)
     `;
-    await upsertSubscription(db.sql, { provider: "codex", source: "roll@example.com", monthlyCostUsd: 200, billingDay: 1, plan: "pro" });
+    await upsertSubscription(db.sql, {
+      provider: "codex",
+      source: "roll@example.com",
+      monthlyCostUsd: 200,
+      billingDay: 1,
+      plan: "pro",
+    });
 
     // Anchor on a clean UTC weekly epoch boundary so historical vs active epochs are distinct.
     const activeEpochStart = Math.floor(Date.now() / (7 * DAY)) * (7 * DAY);
@@ -1231,13 +1637,29 @@ describe("end-to-end subscription sync, board and CLI", () => {
       "X-Codex-Primary-Reset-At": [String(Math.floor(resetMs / 1000))],
       "X-Codex-Active-Limit": ["premium"],
     });
-    const tokensForUsd = (usd: number) => ({ input: Math.round(usd * 100_000), cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 });
+    const tokensForUsd = (usd: number) => ({
+      input: Math.round(usd * 100_000),
+      cacheRead: 0,
+      cacheWrite: 0,
+      answer: 0,
+      reasoning: 0,
+    });
 
     const initialEvents = [];
     // Historical closed epoch (3 weeks ago): 8 chunks of 5% each mixing gpt-6.2-sol and gpt-6.2-astra (1:1 burn rate).
     const oldReset = oldEpochStart + 7 * DAY;
     initialEvents.push({
-      ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(oldEpochStart + HOUR), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(1), responseHeaders: codexHdr(0, oldReset) }))!,
+      ...normalizeRecord(
+        usageRecord({
+          kind: "codex",
+          at: new Date(oldEpochStart + HOUR),
+          apiKey: KEY_ADA,
+          model: "gpt-6.2-sol",
+          source: "roll@example.com",
+          usage: tokensForUsd(1),
+          responseHeaders: codexHdr(0, oldReset),
+        }),
+      )!,
       event_id: "old-anchor",
     });
     for (let i = 0; i < 8; i++) {
@@ -1246,11 +1668,31 @@ describe("end-to-end subscription sync, board and CLI", () => {
       const astraUsd = 50 - solUsd;
       initialEvents.push(
         {
-          ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(t), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(solUsd), responseHeaders: codexHdr(i * 5, oldReset) }))!,
+          ...normalizeRecord(
+            usageRecord({
+              kind: "codex",
+              at: new Date(t),
+              apiKey: KEY_ADA,
+              model: "gpt-6.2-sol",
+              source: "roll@example.com",
+              usage: tokensForUsd(solUsd),
+              responseHeaders: codexHdr(i * 5, oldReset),
+            }),
+          )!,
           event_id: `old-sol-${i}`,
         },
         {
-          ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(t + 10_000), apiKey: KEY_BOB, model: "gpt-6.2-astra", source: "roll@example.com", usage: tokensForUsd(astraUsd), responseHeaders: codexHdr((i + 1) * 5, oldReset) }))!,
+          ...normalizeRecord(
+            usageRecord({
+              kind: "codex",
+              at: new Date(t + 10_000),
+              apiKey: KEY_BOB,
+              model: "gpt-6.2-astra",
+              source: "roll@example.com",
+              usage: tokensForUsd(astraUsd),
+              responseHeaders: codexHdr((i + 1) * 5, oldReset),
+            }),
+          )!,
           event_id: `old-a62-${i}`,
         },
       );
@@ -1259,13 +1701,33 @@ describe("end-to-end subscription sync, board and CLI", () => {
     // Active epoch (before 6.3 launch): 6 chunks of 5% pure gpt-6.2-sol ($50 per 5% = 1/1000 wk/$).
     const curReset = activeEpochStart + 7 * DAY;
     initialEvents.push({
-      ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(activeEpochStart + HOUR), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(1), responseHeaders: codexHdr(0, curReset) }))!,
+      ...normalizeRecord(
+        usageRecord({
+          kind: "codex",
+          at: new Date(activeEpochStart + HOUR),
+          apiKey: KEY_ADA,
+          model: "gpt-6.2-sol",
+          source: "roll@example.com",
+          usage: tokensForUsd(1),
+          responseHeaders: codexHdr(0, curReset),
+        }),
+      )!,
       event_id: "cur-anchor",
     });
     for (let i = 0; i < 6; i++) {
       const t = activeEpochStart + (i + 2) * HOUR;
       initialEvents.push({
-        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(t), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(50), responseHeaders: codexHdr((i + 1) * 5, curReset) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date(t),
+            apiKey: KEY_ADA,
+            model: "gpt-6.2-sol",
+            source: "roll@example.com",
+            usage: tokensForUsd(50),
+            responseHeaders: codexHdr((i + 1) * 5, curReset),
+          }),
+        )!,
         event_id: `cur-sol-${i}`,
       });
     }
@@ -1283,26 +1745,71 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const launchTs = now1 + 30 * 60_000;
     await insertEvents(db.sql, [
       {
-        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(25), responseHeaders: codexHdr(30, curReset) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date(launchTs),
+            apiKey: KEY_ADA,
+            model: "gpt-6.2-sol",
+            source: "roll@example.com",
+            usage: tokensForUsd(25),
+            responseHeaders: codexHdr(30, curReset),
+          }),
+        )!,
         event_id: "cur-mix-sol-1",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs + 10_000), apiKey: KEY_BOB, model: "gpt-6.3-astra", source: "roll@example.com", usage: tokensForUsd(75), responseHeaders: codexHdr(35, curReset) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date(launchTs + 10_000),
+            apiKey: KEY_BOB,
+            model: "gpt-6.3-astra",
+            source: "roll@example.com",
+            usage: tokensForUsd(75),
+            responseHeaders: codexHdr(35, curReset),
+          }),
+        )!,
         event_id: "cur-mix-a63-1",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs + 60_000), apiKey: KEY_ADA, model: "gpt-6.2-sol", source: "roll@example.com", usage: tokensForUsd(25), responseHeaders: codexHdr(35, curReset) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date(launchTs + 60_000),
+            apiKey: KEY_ADA,
+            model: "gpt-6.2-sol",
+            source: "roll@example.com",
+            usage: tokensForUsd(25),
+            responseHeaders: codexHdr(35, curReset),
+          }),
+        )!,
         event_id: "cur-mix-sol-2",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "codex", at: new Date(launchTs + 70_000), apiKey: KEY_BOB, model: "gpt-6.3-astra", source: "roll@example.com", usage: tokensForUsd(75), responseHeaders: codexHdr(40, curReset) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date(launchTs + 70_000),
+            apiKey: KEY_BOB,
+            model: "gpt-6.3-astra",
+            source: "roll@example.com",
+            usage: tokensForUsd(75),
+            responseHeaders: codexHdr(40, curReset),
+          }),
+        )!,
         event_id: "cur-mix-a63-2",
       },
     ]);
 
     // First incremental sync (before 1h refit): splits mixed ticks 25:75 (1:1 weights).
-    await engine.syncDirtyAccounts([{ provider: "codex", source: "roll@example.com" }], { checkWeightRefit: true, nowMs: launchTs + 5 * 60_000 });
-    const [preRefit] = await db.sql<{ quota_weeks: string }[]>`select quota_weeks from events where event_id = 'cur-mix-a63-1'`;
+    await engine.syncDirtyAccounts([{ provider: "codex", source: "roll@example.com" }], {
+      checkWeightRefit: true,
+      nowMs: launchTs + 5 * 60_000,
+    });
+    const [preRefit] = await db.sql<
+      { quota_weeks: string }[]
+    >`select quota_weeks from events where event_id = 'cur-mix-a63-1'`;
     expect(Number(preRefit!.quota_weeks)).toBeCloseTo(0.0375, 4); // 75/100 of 0.05 before weight refit
 
     // Next hourly refit check (> 1h after lastWeightFitAt) detects >2% drift and refits rolling weights!
@@ -1310,8 +1817,12 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(refitRes.eventsUpdated).toBe(4); // ONLY the 4 mixed-tick events in the active epoch!
 
     // After refit: $25 sol and $75 gpt-6.3-astra each caused ~0.025 wk (50/50 split)!
-    const [postSol] = await db.sql<{ quota_weeks: string }[]>`select quota_weeks from events where event_id = 'cur-mix-sol-1'`;
-    const [postA63] = await db.sql<{ quota_weeks: string }[]>`select quota_weeks from events where event_id = 'cur-mix-a63-1'`;
+    const [postSol] = await db.sql<
+      { quota_weeks: string }[]
+    >`select quota_weeks from events where event_id = 'cur-mix-sol-1'`;
+    const [postA63] = await db.sql<
+      { quota_weeks: string }[]
+    >`select quota_weeks from events where event_id = 'cur-mix-a63-1'`;
     expect(Number(postSol!.quota_weeks)).toBeGreaterThan(0.022);
     expect(Number(postSol!.quota_weeks)).toBeLessThan(0.028);
     expect(Number(postA63!.quota_weeks)).toBeGreaterThan(0.022);
@@ -1333,10 +1844,46 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const reset = t0 + 5 * DAY;
     const weights: ModelWeights = { baselineRate: 0.0005, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.2]]) };
     const evs: AttrEvent[] = [
-      { eventId: "e1", tsMs: t0, model: "m1", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 10, quotaResetAtMs: reset },
-      { eventId: "e2", tsMs: t0 + 10_000, model: "m1", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 20, quotaResetAtMs: reset },
-      { eventId: "e3", tsMs: t0 + 20_000, model: "m1", apiCostUsd: 10, totalTokens: 1000, failed: false, quotaUsedPct: 20, quotaResetAtMs: reset },
-      { eventId: "e4", tsMs: t0 + 30_000, model: "m1", apiCostUsd: 30, totalTokens: 3000, failed: false, quotaUsedPct: 30, quotaResetAtMs: reset },
+      {
+        eventId: "e1",
+        tsMs: t0,
+        model: "m1",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: 10,
+        quotaResetAtMs: reset,
+      },
+      {
+        eventId: "e2",
+        tsMs: t0 + 10_000,
+        model: "m1",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: 20,
+        quotaResetAtMs: reset,
+      },
+      {
+        eventId: "e3",
+        tsMs: t0 + 20_000,
+        model: "m1",
+        apiCostUsd: 10,
+        totalTokens: 1000,
+        failed: false,
+        quotaUsedPct: 20,
+        quotaResetAtMs: reset,
+      },
+      {
+        eventId: "e4",
+        tsMs: t0 + 30_000,
+        model: "m1",
+        apiCostUsd: 30,
+        totalTokens: 3000,
+        failed: false,
+        quotaUsedPct: 30,
+        quotaResetAtMs: reset,
+      },
     ];
     const full = attributeAccountEvents(evs, [], { weights, costPerWeekAt: () => 50, ignored: false });
     const part1 = attributeAccountEventsWithState(evs.slice(0, 2), [], {
@@ -1359,8 +1906,12 @@ describe("end-to-end subscription sync, board and CLI", () => {
     }
 
     const wA = new Map([["claude\0max20", weights]]);
-    const wSmallDrift = new Map([["claude\0max20", { baselineRate: 0.000505, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.21]]) }]]);
-    const wLargeDrift = new Map([["claude\0max20", { baselineRate: 0.0006, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.2]]) }]]);
+    const wSmallDrift = new Map([
+      ["claude\0max20", { baselineRate: 0.000505, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.21]]) }],
+    ]);
+    const wLargeDrift = new Map([
+      ["claude\0max20", { baselineRate: 0.0006, tokenBaselineRate: 0, multipliers: new Map([["m1", 1.2]]) }],
+    ]);
     expect(weightsWithinTolerance(wA, wSmallDrift, 0.02)).toBe(true);
     expect(weightsWithinTolerance(wA, wLargeDrift, 0.02)).toBe(false);
   });
@@ -1391,11 +1942,31 @@ describe("end-to-end subscription sync, board and CLI", () => {
 
     await insertEvents(db.sql, [
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date("2026-12-10T10:00:00Z"), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "cancel-test@example.com", usage, responseHeaders: hdr(0.10, resetBefore) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date("2026-12-10T10:00:00Z"),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "cancel-test@example.com",
+            usage,
+            responseHeaders: hdr(0.1, resetBefore),
+          }),
+        )!,
         event_id: "cancel-hist-1",
       },
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date("2026-12-10T10:05:00Z"), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "cancel-test@example.com", usage, responseHeaders: hdr(0.20, resetBefore) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date("2026-12-10T10:05:00Z"),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "cancel-test@example.com",
+            usage,
+            responseHeaders: hdr(0.2, resetBefore),
+          }),
+        )!,
         event_id: "cancel-hist-2",
       },
     ]);
@@ -1418,14 +1989,27 @@ describe("end-to-end subscription sync, board and CLI", () => {
     // A stray event after Dec 15 00:00Z must be priced at $0, while historical events stay identical.
     await insertEvents(db.sql, [
       {
-        ...normalizeRecord(usageRecord({ kind: "claude", at: new Date("2026-12-15T01:00:00Z"), apiKey: KEY_ADA, model: "claude-opus-5-5", source: "cancel-test@example.com", usage, responseHeaders: hdr(0.25, resetBefore) }))!,
+        ...normalizeRecord(
+          usageRecord({
+            kind: "claude",
+            at: new Date("2026-12-15T01:00:00Z"),
+            apiKey: KEY_ADA,
+            model: "claude-opus-5-5",
+            source: "cancel-test@example.com",
+            usage,
+            responseHeaders: hdr(0.25, resetBefore),
+          }),
+        )!,
         event_id: "cancel-post-1",
       },
     ]);
     await recomputeSubscriptionCosts(db.sql);
     const afterRows = await db.sql<{ event_id: string; sub_cost_usd: number }[]>`
       select event_id, sub_cost_usd::float8 as sub_cost_usd from events where event_id in ('cancel-hist-1', 'cancel-hist-2', 'cancel-post-1') order by event_id`;
-    expect(afterRows.find((r) => r.event_id === "cancel-hist-2")!.sub_cost_usd).toBeCloseTo(beforeRows[1]!.sub_cost_usd, 10);
+    expect(afterRows.find((r) => r.event_id === "cancel-hist-2")!.sub_cost_usd).toBeCloseTo(
+      beforeRows[1]!.sub_cost_usd,
+      10,
+    );
     expect(afterRows.find((r) => r.event_id === "cancel-post-1")!.sub_cost_usd).toBe(0);
   });
 
@@ -1466,7 +2050,13 @@ describe("end-to-end subscription sync, board and CLI", () => {
           email: "unmanaged@example.com",
           subscription_ends_at: "2026-12-20T00:00:00.000Z",
         },
-        { id: "config-key", name: "config-key", provider: "claude", email: "edu.appdev@example.com", runtime_only: true },
+        {
+          id: "config-key",
+          name: "config-key",
+          provider: "claude",
+          email: "edu.appdev@example.com",
+          runtime_only: true,
+        },
       ];
 
       // 1. Targeted CLI sync (`onlyAccounts`) touches ONLY edu.appdev, never other-cancelled or unmanaged.

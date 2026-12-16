@@ -40,14 +40,28 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   }
 }
 
-function Reports({ board, url, compact, plan }: { plan: QuotaPlanState; board: Board; url: UrlState; compact: boolean }) {
+function Reports({
+  board,
+  url,
+  compact,
+  plan,
+}: {
+  plan: QuotaPlanState;
+  board: Board;
+  url: UrlState;
+  compact: boolean;
+}) {
   if (url.view === "awards") return <Cabinet board={board} section={url.awards} />;
   if (url.view === "usage") return <Usage plan={plan} board={board} section={url.usage} />;
   if (url.view === "spending") return <Spending board={board} section={url.spending} />;
   if (!board.totals.requests) {
     return (
       <>
-        {!board.lastEventAt && !board.providers ? <DayOne board={board} /> : <QuietRange range={board.range} providers={board.providers} />}
+        {!board.lastEventAt && !board.providers ? (
+          <DayOne board={board} />
+        ) : (
+          <QuietRange range={board.range} providers={board.providers} />
+        )}
         <Standings board={board} compact={compact} />
       </>
     );
@@ -103,7 +117,11 @@ export function App() {
       document.title = parts.join(" · ");
       return;
     }
-    const parts = [url.view === "board" && leader ? `#1 ${leader}` : VIEWS[url.view], providerTitle, "Slopboard"].filter(Boolean);
+    const parts = [
+      url.view === "board" && leader ? `#1 ${leader}` : VIEWS[url.view],
+      providerTitle,
+      "Slopboard",
+    ].filter(Boolean);
     document.title = parts.join(" · ");
   }, [onPersonPage, detail, url.personId, url.view, leader, providerTitle]);
 
@@ -140,7 +158,10 @@ export function App() {
             <PersonPage section={url.profile} detail={detail} requestedMonth={url.month} switching={personSwitching} />
           </Guard>
         ) : !onPersonPage && board ? (
-          <main className={`board view-${url.view}${compact && url.view === "board" ? " compact" : ""}`} aria-busy={boardSwitching}>
+          <main
+            className={`board view-${url.view}${compact && url.view === "board" ? " compact" : ""}`}
+            aria-busy={boardSwitching}
+          >
             {toolbar}
             {url.view === "board" && !compact && (
               <Guard>

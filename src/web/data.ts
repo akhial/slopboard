@@ -155,7 +155,19 @@ export function parseUrl(pathname: string, search: string): UrlState {
   const awards = view === "awards" && q.get("awards") === "records" ? "records" : null;
   const tab = personId ? q.get("profile") : null;
   const profile = tab === "models" || tab === "activity" || tab === "history" ? tab : null;
-  return { view, usage, spending, awards, profile, personId, month, range, providers, mock, scenario: mock ? parseScenario(q.get("scenario")) : "normal" };
+  return {
+    view,
+    usage,
+    spending,
+    awards,
+    profile,
+    personId,
+    month,
+    range,
+    providers,
+    mock,
+    scenario: mock ? parseScenario(q.get("scenario")) : "normal",
+  };
 }
 
 /** A link to the same page (or another route when `personId` is patched) with selected state changed. */
@@ -229,7 +241,8 @@ export function boardHref(): string {
 
 /** Client-side click handler for internal `<a>` navigation links. */
 export function go(event: MouseEvent<HTMLAnchorElement>): void {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+    return;
   const href = event.currentTarget.getAttribute("href");
   if (!href) return;
   event.preventDefault();
@@ -252,7 +265,9 @@ export function navigate(href: string): void {
   const previous = new URL(location.href);
   history.pushState(null, "", href);
   const params = new URLSearchParams(location.search);
-  const newSection = ["view", "usage", "awards", "profile"].some((key) => previous.searchParams.get(key) !== params.get(key));
+  const newSection = ["view", "usage", "awards", "profile"].some(
+    (key) => previous.searchParams.get(key) !== params.get(key),
+  );
   if (location.pathname !== previous.pathname || newSection) {
     window.scrollTo({ top: 0, behavior: "instant" });
   }
@@ -271,7 +286,14 @@ export function useUrlState(): UrlState {
 function looksLikeBoard(value: unknown): value is Board {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
-  return Array.isArray(v.people) && Array.isArray(v.models) && typeof v.totals === "object" && v.totals !== null && typeof v.timeline === "object" && v.timeline !== null;
+  return (
+    Array.isArray(v.people) &&
+    Array.isArray(v.models) &&
+    typeof v.totals === "object" &&
+    v.totals !== null &&
+    typeof v.timeline === "object" &&
+    v.timeline !== null
+  );
 }
 
 async function fetchBoard(range: RangeKey, providers: readonly string[] | null, signal: AbortSignal): Promise<Board> {
@@ -279,7 +301,11 @@ async function fetchBoard(range: RangeKey, providers: readonly string[] | null, 
   if (providers && providers.length > 0) params.set("providers", providers.join(","));
   let res: Response;
   try {
-    res = await fetch(`${BOARD_PATH}?${params.toString()}`, { signal, headers: { accept: "application/json" }, cache: "no-store" });
+    res = await fetch(`${BOARD_PATH}?${params.toString()}`, {
+      signal,
+      headers: { accept: "application/json" },
+      cache: "no-store",
+    });
   } catch (err) {
     if (signal.aborted) throw err;
     throw new Error("No answer from the server. Check that it's running and you're on the right network.");
@@ -291,7 +317,10 @@ async function fetchBoard(range: RangeKey, providers: readonly string[] | null, 
     // Handled below: a non-JSON body is an error either way.
   }
   if (!res.ok) {
-    const message = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : res.statusText || "no details";
+    const message =
+      body && typeof body === "object" && "error" in body && typeof body.error === "string"
+        ? body.error
+        : res.statusText || "no details";
     throw new Error(`${res.status}: ${message}`);
   }
   if (!looksLikeBoard(body)) throw new Error("The server replied, just not with a board.");
@@ -337,7 +366,10 @@ async function fetchPersonDetail(
     // Non-JSON body handled below.
   }
   if (!res.ok) {
-    const message = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : res.statusText || "no details";
+    const message =
+      body && typeof body === "object" && "error" in body && typeof body.error === "string"
+        ? body.error
+        : res.statusText || "no details";
     throw new Error(`${res.status}: ${message}`);
   }
   if (!looksLikePersonDetail(body)) throw new Error("The server replied, just not with a user report.");
@@ -372,7 +404,13 @@ export interface PersonState {
  * the page, and a failed refresh leaves the last good board in place.
  */
 export function useBoard(url: UrlState): BoardState {
-  const [state, setState] = useState<Omit<BoardState, "refresh">>({ board: null, error: null, loading: true, fetchedAt: null, nextAt: null });
+  const [state, setState] = useState<Omit<BoardState, "refresh">>({
+    board: null,
+    error: null,
+    loading: true,
+    fetchedAt: null,
+    nextAt: null,
+  });
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((n) => n + 1), []);
   const providersKey = url.providers ? url.providers.join(",") : "";
@@ -381,6 +419,7 @@ export function useBoard(url: UrlState): BoardState {
 
   const active = url.personId === null;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: providersKey stabilizes url.providers and tick triggers manual refreshes
   useEffect(() => {
     if (!active) return;
     if (lastSource.current !== source) {
@@ -422,7 +461,11 @@ export function useBoard(url: UrlState): BoardState {
         schedule(REFRESH_MS);
       } catch (err) {
         if (controller.signal.aborted) return;
-        const message = attempt.signal.aborted ? "The server timed out before answering." : err instanceof Error ? err.message : String(err);
+        const message = attempt.signal.aborted
+          ? "The server timed out before answering."
+          : err instanceof Error
+            ? err.message
+            : String(err);
         setState((s) => ({ ...s, error: message, loading: false }));
         schedule(RETRY_MS);
       } finally {
@@ -466,6 +509,7 @@ export function usePersonDetail(url: UrlState): PersonState {
   const identity = `${source}:${url.personId ?? ""}`;
   const lastIdentity = useRef(identity);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: providersKey stabilizes url.providers and tick triggers manual refreshes
   useEffect(() => {
     const personId = url.personId;
     if (!personId) return;

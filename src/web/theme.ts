@@ -18,7 +18,8 @@ function stored(): ThemeChoice {
 export function applyTheme(choice: ThemeChoice = stored()): void {
   document.documentElement.dataset.theme = choice;
   const lightColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"][media]');
-  if (lightColor) lightColor.media = choice === "system" ? "(prefers-color-scheme: light)" : choice === "light" ? "all" : "not all";
+  if (lightColor)
+    lightColor.media = choice === "system" ? "(prefers-color-scheme: light)" : choice === "light" ? "all" : "not all";
 }
 
 export function useTheme(): [ThemeChoice, (choice: ThemeChoice) => void] {

@@ -16,7 +16,12 @@ export class FakeProxy {
   /** null: the config has no access.api-keys node. */
   apiKeys: string[] | null = [];
   /** Quota history served at GET /v8/management/quota/history. Null returns 404. */
-  quotaHistory: QuotaHistoryResponse | null = { enabled: false, now: Date.now(), poll_interval_seconds: 600, accounts: [] };
+  quotaHistory: QuotaHistoryResponse | null = {
+    enabled: false,
+    now: Date.now(),
+    poll_interval_seconds: 600,
+    accounts: [],
+  };
   /** Credentials served at GET /v8/management/credentials. */
   credentials: ProxyCredential[] = [];
   /** Every PATCH sent to /v8/management/credentials/fields. */

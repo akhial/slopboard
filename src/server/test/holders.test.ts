@@ -14,7 +14,13 @@ import type { AccountSummary } from "../subscriptions.ts";
 const HOLDERS: HolderRow[] = [
   { id: "memo", name: "Memo", isRemainder: false, note: null, createdAt: "2026-10-01T00:00:00.000Z" },
   { id: "taalimup", name: "TaalimUP", isRemainder: false, note: null, createdAt: "2026-10-01T00:00:00.000Z" },
-  { id: "speed-transfer", name: "Speed Transfer", isRemainder: false, note: null, createdAt: "2026-10-01T00:00:00.000Z" },
+  {
+    id: "speed-transfer",
+    name: "Speed Transfer",
+    isRemainder: false,
+    note: null,
+    createdAt: "2026-10-01T00:00:00.000Z",
+  },
   { id: "wizuit", name: "Wizuit", isRemainder: true, note: "Company remainder", createdAt: "2026-10-01T00:00:00.000Z" },
 ];
 

@@ -39,7 +39,17 @@ beforeAll(async () => {
     maxPending: 1000,
     log: () => {},
   });
-  const base = { sql: db.sql, index, boardTz: "Europe/Berlin", host: "127.0.0.1", port: 0, sqlTimeoutMs: 2000, sqlMaxRows: 3, sqlMaxBytes: 100_000, healthCacheMs: 0 };
+  const base = {
+    sql: db.sql,
+    index,
+    boardTz: "Europe/Berlin",
+    host: "127.0.0.1",
+    port: 0,
+    sqlTimeoutMs: 2000,
+    sqlMaxRows: 3,
+    sqlMaxBytes: 100_000,
+    healthCacheMs: 0,
+  };
   server = startServer({ ...base, roUrl: db.roUrl, collector, boardCacheMs: 60_000 });
   withoutSql = startServer({ ...base, roUrl: null, collector: null, boardCacheMs: 0 });
 }, SETUP_TIMEOUT);
@@ -53,7 +63,10 @@ afterAll(async () => {
 
 const get = (path: string, from = server) => fetch(new URL(path, from.url));
 const postSql = (body: unknown, from = server) =>
-  fetch(new URL("/api/sql", from.url), { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
+  fetch(new URL("/api/sql", from.url), {
+    method: "POST",
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
 
 describe("http", () => {
   test("health before and after the first poll", async () => {
@@ -63,7 +76,13 @@ describe("http", () => {
 
     proxy.queue.push(
       ...Array.from({ length: 4 }, (_, i) =>
-        usageRecord({ kind: "claude", at: new Date(Date.now() - i * 1000), apiKey: KEY, model: "claude-sonnet-5-5", usage: { input: 10, cacheRead: 80, cacheWrite: 5, answer: 5, reasoning: 0 } }),
+        usageRecord({
+          kind: "claude",
+          at: new Date(Date.now() - i * 1000),
+          apiKey: KEY,
+          model: "claude-sonnet-5-5",
+          usage: { input: 10, cacheRead: 80, cacheWrite: 5, answer: 5, reasoning: 0 },
+        }),
       ),
     );
     await collector.tick();
@@ -72,7 +91,10 @@ describe("http", () => {
     expect(res.status).toBe(200);
     expect((await res.json()) as Health).toMatchObject({ ok: true, db: true, events: 4 });
     // Without a collector there is nothing to wait for.
-    expect((await (await get("/api/health", withoutSql)).json()) as Health).toMatchObject({ ok: true, collectorLagSeconds: null });
+    expect((await (await get("/api/health", withoutSql)).json()) as Health).toMatchObject({
+      ok: true,
+      collectorLagSeconds: null,
+    });
   });
 
   test("the board is served for every range and matches the contract", async () => {
@@ -138,7 +160,12 @@ describe("http", () => {
   test("POST /api/sql runs read-only queries", async () => {
     const res = await postSql({ sql: "select person_id, count(*)::int as n from events_v group by 1" });
     expect(res.status).toBe(200);
-    expect((await res.json()) as SqlResult).toMatchObject({ columns: ["person_id", "n"], rows: [["ada", 4]], rowCount: 1, truncated: false });
+    expect((await res.json()) as SqlResult).toMatchObject({
+      columns: ["person_id", "n"],
+      rows: [["ada", 4]],
+      rowCount: 1,
+      truncated: false,
+    });
 
     const capped = (await (await postSql({ sql: "select event_id from events" })).json()) as SqlResult;
     expect(capped).toMatchObject({ rowCount: 3, truncated: true });
@@ -158,8 +185,14 @@ describe("http", () => {
     expect((await db.sql`select count(*) as n from events`)[0]!.n).toBe("4");
 
     // Nothing one request does to its session is there for the next one.
-    await postSql({ sql: "select set_config('standard_conforming_strings', 'off', false), set_config('statement_timeout', '0', false)" });
-    const after = (await (await postSql({ sql: "select current_setting('standard_conforming_strings'), current_setting('statement_timeout')" })).json()) as SqlResult;
+    await postSql({
+      sql: "select set_config('standard_conforming_strings', 'off', false), set_config('statement_timeout', '0', false)",
+    });
+    const after = (await (
+      await postSql({
+        sql: "select current_setting('standard_conforming_strings'), current_setting('statement_timeout')",
+      })
+    ).json()) as SqlResult;
     expect(after.rows).toEqual([["on", "2s"]]);
     // A result too large for the byte budget is cut short, not sent.
     const big = await postSql({ sql: "select repeat('x', 5000000) as big" });

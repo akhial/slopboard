@@ -95,11 +95,11 @@
 .u-plan-date {
   justify-items: end;
   text-align: right;
-  font: 780 1.05rem/1.2 var(--display);
+  font: 780 1.05rem / 1.2 var(--display);
   letter-spacing: -0.035em;
 }
 .u-plan-date span {
-  font: 700 0.67rem/1.2 var(--font);
+  font: 700 0.67rem / 1.2 var(--font);
   letter-spacing: 0.06em;
   color: var(--muted);
   text-transform: uppercase;
@@ -125,7 +125,7 @@
 }
 .u-plan-task > strong,
 .u-plan-task h3 {
-  font: 740 1.05rem/1.25 var(--display);
+  font: 740 1.05rem / 1.25 var(--display);
   letter-spacing: -0.025em;
 }
 .u-plan-account {
@@ -215,7 +215,7 @@
   font-size: inherit;
 }
 .u-burn-rate b {
-  font: 800 clamp(1.18rem, 2.1cqw, 1.55rem)/1.1 var(--display);
+  font: 800 clamp(1.18rem, 2.1cqw, 1.55rem) / 1.1 var(--display);
   letter-spacing: -0.045em;
 }
 .u-burn > .u-plan-hint {
@@ -253,7 +253,7 @@
     grid-area: 1 / 2 / 2 / 3;
     display: flex;
     align-items: baseline;
-    font: 700 0.72rem/1.2 var(--font);
+    font: 700 0.72rem / 1.2 var(--font);
     text-transform: uppercase;
     text-align: left;
     color: var(--muted);

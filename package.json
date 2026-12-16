@@ -5,10 +5,14 @@
   "scripts": {
     "start": "bun run src/server/main.ts",
     "dev": "bun --hot run src/server/main.ts",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/bun": "latest",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

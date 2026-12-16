@@ -10,20 +10,25 @@ function Plan({ board }: { board: Board }) {
   return <QuotaPlan board={board} plan={plan} />;
 }
 
+function Report({ board }: { board: Board }) {
+  return <Usage board={board} section="quota" plan={useQuotaPlan(board)} />;
+}
+
 test("empty quota plans add no markup", () => {
   expect(renderToStaticMarkup(<Plan board={mockBoard("7d", "empty")} />)).toBe("");
 });
 
 test("weekly quota leads the report, with a shortcut to the chronological schedule", () => {
   const board = mockBoard("7d");
-  function Report() {
-    return <Usage board={board} section="quota" plan={useQuotaPlan(board)} />;
-  }
   // Usage constructs its tab links from the current URL.
   const location = Object.getOwnPropertyDescriptor(globalThis, "location");
-  if (!location) Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://example.org/?view=usage") });
+  if (!location)
+    Object.defineProperty(globalThis, "location", {
+      configurable: true,
+      value: new URL("https://example.org/?view=usage"),
+    });
   try {
-    const html = renderToStaticMarkup(<Report />);
+    const html = renderToStaticMarkup(<Report board={board} />);
     expect(html).toContain('href="#quota-schedule"');
     expect(html).toContain("1 due now");
     expect(html).toContain("Filter schedule");
@@ -39,7 +44,16 @@ test("weekly quota leads the report, with a shortcut to the chronological schedu
 test("quota plans show the action, timing and estimated token targets", () => {
   const board = mockBoard("7d");
   const html = renderToStaticMarkup(<Plan board={board} />);
-  for (const label of ["Cancel", "Today", "Resubscribe", "Upcoming", "5.50B tokens", "8.3%/h", "+2.15B at risk", "$17.71 at risk"]) {
+  for (const label of [
+    "Cancel",
+    "Today",
+    "Resubscribe",
+    "Upcoming",
+    "5.50B tokens",
+    "8.3%/h",
+    "+2.15B at risk",
+    "$17.71 at risk",
+  ]) {
     expect(html).toContain(label);
   }
   expect(html).not.toContain("458M/h");
@@ -66,22 +80,24 @@ test("5h-capped sprints distinguish yellow at-risk quota from red unburnable los
   const board = mockBoard("7d");
   board.reminders = [];
   // Achievable 5h-limited sprint: shows 5h cap and yellow at-risk bar without a red lost segment.
-  board.burnSprints = [{
-    ...board.burnSprints[0]!,
-    provider: "antigravity",
-    quotaPct: 100,
-    runwayHours: 32.5,
-    requiredPctPerHour: 3.1,
-    backlogPct: 71,
-    requiredTokens: 4_460_000_000,
-    backlogTokens: 3_180_000_000,
-    atRiskUsd: 32.83,
-    sessionCapPctPerHour: 4.9,
-    maxBurnablePct: 100,
-    lostPct: 0,
-    lostTokens: null,
-    lostUsd: 0,
-  }];
+  board.burnSprints = [
+    {
+      ...board.burnSprints[0]!,
+      provider: "antigravity",
+      quotaPct: 100,
+      runwayHours: 32.5,
+      requiredPctPerHour: 3.1,
+      backlogPct: 71,
+      requiredTokens: 4_460_000_000,
+      backlogTokens: 3_180_000_000,
+      atRiskUsd: 32.83,
+      sessionCapPctPerHour: 4.9,
+      maxBurnablePct: 100,
+      lostPct: 0,
+      lostTokens: null,
+      lostUsd: 0,
+    },
+  ];
   const achievable = renderToStaticMarkup(<Plan board={board} />);
   expect(achievable).toContain("u-burn-seg-risk");
   expect(achievable).not.toContain("u-burn-seg-lost");
@@ -89,21 +105,23 @@ test("5h-capped sprints distinguish yellow at-risk quota from red unburnable los
   expect(achievable).not.toContain("lost");
 
   // Unachievable 12h sprint: 27% cannot fit in 3x5h windows -> yellow at-risk + red lost segments.
-  board.burnSprints = [{
-    ...board.burnSprints[0]!,
-    quotaPct: 100,
-    runwayHours: 12,
-    requiredPctPerHour: 8.3,
-    backlogPct: 89,
-    requiredTokens: 4_460_000_000,
-    backlogTokens: 3_970_000_000,
-    atRiskUsd: 28.5,
-    sessionCapPctPerHour: 4.9,
-    maxBurnablePct: 73,
-    lostPct: 27,
-    lostTokens: 1_204_000_000,
-    lostUsd: 12.42,
-  }];
+  board.burnSprints = [
+    {
+      ...board.burnSprints[0]!,
+      quotaPct: 100,
+      runwayHours: 12,
+      requiredPctPerHour: 8.3,
+      backlogPct: 89,
+      requiredTokens: 4_460_000_000,
+      backlogTokens: 3_970_000_000,
+      atRiskUsd: 28.5,
+      sessionCapPctPerHour: 4.9,
+      maxBurnablePct: 73,
+      lostPct: 27,
+      lostTokens: 1_204_000_000,
+      lostUsd: 12.42,
+    },
+  ];
   const capped = renderToStaticMarkup(<Plan board={board} />);
   expect(capped).toContain("u-burn-seg-normal");
   expect(capped).toContain("u-burn-seg-risk");
@@ -119,14 +137,16 @@ test("reminder-only schedules keep the UTC due date, timing hint and hold instru
   const board = mockBoard("7d");
   board.timezone = "America/Los_Angeles";
   board.burnSprints = [];
-  board.reminders = [{
-    ...board.reminders[0]!,
-    dueDate: "2026-12-15",
-    action: "uncancel",
-    timingHint: "before Tue 21:00Z",
-    endsDate: "2026-12-18",
-    detail: "uncancel now → hold to 2027-01-18 · 5 resets ($40.00/reset)",
-  }];
+  board.reminders = [
+    {
+      ...board.reminders[0]!,
+      dueDate: "2026-12-15",
+      action: "uncancel",
+      timingHint: "before Tue 21:00Z",
+      endsDate: "2026-12-18",
+      detail: "uncancel now → hold to 2027-01-18 · 5 resets ($40.00/reset)",
+    },
+  ];
   const html = renderToStaticMarkup(<Plan board={board} />);
   for (const label of ["15 Dec", "Keep active", "before Tue 21:00Z", "18 Jan", "5 resets ($40.00/reset)"]) {
     expect(html).toContain(label);
@@ -138,17 +158,19 @@ test("active sprints show quota pace without token estimates and local dates acr
   const board = mockBoard("7d");
   board.timezone = "Africa/Algiers";
   board.reminders = [];
-  board.burnSprints = [{
-    ...board.burnSprints[0]!,
-    startAt: "2026-12-15T22:00:00Z",
-    endAt: "2026-12-15T23:30:00Z",
-    kind: "reset-overflow",
-    activeNow: true,
-    requiredTokens: null,
-    requiredTokensPerHour: null,
-    backlogTokens: null,
-    cutoffHint: "Renewal is later",
-  }];
+  board.burnSprints = [
+    {
+      ...board.burnSprints[0]!,
+      startAt: "2026-12-15T22:00:00Z",
+      endAt: "2026-12-15T23:30:00Z",
+      kind: "reset-overflow",
+      activeNow: true,
+      requiredTokens: null,
+      requiredTokensPerHour: null,
+      backlogTokens: null,
+      cutoffHint: "Renewal is later",
+    },
+  ];
   const html = renderToStaticMarkup(<Plan board={board} />);
   expect(html).toContain("Active now");
   expect(html).toContain("Burn before reset");

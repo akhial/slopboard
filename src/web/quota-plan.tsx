@@ -178,13 +178,17 @@ export function QuotaPlan({ board, plan }: { board: Board; plan: QuotaPlanState 
         <span className="u-caption">Next 30 days · {clock.timezone}</span>
         {plan.canFilter && (
           <div className="u-mode" role="group" aria-label="Filter schedule">
-            <button aria-pressed={plan.filter === "all"} onClick={() => plan.setFilter("all")}>
+            <button type="button" aria-pressed={plan.filter === "all"} onClick={() => plan.setFilter("all")}>
               All <span>{plan.total}</span>
             </button>
-            <button aria-pressed={plan.filter === "reminders"} onClick={() => plan.setFilter("reminders")}>
+            <button
+              type="button"
+              aria-pressed={plan.filter === "reminders"}
+              onClick={() => plan.setFilter("reminders")}
+            >
               Reminders <span>{plan.reminders.length}</span>
             </button>
-            <button aria-pressed={plan.filter === "burn"} onClick={() => plan.setFilter("burn")}>
+            <button type="button" aria-pressed={plan.filter === "burn"} onClick={() => plan.setFilter("burn")}>
               Token burn <span>{board.burnSprints.length}</span>
             </button>
           </div>
@@ -195,7 +199,11 @@ export function QuotaPlan({ board, plan }: { board: Board; plan: QuotaPlanState 
           "dueDate" in event ? (
             <Reminder key={event.id} reminder={event} />
           ) : (
-            <Sprint key={`${event.provider}:${event.account}:${event.kind}:${event.endAt}`} sprint={event} clock={clock} />
+            <Sprint
+              key={`${event.provider}:${event.account}:${event.kind}:${event.endAt}`}
+              sprint={event}
+              clock={clock}
+            />
           ),
         )}
       </ol>

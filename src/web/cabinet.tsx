@@ -50,8 +50,15 @@ function Cup() {
       <path fill="url(#cup-base)" stroke="#706044" d="M81 130H139L147 157Q110 162 73 157Z" />
       <path fill="url(#cup-gold)" d="M72 155Q110 160 148 155V160Q110 165 72 160ZM80 127H140V133Q110 137 80 133Z" />
       <path fill="url(#cup-edge)" d="M88 137Q110 140 132 137L134 153Q110 156 86 153Z" />
-      <path fill="#542b09" d="M102 141H107L105 146H100ZM110 141H115L113 146H108ZM105 146H110L108 151H103ZM113 146H118L116 151H111Z" />
-      <path fill="url(#cup-gold)" stroke="#eead31" d="M94 96L100 105Q104 122 82 125V129Q110 132 138 129V125Q116 122 120 105L126 96Z" />
+      <path
+        fill="#542b09"
+        d="M102 141H107L105 146H100ZM110 141H115L113 146H108ZM105 146H110L108 151H103ZM113 146H118L116 151H111Z"
+      />
+      <path
+        fill="url(#cup-gold)"
+        stroke="#eead31"
+        d="M94 96L100 105Q104 122 82 125V129Q110 132 138 129V125Q116 122 120 105L126 96Z"
+      />
       <ellipse fill="url(#cup-edge)" cx="110" cy="107" rx="14" ry="4" />
       <path fill="url(#cup-gold)" stroke="#ffce56" d="M63 30Q65 93 105 104H115Q155 93 157 30Z" />
       <path fill="#ffc535" opacity=".42" d="M67 55Q119 72 154 49Q146 84 126 96Q136 84 132 76Q109 83 73 69Z" />
@@ -88,12 +95,21 @@ function tally({ people, awards, records }: Board) {
       records: records.filter((record) => record.personId === person.id).length,
     }))
     .filter((r) => r.wins || r.seconds || r.records)
-    .sort((a, b) => b.wins - a.wins || b.seconds - a.seconds || b.records - a.records || a.person.name.localeCompare(b.person.name));
+    .sort(
+      (a, b) =>
+        b.wins - a.wins || b.seconds - a.seconds || b.records - a.records || a.person.name.localeCompare(b.person.name),
+    );
 }
 
 function Developer({ id, cast }: { id: string; cast: Cast }) {
   return (
-    <a className="cup-person" style={personStyle(id)} href={personHref(id)} onClick={go} title={`Open ${cast.name(id)}’s report`}>
+    <a
+      className="cup-person"
+      style={personStyle(id)}
+      href={personHref(id)}
+      onClick={go}
+      title={`Open ${cast.name(id)}’s report`}
+    >
       <i aria-hidden="true" />
       <span>{cast.name(id)}</span>
     </a>
@@ -200,7 +216,9 @@ export function Cabinet({ board, section }: { board: Board; section: UrlState["a
   const selected = medals.find((r) => r.person.id === filter)?.person;
   const claimed = board.awards.filter((a) => a.winnerId).length;
   const winners = medals.filter((r) => r.wins).length;
-  const awards = selected ? board.awards.filter((a) => a.winnerId === selected.id || a.runnerUpId === selected.id) : board.awards;
+  const awards = selected
+    ? board.awards.filter((a) => a.winnerId === selected.id || a.runnerUpId === selected.id)
+    : board.awards;
   const records = selected ? board.records.filter((r) => r.personId === selected.id) : board.records;
   const results = section === "records" ? records : awards;
 
@@ -284,25 +302,41 @@ export function Cabinet({ board, section }: { board: Board; section: UrlState["a
         </section>
         <section className="cup-results" aria-label="Results">
           <span role="status" className="sr-only">
-            {section === "records" ? "Records" : "Awards"} {selected && <>for {selected.name}</>} · {results.length} results
+            {section === "records" ? "Records" : "Awards"} {selected && <>for {selected.name}</>} · {results.length}{" "}
+            results
           </span>
           <header className="cup-controls">
             <nav aria-label="Result type">
               <a href={hrefFor({ awards: null })} onClick={go} aria-current={!section ? "page" : undefined}>
                 {selected ? "Podiums" : "Trophies"} <span>{awards.length}</span>
               </a>
-              <a href={hrefFor({ awards: "records" })} onClick={go} aria-current={section === "records" ? "page" : undefined}>
+              <a
+                href={hrefFor({ awards: "records" })}
+                onClick={go}
+                aria-current={section === "records" ? "page" : undefined}
+              >
                 Records <span>{records.length}</span>
               </a>
             </nav>
             {selected && (
-              <button type="button" className="cup-clear" onClick={() => setFilter(null)} aria-label={`Clear filter for ${selected.name}`}>
+              <button
+                type="button"
+                className="cup-clear"
+                onClick={() => setFilter(null)}
+                aria-label={`Clear filter for ${selected.name}`}
+              >
                 <span>{selected.name}</span>
                 <b>×</b>
               </button>
             )}
           </header>
-          <Results key={`${section}:${selected?.id}`} records={section === "records"} items={results} board={board} selected={selected} />
+          <Results
+            key={`${section}:${selected?.id}`}
+            records={section === "records"}
+            items={results}
+            board={board}
+            selected={selected}
+          />
         </section>
       </div>
     </div>

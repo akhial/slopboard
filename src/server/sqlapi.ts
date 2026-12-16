@@ -54,8 +54,8 @@ export function singleStatement(input: string): string {
       let depth = 1;
       i += 2;
       while (i < s.length && depth > 0) {
-        if (s[i] === "/" && s[i + 1] === "*") (depth++, (i += 2));
-        else if (s[i] === "*" && s[i + 1] === "/") (depth--, (i += 2));
+        if (s[i] === "/" && s[i + 1] === "*") depth++, (i += 2);
+        else if (s[i] === "*" && s[i + 1] === "/") depth--, (i += 2);
         else i++;
       }
       if (depth > 0) throw unterminated("comment");
@@ -264,7 +264,8 @@ export class SqlGate {
 
   async run<T>(task: () => Promise<T>): Promise<T> {
     if (this.active >= this.maxActive) {
-      if (this.waiting.length >= this.maxWaiting) throw new SqlRequestError("too many queries at once, try again shortly", 503);
+      if (this.waiting.length >= this.maxWaiting)
+        throw new SqlRequestError("too many queries at once, try again shortly", 503);
       await new Promise<void>((resolve) => this.waiting.push(resolve));
     } else {
       this.active++;

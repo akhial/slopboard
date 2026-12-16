@@ -21,10 +21,18 @@ beforeAll(async () => {
   // Running it again, as every boot does, is harmless.
   await ensureReadonlyRole(db.sql, db.roUrl, limits.timeoutMs);
   ro = connect(db.roUrl, 1);
-  const rows = Array.from({ length: 12 }, (_, i) =>
-    normalizeRecord(
-      usageRecord({ kind: "claude", at: new Date(Date.now() - i * 1000), apiKey: "sk-sql-test", model: "m", usage: { input: i, cacheRead: 0, cacheWrite: 0, answer: 1, reasoning: 0 } }),
-    )!,
+  const rows = Array.from(
+    { length: 12 },
+    (_, i) =>
+      normalizeRecord(
+        usageRecord({
+          kind: "claude",
+          at: new Date(Date.now() - i * 1000),
+          apiKey: "sk-sql-test",
+          model: "m",
+          usage: { input: i, cacheRead: 0, cacheWrite: 0, answer: 1, reasoning: 0 },
+        }),
+      )!,
   );
   await insertEvents(db.sql, rows);
 }, SETUP_TIMEOUT);
@@ -153,9 +161,16 @@ describe("POST /api/sql backend", () => {
     expect(view.rows).toEqual([["shared", "12"]]);
     const cte = await run("with t as (select 1 as x) select x from t; -- done");
     expect(cte.rows).toEqual([[1]]);
-    expect((await run("/* why */ values (1, 'a'), (2, 'b')")).rows).toEqual([[1, "a"], [2, "b"]]);
+    expect((await run("/* why */ values (1, 'a'), (2, 'b')")).rows).toEqual([
+      [1, "a"],
+      [2, "b"],
+    ]);
     expect((await run("table people")).columns).toEqual(["id", "name", "created_at"]);
-    for (const sql of ["explain select * from events", "EXPLAIN (analyze, costs off) select 1", "explain analyze verbose select 1"]) {
+    for (const sql of [
+      "explain select * from events",
+      "EXPLAIN (analyze, costs off) select 1",
+      "explain analyze verbose select 1",
+    ]) {
       const plan = await run(sql);
       expect(plan.columns).toEqual(["QUERY PLAN"]);
       expect(plan.rows.length).toBeGreaterThan(0);
@@ -211,14 +226,17 @@ describe("POST /api/sql backend", () => {
 describe("attacks on POST /api/sql", () => {
   const setting = async (name: string) => (await run(`select current_setting('${name}')`)).rows[0]![0];
   const roleSettings = async () =>
-    (await db.sql`
+    (
+      await db.sql`
       select coalesce(array_to_string(s.setconfig, ','), '') as config
       from pg_roles r left join pg_db_role_setting s on s.setrole = r.oid
       where r.rolname = ${roleRef()}
-      order by s.setdatabase`).map((r: Record<string, unknown>) => String(r.config));
+      order by s.setdatabase`
+    ).map((r: Record<string, unknown>) => String(r.config));
   const roleRef = () => roRole;
   const sessions = async () => {
-    const [row] = await db.sql`select count(*)::int as n from pg_stat_activity where usename = ${roRole} and pid <> pg_backend_pid()`;
+    const [row] =
+      await db.sql`select count(*)::int as n from pg_stat_activity where usename = ${roRole} and pid <> pg_backend_pid()`;
     return Number(row!.n);
   };
 
@@ -231,7 +249,9 @@ describe("attacks on POST /api/sql", () => {
     expect(await setting("client_encoding")).toBe("UTF8");
     await run("select set_config('statement_timeout', '0', false)");
     expect(await setting("statement_timeout")).toBe("1500ms");
-    await run("select set_config('search_path', 'pg_temp', false), set_config('default_transaction_read_only', 'off', false)");
+    await run(
+      "select set_config('search_path', 'pg_temp', false), set_config('default_transaction_read_only', 'off', false)",
+    );
     expect(await setting("search_path")).toBe('"$user", public');
     expect(await setting("default_transaction_read_only")).toBe("on");
     // The mechanism: no session is left behind to carry anything.
@@ -275,7 +295,9 @@ describe("attacks on POST /api/sql", () => {
         expect(error.status).toBe(400);
         expect(error.message).toMatch(/multiple commands|syntax error/);
       }
-      expect((await rejects("explain select 'a\\''; commit; create temp table pwned2 as select 1; --'")).status).toBe(400);
+      expect((await rejects("explain select 'a\\''; commit; create temp table pwned2 as select 1; --'")).status).toBe(
+        400,
+      );
     } finally {
       // Every boot puts the role back in order.
       await ensureReadonlyRole(db.sql, db.roUrl, limits.timeoutMs);
@@ -341,9 +363,9 @@ describe("attacks on POST /api/sql", () => {
       await rejects(sql);
     }
     // Even with a session of its own and a read-write transaction, the role may not.
-    await expect(ro.begin("read write", async (tx) => await tx.unsafe("create temp table junk (a int)"))).rejects.toThrow(
-      /permission denied/,
-    );
+    await expect(
+      ro.begin("read write", async (tx) => await tx.unsafe("create temp table junk (a int)")),
+    ).rejects.toThrow(/permission denied/);
     const [priv] = await db.sql`select has_database_privilege(${roRole}, current_database(), 'TEMPORARY') as temp,
                                        has_database_privilege(${roRole}, current_database(), 'CREATE') as creates,
                                        has_schema_privilege(${roRole}, 'public', 'CREATE') as schema_create`;
@@ -360,7 +382,9 @@ describe("attacks on POST /api/sql", () => {
       "create table sneaky (a int)",
       "drop view events_v",
     ]) {
-      await expect(ro.begin("read write", async (tx) => await tx.unsafe(sql))).rejects.toThrow(/permission denied|must be owner/);
+      await expect(ro.begin("read write", async (tx) => await tx.unsafe(sql))).rejects.toThrow(
+        /permission denied|must be owner/,
+      );
     }
     expect(await ro`select count(*) as n from events`).toHaveLength(1);
   });

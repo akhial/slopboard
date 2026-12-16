@@ -27,14 +27,14 @@
   display: flex;
   align-items: center;
   gap: 0.7rem;
-  font: 800 1.08rem/1 var(--display);
+  font: 800 1.08rem / 1 var(--display);
   margin-right: auto;
 }
 .standings .standings-sort,
 .standings .toggle-replay {
   position: relative;
   min-height: 1.95rem;
-  font: 650 0.79rem/1 var(--font);
+  font: 650 0.79rem / 1 var(--font);
   border-radius: 0.45rem;
   padding-inline: 0.65rem;
 }
@@ -108,7 +108,7 @@
 }
 .standings thead th {
   width: var(--extra);
-  font: 650 0.68rem/1 var(--font);
+  font: 650 0.68rem / 1 var(--font);
   letter-spacing: 0.045em;
   color: var(--muted);
   background: color-mix(in srgb, var(--card-2) 64%, var(--card));
@@ -168,7 +168,7 @@
 }
 .standings .driver td {
   height: var(--row);
-  font: 550 0.85rem/1.2 var(--mono);
+  font: 550 0.85rem / 1.2 var(--mono);
   letter-spacing: -0.025em;
 }
 .standings .rank,
@@ -184,7 +184,7 @@
 }
 .standings .place {
   flex: none;
-  font: 850 1.1rem/1.2 var(--display);
+  font: 850 1.1rem / 1.2 var(--display);
   width: 1.55rem;
   text-align: center;
   color: var(--fg);
@@ -201,7 +201,7 @@
   color: light-dark(#93531c, #e5a970);
 }
 .standings .move {
-  font: 720 0.66rem/1 var(--font);
+  font: 720 0.66rem / 1 var(--font);
 }
 .standings .move-new {
   font-size: 0.55rem;
@@ -233,7 +233,7 @@
 }
 .standings .driver-link small {
   color: var(--muted);
-  font: 500 0.73rem/1.3 var(--font);
+  font: 500 0.73rem / 1.3 var(--font);
   margin-top: 0.12rem;
 }
 .standings a:hover {
@@ -247,7 +247,7 @@
 }
 .standings .token-value {
   gap: 0.4rem;
-  font: 750 0.97rem/1.1 var(--display);
+  font: 750 0.97rem / 1.1 var(--display);
 }
 .standings .token-value small {
   color: var(--muted);

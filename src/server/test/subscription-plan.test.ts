@@ -293,21 +293,28 @@ describe("planProviderSubscriptions", () => {
     expect(plan.warnings.some((w) => w.includes("Feb 2027 is 28 days"))).toBe(true);
 
     // Burn sprints surface tight expiry cliffs (Thu Dec 17 memo 12h, Sat Dec 19 oubaye 17h, Mon Jan 4 achourouneselma 12h)
-    const memoSprint = plan.burnSprints.find((b) => b.source === "memo.adel.khial@gmail.com" && b.kind === "expiry-cliff");
+    const memoSprint = plan.burnSprints.find(
+      (b) => b.source === "memo.adel.khial@gmail.com" && b.kind === "expiry-cliff",
+    );
     expect(memoSprint).toBeDefined();
     expect(memoSprint!.runwayHours).toBe(12);
     expect(memoSprint!.severity).toBe("high");
     expect(memoSprint!.backlogPct).toBeGreaterThan(20);
     expect(memoSprint!.requiredPctPerHour).toBeCloseTo(8.3, 1);
 
-    const achSprint = plan.burnSprints.find((b) => b.source === "achourouneselma@gmail.com" && b.kind === "expiry-cliff");
+    const achSprint = plan.burnSprints.find(
+      (b) => b.source === "achourouneselma@gmail.com" && b.kind === "expiry-cliff",
+    );
     expect(achSprint).toBeDefined();
     expect(achSprint!.realAnchorRunwayHours).toBeGreaterThan(30);
   });
 
   test("projects plans into compact Board reminders and burnSprints with token burn estimates", () => {
     const curveWithTokens = buildDrainCurve(
-      Array.from({ length: 21 * 24 }, (_, i) => [2, 2, 2, 3, 4, 5, 6, 8, 9, 10, 8, 6, 4, 3, 3, 4, 6, 8, 9, 10, 7, 5, 3, 2][i % 24]!),
+      Array.from(
+        { length: 21 * 24 },
+        (_, i) => [2, 2, 2, 3, 4, 5, 6, 8, 9, 10, 8, 6, 4, 3, 3, 4, 6, 8, 9, 10, 7, 5, 3, 2][i % 24]!,
+      ),
       21,
       5_500_000_000,
     );
@@ -328,7 +335,9 @@ describe("planProviderSubscriptions", () => {
     expect(cancelNow!.costPerReset).toBeCloseTo(40.0, 1);
 
     // Passive "expires" events are excluded from operator reminders
-    expect(ops.reminders.every((r) => r.action === "cancel" || r.action === "resubscribe" || r.action === "uncancel")).toBe(true);
+    expect(
+      ops.reminders.every((r) => r.action === "cancel" || r.action === "resubscribe" || r.action === "uncancel"),
+    ).toBe(true);
 
     // Burn sprint includes required token burn derived from 5.5B tokens/quota-week
     const memoSprint = ops.burnSprints.find((b) => b.account === "memo.adel.khial@gmail.com");
@@ -532,7 +541,9 @@ describe("planProviderSubscriptions", () => {
     expect(tight.lostUsd).toBeGreaterThan(0);
     expect(tight.atRiskUsd).toBeGreaterThan(0);
 
-    const achievable = plan.burnSprints.find((b) => b.source === "achievable@example.com" && b.kind === "expiry-cliff")!;
+    const achievable = plan.burnSprints.find(
+      (b) => b.source === "achievable@example.com" && b.kind === "expiry-cliff",
+    )!;
     expect(achievable).toBeDefined();
     expect(achievable.sessionCapPctPerHour).toBe(4.8);
     expect(achievable.maxBurnablePct).toBe(100);

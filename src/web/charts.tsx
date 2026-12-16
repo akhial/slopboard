@@ -70,7 +70,8 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
   const filtered = selected.length !== people.length;
   const value = (id: string, i: number) => series[id]?.[i] ?? 0;
   const totals = buckets.map((_, i) => selected.reduce((sum, p) => sum + value(p.id, i), 0));
-  const teamTotal = active === null ? board.totals.tokens.total : people.reduce((sum, p) => sum + value(p.id, active), 0);
+  const teamTotal =
+    active === null ? board.totals.tokens.total : people.reduce((sum, p) => sum + value(p.id, active), 0);
   const visible = active === null ? selected.reduce((sum, p) => sum + p.tokens.total, 0) : (totals[active] ?? 0);
   const date = (iso: string) => (unit === "hour" ? clock.time(iso) : clock.date(iso));
   const focus = active !== null && buckets[active] ? date(buckets[active]) : null;
@@ -86,14 +87,20 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
   const x = (i: number) => left + (i + 0.5) * step;
   const y = (amount: number) => bottom - (amount / max) * (bottom - top);
   const labelEvery = Math.max(1, Math.ceil(((n <= 7 && unit === "day" ? 2.15 : 3.85) * rem) / step));
-  const label = (iso: string) => (unit === "hour" ? clock.time(iso) : n <= 7 ? clock.weekday(iso) : clock.date(iso).slice(4));
+  const label = (iso: string) =>
+    unit === "hour" ? clock.time(iso) : n <= 7 ? clock.weekday(iso) : clock.date(iso).slice(4);
   const path = totals.map((amount, i) => `${i ? "L" : "M"}${x(i)} ${y(amount)}`).join(" ");
-  const placeholder = !people.length ? "No tokens in this range." : !selected.length ? "Select a developer to show their traffic." : null;
+  const placeholder = !people.length
+    ? "No tokens in this range."
+    : !selected.length
+      ? "Select a developer to show their traffic."
+      : null;
   const pickAt = (event: PointerEvent<HTMLDivElement>) => {
     const dx = event.clientX - event.currentTarget.getBoundingClientRect().left;
     pick(Math.min(n - 1, Math.max(0, Math.floor((dx - left) / step))));
   };
-  const toggle = (id: string) => setHidden((ids) => (ids.includes(id) ? ids.filter((key) => key !== id) : [...ids, id]));
+  const toggle = (id: string) =>
+    setHidden((ids) => (ids.includes(id) ? ids.filter((key) => key !== id) : [...ids, id]));
 
   return (
     <section className="panel u-traffic">
@@ -142,7 +149,13 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
                       <text x={left - 0.55 * rem} y={y(max * proportion)} textAnchor="end" dominantBaseline="middle">
                         {compact(proportion * max)}
                       </text>
-                      <line x1={left} x2={right} y1={y(max * proportion)} y2={y(max * proportion)} className="u-gridline" />
+                      <line
+                        x1={left}
+                        x2={right}
+                        y1={y(max * proportion)}
+                        y2={y(max * proportion)}
+                        className="u-gridline"
+                      />
                     </g>
                   ))}
                   {!stacked && (
@@ -276,7 +289,12 @@ export function Heatmap({ board }: { board: Board }) {
         <h2>Activity by hour</h2>
         <span className="u-caption">Last 28 days · {board.timezone}</span>
       </div>
-      <div className="u-heat-grid" role="group" aria-label="Activity by weekday and hour. Use the arrow keys to inspect." {...handlers}>
+      <div
+        className="u-heat-grid"
+        role="group"
+        aria-label="Activity by weekday and hour. Use the arrow keys to inspect."
+        {...handlers}
+      >
         {hours.map(
           (h) =>
             h % 3 === 0 && (
@@ -301,7 +319,9 @@ export function Heatmap({ board }: { board: Board }) {
                 style={{
                   gridRow: d + 2,
                   gridColumn: hour + 2,
-                  background: tokens ? `color-mix(in oklab,var(--u-heat) ${12 + 88 * intensity}%,var(--card-2))` : undefined,
+                  background: tokens
+                    ? `color-mix(in oklab,var(--u-heat) ${12 + 88 * intensity}%,var(--card-2))`
+                    : undefined,
                 }}
                 onPointerMove={() => pick(index)}
                 onPointerDown={() => pick(index)}

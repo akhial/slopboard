@@ -10,7 +10,9 @@
   color: #fff;
   min-height: clamp(10rem, 23cqw, 19.5rem);
   border-radius: var(--r-l);
-  background: radial-gradient(ellipse 57% 150% at 43% 0%, #8c4130 0%, transparent 71%), linear-gradient(105deg, #231c21, #151419 60%);
+  background:
+    radial-gradient(ellipse 57% 150% at 43% 0%, #8c4130 0%, transparent 71%),
+    linear-gradient(105deg, #231c21, #151419 60%);
   box-shadow: 0 3px 9px #0001;
 }
 .leader::before {
@@ -82,7 +84,7 @@
   align-items: center;
   gap: 0.58rem;
   color: var(--gold);
-  font: 760 clamp(0.69rem, 1.1cqw, 0.88rem)/1 var(--display);
+  font: 760 clamp(0.69rem, 1.1cqw, 0.88rem) / 1 var(--display);
   text-transform: uppercase;
   letter-spacing: 0.13em;
   white-space: nowrap;
@@ -97,14 +99,14 @@
   height: 1.26em;
   transform: skew(-21deg);
   margin-left: 0.23rem;
-  background: repeating-conic-gradient(transparent 0 25%, currentColor 0 50%) 0 0/0.84em 0.84em;
+  background: repeating-conic-gradient(transparent 0 25%, currentColor 0 50%) 0 0 / 0.84em 0.84em;
   mask-image: linear-gradient(90deg, #000b, transparent);
 }
 .leader-name {
   display: flex;
   gap: 0.32rem;
   align-items: center;
-  font: 900 6.95cqw/0.99 var(--display);
+  font: 900 6.95cqw / 0.99 var(--display);
   min-height: 1em;
   font-stretch: 110%;
   text-transform: uppercase;
@@ -156,7 +158,7 @@
   color: #e4d8d7;
 }
 .leader-stats dd {
-  font: 780 clamp(1.1rem, 2.17cqw, 1.94rem)/1.13 var(--display);
+  font: 780 clamp(1.1rem, 2.17cqw, 1.94rem) / 1.13 var(--display);
   letter-spacing: -0.045em;
   display: flex;
   gap: 0.28rem;
@@ -239,7 +241,7 @@
   flex-wrap: wrap;
 }
 .team-total b {
-  font: 820 2.04rem/1.12 var(--display);
+  font: 820 2.04rem / 1.12 var(--display);
   letter-spacing: -0.055em;
 }
 .team-total > span {
@@ -281,7 +283,7 @@
 .summary-metrics b {
   display: block;
   margin-top: 0.26rem;
-  font: 750 1.18rem/1.15 var(--display);
+  font: 750 1.18rem / 1.15 var(--display);
   letter-spacing: -0.03em;
 }
 .summary-quota {
@@ -344,7 +346,7 @@
     padding-block: 1.2rem;
   }
 }
-@container dashboard (max-width:58rem) {
+@container dashboard (max-width: 58rem) {
   .race-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -379,12 +381,12 @@
   }
   .team-total b,
   .summary-metrics b {
-    font: 760 1.32rem/1.1 var(--display);
+    font: 760 1.32rem / 1.1 var(--display);
     letter-spacing: -0.035em;
     margin-top: 0.28rem;
   }
 }
-@container dashboard (max-width:43rem) {
+@container dashboard (max-width: 43rem) {
   .leader {
     min-height: 9rem;
   }
@@ -423,7 +425,7 @@
     bottom: 0.56rem;
   }
 }
-@container dashboard (max-width:33rem) {
+@container dashboard (max-width: 33rem) {
   .leader {
     min-height: 8.2rem;
     background: linear-gradient(120deg, #281f25, #7c3723);
@@ -506,7 +508,7 @@
     font-size: 1.14rem;
   }
 }
-@container dashboard (max-width:22rem) {
+@container dashboard (max-width: 22rem) {
   .leader-label i {
     display: none;
   }

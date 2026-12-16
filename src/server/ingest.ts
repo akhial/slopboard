@@ -199,7 +199,8 @@ const MIN_SECRET_LENGTH = 8;
 // still be recognised by how they are written when an upstream echoes the
 // request back in an error.
 const BEARER = /\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
-const KEY_HEADER = /((?:authorization|x-api-key|x-goog-api-key|api[-_]key)["']?\s*[:=]\s*["']?)(?!bearer\b|basic\b)[^\s"',;]{16,}/gi;
+const KEY_HEADER =
+  /((?:authorization|x-api-key|x-goog-api-key|api[-_]key)["']?\s*[:=]\s*["']?)(?!bearer\b|basic\b)[^\s"',;]{16,}/gi;
 
 /** Blanks out anything in an upstream error text that is written like a credential. */
 export function redactCredentials(text: string): string {
@@ -403,7 +404,10 @@ export async function insertEvents(sql: Db, rows: EventRow[]): Promise<number> {
     // insert `events` once (with `thread_id` already set, avoiding an immediate
     // second-pass `UPDATE events` on every newly ingested row).
     const existingIds = new Set<string>();
-    for (const chunk of chunks(unique.map((r) => r.event_id), 2000)) {
+    for (const chunk of chunks(
+      unique.map((r) => r.event_id),
+      2000,
+    )) {
       const found = await tx<{ event_id: string }[]>`
         select event_id from events where event_id = any(${chunk}::text[])`;
       for (const r of found) existingIds.add(r.event_id);
@@ -412,7 +416,10 @@ export async function insertEvents(sql: Db, rows: EventRow[]): Promise<number> {
     if (fresh.length === 0) return 0;
 
     // Resolve `sessions` and `thread_id` BEFORE inserting into `events`.
-    const sessions = new Map<string, { session_id: string; parent_session_id: string | null; thread_id: string; first_seen: string }>();
+    const sessions = new Map<
+      string,
+      { session_id: string; parent_session_id: string | null; thread_id: string; first_seen: string }
+    >();
     for (const r of fresh) {
       if (!r.session_id) continue;
       const seen = sessions.get(r.session_id);

@@ -60,7 +60,11 @@ const person = (b: Board, id: string): PersonRow => {
 
 beforeAll(async () => {
   db = await createTestDb("board");
-  prices = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(Bun.file(`${import.meta.dir}/fixtures/prices.json`)) });
+  prices = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(Bun.file(`${import.meta.dir}/fixtures/prices.json`)),
+  });
 }, SETUP_TIMEOUT);
 
 afterAll(async () => {
@@ -129,29 +133,98 @@ describe("board", () => {
     const doomed = randomUUID();
     await insertEvents(db.sql, [
       // Alice, today. A1: main conversation, with every kind of token.
-      row({ apiKey: KEY_ALICE, sessionId: S1, latencyMs: 9000, ttftMs: 1000, usage: { input: 1000, cacheRead: 8000, cacheWrite: 1000, cacheWrite1h: 400, answer: 500, reasoning: 500 } }),
+      row({
+        apiKey: KEY_ALICE,
+        sessionId: S1,
+        latencyMs: 9000,
+        ttftMs: 1000,
+        usage: { input: 1000, cacheRead: 8000, cacheWrite: 1000, cacheWrite1h: 400, answer: 500, reasoning: 500 },
+      }),
       // A2: a subagent of S1.
-      row({ apiKey: KEY_ALICE, sessionId: S1_SUB, parentSessionId: S1, at: new Date(today + 1), usage: { input: 2000, cacheRead: 0, cacheWrite: 0, answer: 1000, reasoning: 0 } }),
+      row({
+        apiKey: KEY_ALICE,
+        sessionId: S1_SUB,
+        parentSessionId: S1,
+        at: new Date(today + 1),
+        usage: { input: 2000, cacheRead: 0, cacheWrite: 0, answer: 1000, reasoning: 0 },
+      }),
       // A3: refused once, then served, on a model nobody has a price for.
-      row({ apiKey: KEY_ALICE, sessionId: S2, model: "mystery", requestId: retried, at: new Date(today + 2), failedStatus: 429 }),
-      row({ apiKey: KEY_ALICE, sessionId: S2, model: "mystery", requestId: retried, at: new Date(today + 3), usage: { input: 100, cacheRead: 0, cacheWrite: 0, answer: 100, reasoning: 0 } }),
+      row({
+        apiKey: KEY_ALICE,
+        sessionId: S2,
+        model: "mystery",
+        requestId: retried,
+        at: new Date(today + 2),
+        failedStatus: 429,
+      }),
+      row({
+        apiKey: KEY_ALICE,
+        sessionId: S2,
+        model: "mystery",
+        requestId: retried,
+        at: new Date(today + 3),
+        usage: { input: 100, cacheRead: 0, cacheWrite: 0, answer: 100, reasoning: 0 },
+      }),
       // A4: failed twice and gave up.
-      row({ apiKey: KEY_ALICE, sessionId: S2, model: "mystery", requestId: doomed, at: new Date(today + 4), failedStatus: 500 }),
-      row({ apiKey: KEY_ALICE, sessionId: S2, model: "mystery", requestId: doomed, at: new Date(today + 5), failedStatus: 500 }),
+      row({
+        apiKey: KEY_ALICE,
+        sessionId: S2,
+        model: "mystery",
+        requestId: doomed,
+        at: new Date(today + 4),
+        failedStatus: 500,
+      }),
+      row({
+        apiKey: KEY_ALICE,
+        sessionId: S2,
+        model: "mystery",
+        requestId: doomed,
+        at: new Date(today + 5),
+        failedStatus: 500,
+      }),
       // Bob, three days ago at 03:00 board time, asking for a thinking variant of an aliased model.
-      row({ apiKey: KEY_BOB, kind: "codex", model: "weird-model", alias: "weird-model(high)", sessionId: S3, at: new Date(threeDaysAgo3am), usage: { input: 5000, cacheRead: 0, cacheWrite: 0, answer: 2000, reasoning: 3000 } }),
+      row({
+        apiKey: KEY_BOB,
+        kind: "codex",
+        model: "weird-model",
+        alias: "weird-model(high)",
+        sessionId: S3,
+        at: new Date(threeDaysAgo3am),
+        usage: { input: 5000, cacheRead: 0, cacheWrite: 0, answer: 2000, reasoning: 3000 },
+      }),
       // The old shared key, ten days ago, on a model LiteLLM lists under a provider prefix.
-      row({ apiKey: KEY_SHARED, kind: "gemini", model: "gem-x", at: new Date(tenDaysAgoNoon), usage: { input: 10_000, cacheRead: 0, cacheWrite: 0, answer: 1000, reasoning: 0 } }),
+      row({
+        apiKey: KEY_SHARED,
+        kind: "gemini",
+        model: "gem-x",
+        at: new Date(tenDaysAgoNoon),
+        usage: { input: 10_000, cacheRead: 0, cacheWrite: 0, answer: 1000, reasoning: 0 },
+      }),
       // Bob again, long ago.
-      row({ apiKey: KEY_BOB, at: new Date(fortyDaysAgoNoon), usage: { input: 7, cacheRead: 0, cacheWrite: 0, answer: 3, reasoning: 0 } }),
+      row({
+        apiKey: KEY_BOB,
+        at: new Date(fortyDaysAgoNoon),
+        usage: { input: 7, cacheRead: 0, cacheWrite: 0, answer: 3, reasoning: 0 },
+      }),
     ]);
 
     // ---- today
     const t = await board("today");
     expect(t.rangeStart).toBe(new Date(midnight).toISOString());
     // Both registered people, and the shared row because that key has had traffic (ten days ago).
-    expect(t.people.map((p) => [p.id, p.rank])).toEqual([["alice", 1], ["bob", 2], ["shared", 0]]);
-    expect(person(t, "shared")).toMatchObject({ unassigned: true, previousRank: null, requests: 0, costUsd: 0, tokens: { total: 0 }, topModel: null });
+    expect(t.people.map((p) => [p.id, p.rank])).toEqual([
+      ["alice", 1],
+      ["bob", 2],
+      ["shared", 0],
+    ]);
+    expect(person(t, "shared")).toMatchObject({
+      unassigned: true,
+      previousRank: null,
+      requests: 0,
+      costUsd: 0,
+      tokens: { total: 0 },
+      topModel: null,
+    });
     const alice = person(t, "alice");
     expect(alice).toMatchObject({
       name: "Alice",
@@ -177,12 +250,28 @@ describe("board", () => {
     expect(alice.spark.reduce((a, n) => a + n, 0)).toBe(14_200);
     expect(alice.costSpark.reduce((a, n) => a + n, 0)).toBeCloseTo(0.0262, 10);
     // Registered, but nothing today: zero cost (not "unpriced"), no previous rank.
-    expect(person(t, "bob")).toMatchObject({ rank: 2, previousRank: null, requests: 0, costUsd: 0, topModel: null, peakHour: null, streakDays: 0, tokens: { total: 0 } });
+    expect(person(t, "bob")).toMatchObject({
+      rank: 2,
+      previousRank: null,
+      requests: 0,
+      costUsd: 0,
+      topModel: null,
+      peakHour: null,
+      streakDays: 0,
+      tokens: { total: 0 },
+    });
     expect(person(t, "bob").spark.every((n) => n === 0)).toBe(true);
     expect(person(t, "bob").costSpark.every((n) => n === 0)).toBe(true);
     expect(person(t, "bob").lastSeenAt).toBe(new Date(threeDaysAgo3am).toISOString());
 
-    expect(t.totals).toMatchObject({ requests: 4, failedRequests: 1, threads: 2, subagents: 1, people: 1, tokens: { total: 14_200 } });
+    expect(t.totals).toMatchObject({
+      requests: 4,
+      failedRequests: 1,
+      threads: 2,
+      subagents: 1,
+      people: 1,
+      tokens: { total: 14_200 },
+    });
     expect(t.totals.costUsd).toBeCloseTo(0.0262, 10);
     expect(t.totals.tokensPerMinuteNow).toBeGreaterThanOrEqual(0);
 
@@ -193,8 +282,17 @@ describe("board", () => {
     expect(t.models[0]!.costUsd).toBeCloseTo(0.0262, 10);
     expect(t.models[1]!.costUsd).toBeNull();
     expect(t.lastEventAt).toBe(new Date(today + 5).toISOString());
-    expect(t.recent[0]).toMatchObject({ personId: "alice", model: "mystery", modelName: "Mystery", failed: true, totalTokens: 0 });
-    expect(t.recent.find((e) => e.model === "weird-model")).toMatchObject({ personId: "bob", modelName: "Weird Model" });
+    expect(t.recent[0]).toMatchObject({
+      personId: "alice",
+      model: "mystery",
+      modelName: "Mystery",
+      failed: true,
+      totalTokens: 0,
+    });
+    expect(t.recent.find((e) => e.model === "weird-model")).toMatchObject({
+      personId: "bob",
+      modelName: "Weird Model",
+    });
     expect(t.recent).toHaveLength(9);
     expect(t.recent.find((e) => e.subagent)).toMatchObject({ personId: "alice", totalTokens: 3000 });
     expect(t.recent.find((e) => e.subagent)!.costUsd).toBeCloseTo(0.012, 10);
@@ -210,7 +308,11 @@ describe("board", () => {
     const w = await board("7d");
     expect(w.rangeStart).toBe(new Date(midnight - 6 * DAY).toISOString());
     expect(w.timeline.buckets).toHaveLength(7);
-    expect(w.people.map((p) => [p.id, p.rank, p.tokens.total])).toEqual([["alice", 1, 14_200], ["bob", 2, 10_000], ["shared", 0, 0]]);
+    expect(w.people.map((p) => [p.id, p.rank, p.tokens.total])).toEqual([
+      ["alice", 1, 14_200],
+      ["bob", 2, 10_000],
+      ["shared", 0, 0],
+    ]);
     const bob = person(w, "bob");
     expect(bob).toMatchObject({
       requests: 1,
@@ -227,16 +329,32 @@ describe("board", () => {
     // The preceding seven days hold only the shared key's traffic, which ranks nobody.
     expect(w.people.map((p) => p.previousRank)).toEqual([null, null, null]);
     // The thinking suffix is not a different model.
-    expect(w.models.find((m) => m.model === "weird-model")).toMatchObject({ requests: 1, priced: true, provider: "codex", topPersonId: "bob" });
+    expect(w.models.find((m) => m.model === "weird-model")).toMatchObject({
+      requests: 1,
+      priced: true,
+      provider: "codex",
+      topPersonId: "bob",
+    });
     expect(w.models.some((m) => m.model.includes("("))).toBe(false);
 
     // ---- 30 days: the shared key shows up, as nobody
     const m = await board("30d");
     expect(m.timeline.buckets).toHaveLength(30);
     // The shared row has more tokens than Bob, but it is not ranked and comes last.
-    expect(m.people.map((p) => [p.id, p.rank])).toEqual([["alice", 1], ["bob", 2], ["shared", 0]]);
+    expect(m.people.map((p) => [p.id, p.rank])).toEqual([
+      ["alice", 1],
+      ["bob", 2],
+      ["shared", 0],
+    ]);
     const shared = person(m, "shared");
-    expect(shared).toMatchObject({ name: "Shared key", unassigned: true, rank: 0, previousRank: null, requests: 1, tokens: { total: 11_000 } });
+    expect(shared).toMatchObject({
+      name: "Shared key",
+      unassigned: true,
+      rank: 0,
+      previousRank: null,
+      requests: 1,
+      tokens: { total: 11_000 },
+    });
     // Found as LiteLLM's "gemini/gem-x": 10000*2e-6 + 1000*4e-6.
     expect(shared.costUsd).toBeCloseTo(0.024, 10);
     expect(m.totals.people).toBe(2);
@@ -268,9 +386,22 @@ describe("board", () => {
   test("ranks are among assigned people only, now and in the window before", async () => {
     // Yesterday Bob was ahead of Alice, and the shared key was ahead of both.
     await insertEvents(db.sql, [
-      row({ apiKey: KEY_BOB, at: new Date(midnight - 2 * HOUR), usage: { input: 900, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 } }),
-      row({ apiKey: KEY_ALICE, at: new Date(midnight - 3 * HOUR), usage: { input: 100, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 } }),
-      row({ apiKey: KEY_SHARED, at: new Date(midnight - 4 * HOUR), model: "mystery", usage: { input: 5000, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 } }),
+      row({
+        apiKey: KEY_BOB,
+        at: new Date(midnight - 2 * HOUR),
+        usage: { input: 900, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 },
+      }),
+      row({
+        apiKey: KEY_ALICE,
+        at: new Date(midnight - 3 * HOUR),
+        usage: { input: 100, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 },
+      }),
+      row({
+        apiKey: KEY_SHARED,
+        at: new Date(midnight - 4 * HOUR),
+        model: "mystery",
+        usage: { input: 5000, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 },
+      }),
     ]);
     // Carol is registered and has never sent a request.
     await db.sql`insert into people (id, name) values ('carol', 'Carol')`;
@@ -324,15 +455,27 @@ describe("board", () => {
   });
 
   test("prices: fast mode, unclassified tokens and manual prices", async () => {
-    const cost = async (id: string) => (await db.sql`select cost_usd, price_source from events_v where event_id = ${id}`)[0]!;
+    const cost = async (id: string) =>
+      (await db.sql`select cost_usd, price_source from events_v where event_id = ${id}`)[0]!;
     const usage = { input: 1000, cacheRead: 0, cacheWrite: 0, answer: 100, reasoning: 0 };
     const fast = row({ apiKey: KEY_ALICE, at: new Date(fortyDaysAgoNoon), speed: "fast", usage });
     const upper = row({ apiKey: KEY_ALICE, at: new Date(fortyDaysAgoNoon), model: "Mixed-Case-Model", usage });
     const image = row({ apiKey: KEY_ALICE, at: new Date(fortyDaysAgoNoon), model: "image-only", usage });
-    const manual = row({ apiKey: KEY_ALICE, at: new Date(fortyDaysAgoNoon), model: "house-model", usage: { ...usage, cacheRead: 500 } });
+    const manual = row({
+      apiKey: KEY_ALICE,
+      at: new Date(fortyDaysAgoNoon),
+      model: "house-model",
+      usage: { ...usage, cacheRead: 500 },
+    });
     const unclassified = row({ apiKey: KEY_ALICE, at: new Date(fortyDaysAgoNoon), usage });
     unclassified.unclassified_tokens = 50;
-    const thinking = row({ apiKey: KEY_ALICE, at: new Date(fortyDaysAgoNoon), kind: "gemini", model: "gem-x", usage: { ...usage, reasoning: 200 } });
+    const thinking = row({
+      apiKey: KEY_ALICE,
+      at: new Date(fortyDaysAgoNoon),
+      kind: "gemini",
+      model: "gem-x",
+      usage: { ...usage, reasoning: 200 },
+    });
     await insertEvents(db.sql, [fast, upper, image, manual, unclassified, thinking]);
     await db.sql`
       insert into model_price_overrides (model, input_cost_per_token, output_cost_per_token, cache_read_cost_per_token)
@@ -466,7 +609,11 @@ describe("awards", () => {
       stat("ben", { subagents: 30, failedRequests: 6, costUsd: 12 }, { nightTokens: 900_000, rateLimits: 4 }),
     ];
     expect(award(stats, "middle-manager")).toMatchObject({ winnerId: "ben", runnerUpId: "ann", value: "30 subagents" });
-    expect(award(stats, "crash-test-dummy")).toMatchObject({ winnerId: "ann", runnerUpId: "ben", value: "7 failed requests" });
+    expect(award(stats, "crash-test-dummy")).toMatchObject({
+      winnerId: "ann",
+      runnerUpId: "ben",
+      value: "7 failed requests",
+    });
     expect(award(stats, "429-enjoyer")).toMatchObject({ winnerId: "ann", value: "9 rate limits" });
     expect(award(stats, "vampire-shift")).toMatchObject({ winnerId: "ann", value: "2M tokens past midnight" });
     expect(award(stats, "series-a-burn-rate")).toMatchObject({ winnerId: "ann", value: "$40.00 at list" });
@@ -474,7 +621,9 @@ describe("awards", () => {
   });
 
   test("nobody wins on trivial numbers", () => {
-    const stats = [stat("ann", { subagents: 4, failedRequests: 4, costUsd: 4.99 }, { nightTokens: 49_999, rateLimits: 2 })];
+    const stats = [
+      stat("ann", { subagents: 4, failedRequests: 4, costUsd: 4.99 }, { nightTokens: 49_999, rateLimits: 2 }),
+    ];
     for (const id of ["middle-manager", "crash-test-dummy", "429-enjoyer", "vampire-shift", "series-a-burn-rate"]) {
       expect(award(stats, id)).toMatchObject({ winnerId: null, value: null, runnerUpId: null });
     }
@@ -484,13 +633,24 @@ describe("awards", () => {
   });
 
   test("rates need volume behind them", () => {
-    const tokens = (input: number, cacheRead: number) => ({ input, cacheRead, cacheWrite: 0, output: 0, reasoning: 0, total: input + cacheRead });
+    const tokens = (input: number, cacheRead: number) => ({
+      input,
+      cacheRead,
+      cacheWrite: 0,
+      output: 0,
+      reasoning: 0,
+      total: input + cacheRead,
+    });
     const stats = [
       // 100% cache hits on a handful of tokens does not beat 80% on millions.
       stat("ann", { cacheHitRate: 1, tokens: tokens(0, 1000) }),
       stat("ben", { cacheHitRate: 0.8, tokens: tokens(400_000, 1_600_000) }),
     ];
-    expect(award(stats, "cache-me-if-you-can")).toMatchObject({ winnerId: "ben", value: "80% from cache", runnerUpId: null });
+    expect(award(stats, "cache-me-if-you-can")).toMatchObject({
+      winnerId: "ben",
+      value: "80% from cache",
+      runnerUpId: null,
+    });
   });
 
   test("the biggest thread belongs to its owner", () => {
@@ -501,7 +661,11 @@ describe("awards", () => {
       { person_id: "ben", tokens: 41_200_000, rn_tokens: 1 },
       { person_id: "ben", tokens: 999, rn_tokens: 2, rn_duration: 1 },
     ];
-    expect(award(stats, "war-and-peace", threads)).toMatchObject({ winnerId: "ben", runnerUpId: "ann", value: "41.2M tokens in one thread" });
+    expect(award(stats, "war-and-peace", threads)).toMatchObject({
+      winnerId: "ben",
+      runnerUpId: "ann",
+      value: "41.2M tokens in one thread",
+    });
   });
 });
 

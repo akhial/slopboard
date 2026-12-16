@@ -110,7 +110,9 @@ export async function addKey(
     // Read, append, write back under If-Match: every key already there stays.
     const change = await proxy.updateApiKeys((keys) => {
       if (keys.length === 0 && !opts.allowFirstKey) {
-        throw new UsageError(`the proxy has no client API keys. ${OPEN_PROXY_WARNING}\nPass --first-key if that is what you want.`);
+        throw new UsageError(
+          `the proxy has no client API keys. ${OPEN_PROXY_WARNING}\nPass --first-key if that is what you want.`,
+        );
       }
       writeAttempted = true;
       return [...keys, key];
@@ -209,13 +211,20 @@ export async function revokeKeys(sql: Db, proxy: ProxyClient, name: string, forc
     update api_keys set revoked_at = now()
     where key_hash = any(${[...hashes]}::text[]) and revoked_at is null
     returning key_hash`;
-  return { person, removedFromProxy: res.removed, revoked: done.length, proxyKeysBefore: res.before, proxyKeysAfter: res.after };
+  return {
+    person,
+    removedFromProxy: res.removed,
+    revoked: done.length,
+    proxyKeysBefore: res.before,
+    proxyKeysAfter: res.after,
+  };
 }
 
 /** The keys of the proxy whose SHA-256 starts with `prefix`, by hash. */
 export async function proxyKeysByHash(proxy: ProxyClient, prefix: string): Promise<string[]> {
   const wanted = prefix.trim().toLowerCase();
-  if (!/^[0-9a-f]{8,64}$/.test(wanted)) throw new UsageError("give at least the first 8 hex digits of the key's SHA-256 (see keys list)");
+  if (!/^[0-9a-f]{8,64}$/.test(wanted))
+    throw new UsageError("give at least the first 8 hex digits of the key's SHA-256 (see keys list)");
   const hashes = (await proxy.getApiKeys()).keys.map(hashApiKey).filter((h) => h.startsWith(wanted));
   return [...new Set(hashes)];
 }
@@ -231,7 +240,13 @@ export async function dropProxyKey(sql: Db, proxy: ProxyClient, prefix: string, 
   const res = await removeFromProxy(proxy, new Set(hashes), force);
   const done = await sql`
     update api_keys set revoked_at = now() where key_hash = ${hashes[0]!} and revoked_at is null returning key_hash`;
-  return { person: null, removedFromProxy: res.removed, revoked: done.length, proxyKeysBefore: res.before, proxyKeysAfter: res.after };
+  return {
+    person: null,
+    removedFromProxy: res.removed,
+    revoked: done.length,
+    proxyKeysBefore: res.before,
+    proxyKeysAfter: res.after,
+  };
 }
 
 export interface AssignResult {
@@ -299,7 +314,10 @@ export interface KeyListing {
  * Every key Slopboard knows of: assigned ones, keys the proxy accepts that
  * belong to nobody, and hashes that only show up in events.
  */
-export async function listKeys(sql: Db, proxy: ProxyClient | null): Promise<{ keys: KeyListing[]; proxyError: string | null }> {
+export async function listKeys(
+  sql: Db,
+  proxy: ProxyClient | null,
+): Promise<{ keys: KeyListing[]; proxyError: string | null }> {
   let proxyHashes: Set<string> | null = null;
   let proxyError: string | null = null;
   if (proxy) {
@@ -324,7 +342,13 @@ export async function listKeys(sql: Db, proxy: ProxyClient | null): Promise<{ ke
   for (const r of assigned) {
     const hash = String(r.key_hash);
     seen.add(hash);
-    const status = r.revoked_at ? "revoked" : proxyHashes === null ? "unknown" : proxyHashes.has(hash) ? "active" : "missing";
+    const status = r.revoked_at
+      ? "revoked"
+      : proxyHashes === null
+        ? "unknown"
+        : proxyHashes.has(hash)
+          ? "active"
+          : "missing";
     out.push({
       keyHash: hash,
       personId: String(r.person_id),

@@ -108,7 +108,8 @@ export function clockFor(timezone: string): Clock {
   } catch {
     zone = "UTC";
   }
-  const make = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: zone, hourCycle: "h23", ...o });
+  const make = (o: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat("en-GB", { timeZone: zone, hourCycle: "h23", ...o });
   const fTime = make({ hour: "2-digit", minute: "2-digit" });
   const fSec = make({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const fDayTime = make({ weekday: "short", hour: "2-digit", minute: "2-digit" });
@@ -155,7 +156,12 @@ export function ago(ms: number): string {
 
 const fMonthShort = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", year: "numeric" });
 const fMonthLong = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" });
-const fDayShort = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+const fDayShort = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC",
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+});
 const fDayCompact = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
 
 /** "2026-12" -> "Dec 2026" (or "December 2026"). */

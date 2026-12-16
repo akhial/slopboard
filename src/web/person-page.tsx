@@ -147,7 +147,11 @@ function Header({ detail, requestedMonth }: Report & { requestedMonth: string | 
             )}
             {person.firstSeenAt && (
               <time dateTime={person.firstSeenAt} title={clock.stamp(person.firstSeenAt)}>
-                First seen {new Date(person.firstSeenAt).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: clock.timezone })}
+                First seen{" "}
+                {new Date(person.firstSeenAt).toLocaleDateString("en-GB", {
+                  dateStyle: "medium",
+                  timeZone: clock.timezone,
+                })}
               </time>
             )}
           </p>
@@ -155,7 +159,10 @@ function Header({ detail, requestedMonth }: Report & { requestedMonth: string | 
       </div>
       <nav className="pf-period" aria-label="Reporting period">
         <div>
-          <Step label="Previous month" onClick={previous ? () => navigate(personHref(person.id, previous)) : undefined} />
+          <Step
+            label="Previous month"
+            onClick={previous ? () => navigate(personHref(person.id, previous)) : undefined}
+          />
           <label className="pf-picker">
             {monthLabel(month, "long")}
             <Icon name="chevron" />
@@ -245,7 +252,11 @@ function Inspector({ detail, day, reset }: Report & { day?: PersonDayPoint; rese
           <div>
             <dt>API list value</dt>
             <dd>
-              {ratio ? <em title="API list value per dollar of subscription spend, for requests with both prices">{rate(ratio)}</em> : null}{" "}
+              {ratio ? (
+                <em title="API list value per dollar of subscription spend, for requests with both prices">
+                  {rate(ratio)}
+                </em>
+              ) : null}{" "}
               {money(info.listCostUsd)}
             </dd>
           </div>
@@ -255,7 +266,8 @@ function Inspector({ detail, day, reset }: Report & { day?: PersonDayPoint; rese
             <div>
               <dt>Requests</dt>
               <dd>
-                {info.failedRequests > 0 && <span className="pf-bad">{full(info.failedRequests)} failed</span>} {full(info.requests)}
+                {info.failedRequests > 0 && <span className="pf-bad">{full(info.failedRequests)} failed</span>}{" "}
+                {full(info.requests)}
               </dd>
             </div>
             <div>
@@ -279,7 +291,8 @@ function Inspector({ detail, day, reset }: Report & { day?: PersonDayPoint; rese
         <div>
           <dt>Subagents</dt>
           <dd>
-            {!day && info.subagents > 0 && <span>{pct(detail.summary.subagentTokenShare)} of tokens</span>} {full(info.subagents)}
+            {!day && info.subagents > 0 && <span>{pct(detail.summary.subagentTokenShare)} of tokens</span>}{" "}
+            {full(info.subagents)}
           </dd>
         </div>
       </dl>
@@ -297,7 +310,13 @@ function Metrics({ detail, metric, change }: Report & { metric: Metric; change: 
       s.costUsd !== null && s.teamCostUsd ? `${pct(s.costUsd / s.teamCostUsd)} of team` : "No metered spend",
       "wallet",
     ],
-    ["tokens", "Total tokens", s.tokens.total, s.teamTokens ? `${pct(s.tokens.total / s.teamTokens)} of team` : "No tokens", "layers"],
+    [
+      "tokens",
+      "Total tokens",
+      s.tokens.total,
+      s.teamTokens ? `${pct(s.tokens.total / s.teamTokens)} of team` : "No tokens",
+      "layers",
+    ],
     ["requests", "Requests", s.requests, `${full(s.failedRequests)} failed`, "requests"],
     ["cache", "Cache hit rate", cacheHit(s.tokens), `${compact(s.tokens.cacheRead)} cached`, "gauge"],
   ] as const;
@@ -309,7 +328,9 @@ function Metrics({ detail, metric, change }: Report & { metric: Metric; change: 
             <Icon name={icon} />
             {label}
           </span>
-          <b title={value !== null && (key === "tokens" || key === "requests") ? full(value) : undefined}>{metricText(value, key)}</b>
+          <b title={value !== null && (key === "tokens" || key === "requests") ? full(value) : undefined}>
+            {metricText(value, key)}
+          </b>
           <small>{note}</small>
         </button>
       ))}
@@ -408,7 +429,10 @@ function DailyChart({
     e.preventDefault();
   };
   const indexAt = (clientX: number) =>
-    Math.max(0, Math.min(n - 1, Math.floor((clientX - (wrap.current?.getBoundingClientRect().left ?? 0) - left) / step)));
+    Math.max(
+      0,
+      Math.min(n - 1, Math.floor((clientX - (wrap.current?.getBoundingClientRect().left ?? 0) - left) / step)),
+    );
   const name = { cost: costLabel(detail), tokens: "Tokens", requests: "Requests", cache: "Cache hit rate" }[metric];
   const hasUnpriced = metric === "cost" && daily.some((d) => d.requests && d.costUsd === null);
   return (
@@ -440,7 +464,9 @@ function DailyChart({
         aria-valuemin={0}
         aria-valuemax={n}
         aria-valuenow={selected === null ? 0 : selected + 1}
-        aria-valuetext={point ? `${dateLabel(point.day)}, ${metricText(metricValue(point, metric), metric)}` : "Whole period"}
+        aria-valuetext={
+          point ? `${dateLabel(point.day)}, ${metricText(metricValue(point, metric), metric)}` : "Whole period"
+        }
         onKeyDown={keyMove}
         onPointerMove={(e) => {
           if (e.pointerType === "mouse" && !e.buttons) preview(indexAt(e.clientX));
@@ -457,7 +483,7 @@ function DailyChart({
               </linearGradient>
             </defs>
             {ticks.map((v, i) => (
-              <g key={i}>
+              <g key={v}>
                 <line className="pf-grid" x1={left} x2={width - 6} y1={y(v)} y2={y(v)} />
                 <text x={left - rem * 0.48} y={y(v)} textAnchor="end" dominantBaseline="middle">
                   {labels[i]}
@@ -473,12 +499,23 @@ function DailyChart({
               let total = 0;
               return (
                 <g key={day.day} opacity={selected === null || i === selected ? 1 : 0.52}>
-                  {selected === i && <rect x={center - step / 2} y={top} width={step} height={height} fill="var(--pc)" opacity=".11" />}
+                  {selected === i && (
+                    <rect x={center - step / 2} y={top} width={step} height={height} fill="var(--pc)" opacity=".11" />
+                  )}
                   {metric === "tokens" ? (
                     TOKEN_KINDS.map(({ key }) => {
                       const base = y(total);
                       total += day.tokens[key];
-                      return <rect key={key} x={barX} y={y(total)} width={bar} height={base - y(total)} className={`seg-${key}`} />;
+                      return (
+                        <rect
+                          key={key}
+                          x={barX}
+                          y={y(total)}
+                          width={bar}
+                          height={base - y(total)}
+                          className={`seg-${key}`}
+                        />
+                      );
                     })
                   ) : value > 0 ? (
                     <g>
@@ -511,7 +548,9 @@ function DailyChart({
                 </g>
               );
             })}
-            {average !== null && average > 0 && <line className="pf-average" x1={left} x2={width - 6} y1={y(average)} y2={y(average)} />}
+            {average !== null && average > 0 && (
+              <line className="pf-average" x1={left} x2={width - 6} y1={y(average)} y2={y(average)} />
+            )}
             {markerText && (
               <text
                 className="pf-marker"
@@ -534,7 +573,12 @@ function DailyChart({
         {hasUnpriced && <span>Gray marks unpriced days</span>}
         {sparse && <span>Only active days shown</span>}
         {metric === "requests" && summary.failedRequests > 0 && <span>Red marks failures</span>}
-        <button className="pf-link daily-ledger-toggle" type="button" onClick={showTable} aria-label="Show daily breakdown table">
+        <button
+          className="pf-link daily-ledger-toggle"
+          type="button"
+          onClick={showTable}
+          aria-label="Show daily breakdown table"
+        >
           <Icon name="layers" /> Table
         </button>
       </div>
@@ -669,7 +713,12 @@ function Months({ detail }: Report) {
   const tokens = months.reduce((s, m) => s + m.tokens.total, 0);
   const cost = total("costUsd");
   const monthLink = (month: string) => (
-    <a className="pf-link" aria-current={detail.month === month ? "page" : undefined} href={hrefFor({ month, profile: null })} onClick={go}>
+    <a
+      className="pf-link"
+      aria-current={detail.month === month ? "page" : undefined}
+      href={hrefFor({ month, profile: null })}
+      onClick={go}
+    >
       {monthLabel(month)} <Icon name="open" />
     </a>
   );
@@ -755,8 +804,15 @@ function Models({ detail }: Report) {
   const [sort, setSort] = useState<SortBy>(detail.summary.costUsd === null ? "tokens" : "cost");
   const sub = detail.costMode === "subscription";
   const data = group === "models" ? detail.models : detail.byProvider;
-  const sorted = [...data].sort((a, b) => (metricValue(b, sort) ?? -1) - (metricValue(a, sort) ?? -1) || b.tokens.total - a.tokens.total);
-  const total = sort === "cost" ? detail.summary.costUsd : sort === "tokens" ? detail.summary.tokens.total : detail.summary.requests;
+  const sorted = [...data].sort(
+    (a, b) => (metricValue(b, sort) ?? -1) - (metricValue(a, sort) ?? -1) || b.tokens.total - a.tokens.total,
+  );
+  const total =
+    sort === "cost"
+      ? detail.summary.costUsd
+      : sort === "tokens"
+        ? detail.summary.tokens.total
+        : detail.summary.requests;
   const { rows, pager, reset } = usePages<PersonModelRow | PersonProviderRow>(sorted);
   return (
     <section className="pf-panel">
@@ -840,7 +896,9 @@ function Models({ detail }: Report) {
                 <div>
                   <dt>Requests</dt>
                   <dd>
-                    {model && model.failedRequests > 0 && <span className="pf-bad">{full(model.failedRequests)} failed</span>}{" "}
+                    {model && model.failedRequests > 0 && (
+                      <span className="pf-bad">{full(model.failedRequests)} failed</span>
+                    )}{" "}
                     {full(row.requests)}
                   </dd>
                 </div>
@@ -871,7 +929,8 @@ function ActivityMap({ detail }: Report) {
   const hours = Array.from({ length: 24 }, (_, i) => i);
   const cells = new Map(detail.heatmap.map((event) => [event.weekday * 24 + event.hour, event]));
   const peak = detail.heatmap.reduce(
-    (best, event) => (!best || event.tokens > best.tokens || (!best.tokens && event.requests > best.requests) ? event : best),
+    (best, event) =>
+      !best || event.tokens > best.tokens || (!best.tokens && event.requests > best.requests) ? event : best,
     detail.heatmap[0],
   );
   const at = cell ?? (peak ? peak.weekday * 24 + peak.hour : 0);
@@ -938,7 +997,8 @@ function ActivityMap({ detail }: Report) {
           ...hours.map((hour) => {
             const id = day * 24 + hour;
             const info = cells.get(id);
-            const value = info && peak ? (peak.tokens ? info.tokens / peak.tokens : info.requests / Math.max(peak.requests, 1)) : 0;
+            const value =
+              info && peak ? (peak.tokens ? info.tokens / peak.tokens : info.requests / Math.max(peak.requests, 1)) : 0;
             return (
               <i
                 key={id}
@@ -948,7 +1008,9 @@ function ActivityMap({ detail }: Report) {
                 style={{
                   gridRow: day + 2,
                   gridColumn: hour + 2,
-                  background: info ? `color-mix(in oklab, var(--gold) ${14 + 86 * Math.sqrt(value)}%, var(--card-2))` : undefined,
+                  background: info
+                    ? `color-mix(in oklab, var(--gold) ${14 + 86 * Math.sqrt(value)}%, var(--card-2))`
+                    : undefined,
                 }}
               />
             );
@@ -997,7 +1059,8 @@ function Requests({ detail }: Report) {
       {!rows.length && <p className="pf-empty">No matching requests.</p>}
       <ol>
         {rows.map((event, i) => (
-          <li key={i} className="pf-request">
+          // biome-ignore lint/suspicious/noArrayIndexKey: recent requests have no unique id and can share timestamps
+          <li key={`${event.at}-${i}`} className="pf-request">
             <time dateTime={event.at} title={clock.stamp(event.at)}>
               {clock.timeSec(event.at)}
               <small>{clock.date(event.at)}</small>
@@ -1053,7 +1116,12 @@ export function PersonPage({
       <Header detail={detail} requestedMonth={requestedMonth} />
       <nav className="pf-tabs" aria-label="Developer report">
         {tabs.map(([id, label, icon]) => (
-          <a key={label} href={hrefFor({ profile: id })} onClick={go} aria-current={id === section ? "page" : undefined}>
+          <a
+            key={label}
+            href={hrefFor({ profile: id })}
+            onClick={go}
+            aria-current={id === section ? "page" : undefined}
+          >
             <Icon name={icon} />
             {label}
           </a>

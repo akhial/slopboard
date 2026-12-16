@@ -26,7 +26,14 @@ function combine(a: number | null, b: number | null) {
 }
 
 export function allMonths(months: MonthlySpendMonth[]): MonthlySpendMonth {
-  const total: MonthlySpendMonth = { month: "all", costUsd: null, listCostUsd: null, tokens: 0, requests: 0, people: [] };
+  const total: MonthlySpendMonth = {
+    month: "all",
+    costUsd: null,
+    listCostUsd: null,
+    tokens: 0,
+    requests: 0,
+    people: [],
+  };
   const people = new Map<string, MonthlyPersonSpend>();
   for (const month of months) {
     total.costUsd = combine(total.costUsd, month.costUsd);
@@ -55,7 +62,15 @@ export function change(now: number | null, before: number | null) {
   return (diff > 0 ? "+" : diff < 0 ? "−" : "") + usd(Math.abs(diff));
 }
 
-export function MonthChart({ board, selected, highlight }: { board: Board; selected?: string; highlight: string | null }) {
+export function MonthChart({
+  board,
+  selected,
+  highlight,
+}: {
+  board: Board;
+  selected?: string;
+  highlight: string | null;
+}) {
   const months = board.monthlySpend.slice(0, 6).reverse();
   const ceiling = Math.max(...months.map((m) => m.costUsd ?? 0));
   const current = currentMonth(board);
@@ -80,7 +95,9 @@ export function MonthChart({ board, selected, highlight }: { board: Board; selec
           const cost = labelValue === null ? "Unpriced" : usd(labelValue);
           const live = m.month === current;
           // Stable stacking order keeps each developer's layer in the same spot across months.
-          const segments = m.people.filter((p) => p.costUsd !== null && p.costUsd > 0).sort((a, b) => a.personId.localeCompare(b.personId));
+          const segments = m.people
+            .filter((p) => p.costUsd !== null && p.costUsd > 0)
+            .sort((a, b) => a.personId.localeCompare(b.personId));
           return (
             <a
               key={m.month}
@@ -91,7 +108,10 @@ export function MonthChart({ board, selected, highlight }: { board: Board; selec
             >
               <b>{labelValue === null ? "–" : cost}</b>
               <span className="sp-track">
-                <span className="sp-column" style={{ height: ceiling && m.costUsd ? `${(100 * m.costUsd) / ceiling}%` : 0 }}>
+                <span
+                  className="sp-column"
+                  style={{ height: ceiling && m.costUsd ? `${(100 * m.costUsd) / ceiling}%` : 0 }}
+                >
                   {segments.map((p) => (
                     <i
                       key={p.personId}
@@ -113,7 +133,15 @@ export function MonthChart({ board, selected, highlight }: { board: Board; selec
   );
 }
 
-export function MonthPicker({ board, month, previous }: { board: Board; month: MonthlySpendMonth; previous?: MonthlySpendMonth }) {
+export function MonthPicker({
+  board,
+  month,
+  previous,
+}: {
+  board: Board;
+  month: MonthlySpendMonth;
+  previous?: MonthlySpendMonth;
+}) {
   const current = currentMonth(board);
   return (
     <div className="sp-period">
@@ -140,7 +168,9 @@ export function MonthPicker({ board, month, previous }: { board: Board; month: M
             {change(month.costUsd, previous.costUsd)} vs {monthLabel(previous.month)}
           </span>
         )}
-        {board.costMode === "subscription" && month.listCostUsd !== null && <span>{usd(month.listCostUsd)} API value</span>}
+        {board.costMode === "subscription" && month.listCostUsd !== null && (
+          <span>{usd(month.listCostUsd)} API value</span>
+        )}
         <span>{compact(month.tokens)} tokens</span>
       </div>
     </div>

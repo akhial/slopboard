@@ -195,7 +195,10 @@ export class ProxyClient {
       if (typeof body === "object" && body !== null && (body as { error?: unknown }).error === "not_found") {
         return { keys: [], etag: null, missing: true };
       }
-      throw new ProxyError("read api keys: HTTP 404 that is not the proxy's own \"not_found\"; is PROXY_URL right and the management API on?", 404);
+      throw new ProxyError(
+        'read api keys: HTTP 404 that is not the proxy\'s own "not_found"; is PROXY_URL right and the management API on?',
+        404,
+      );
     }
     if (!res.ok) await ProxyClient.fail(res, "read api keys");
     const body: unknown = await res.json().catch(() => null);
@@ -230,7 +233,10 @@ export class ProxyClient {
       const next = change([...list.keys]);
       if (next === null) return { before: list.keys, after: list.keys, changed: false };
       if (!list.missing && !list.etag) {
-        throw new ProxyError("the proxy sent its key list without an ETag; refusing to replace the list without a version to check against", 0);
+        throw new ProxyError(
+          "the proxy sent its key list without an ETag; refusing to replace the list without a version to check against",
+          0,
+        );
       }
       try {
         await this.putApiKeys(next, list.etag);

@@ -114,7 +114,9 @@ export class Collector {
       // Say so at once, then again every so often: this can be an outage that
       // passes, or a broken schema or permission that somebody has to fix.
       if (this.dbFailures++ % 20 === 0) {
-        this.log(`database write failed, holding ${this.pending.length} records in memory: ${(error as Error).message}`);
+        this.log(
+          `database write failed, holding ${this.pending.length} records in memory: ${(error as Error).message}`,
+        );
       }
     }
     return result;
@@ -164,7 +166,9 @@ export class Collector {
         // Not this row's fault: stop here and keep it and everything after it.
         if (!isRowError(error)) throw error;
         this.totals.dropped++;
-        this.log(`dropping record ${row.event_id}, which Postgres rejects for its content: ${(error as Error).message}`);
+        this.log(
+          `dropping record ${row.event_id}, which Postgres rejects for its content: ${(error as Error).message}`,
+        );
       }
       this.pending.shift();
     }
