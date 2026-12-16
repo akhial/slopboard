@@ -1930,7 +1930,7 @@ export function extractBoardSubscriptionOps(
       if (b.endMs <= nowMs || b.startMs > sprintCutoffMs) continue;
       const cutoffHint =
         b.realAnchorRunwayHours !== null && b.realAnchorRunwayHours - b.runwayHours >= 6
-          ? `Real Stripe renewal gives ~${Math.round(b.realAnchorRunwayHours)}h (proxy cuts at 00:00Z)`
+          ? `${Math.round(b.runwayHours)}h worst case, estimated ${Math.round(b.realAnchorRunwayHours)}h`
           : null;
       burnSprints.push({
         provider: plan.provider,
