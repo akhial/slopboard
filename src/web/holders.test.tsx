@@ -23,7 +23,16 @@ test("Spending shows Holders tab when holders are configured and renders the led
   const board = mockBoard("7d");
   const html = renderToStaticMarkup(<Spending board={board} section="holders" />);
   const text = html.replace(/<[^>]+>/g, "");
-  for (const label of ["Holders", "Memo", "Speed Transfer", "TaalimUP", "Wizuit", "Remainder", "Recent swaps", "$1,400/mo"]) {
+  for (const label of [
+    "Holders",
+    "Memo",
+    "Speed Transfer",
+    "TaalimUP",
+    "Wizuit",
+    "Remainder",
+    "Recent swaps",
+    "$1,400/mo",
+  ]) {
     expect(text).toContain(label);
   }
   expect(html).toContain('aria-pressed="true">Seats');
@@ -59,7 +68,13 @@ test("HoldersLedger separates current over-allocation from shortfalls after canc
   const overview = {
     ...holders,
     pools: [
-      { ...holders.pools[0]!, overAllocatedSeats: 1.5, allocatedSeats: 7.5, remainderSeats: 0, continuingDeficitSeats: 2.5 },
+      {
+        ...holders.pools[0]!,
+        overAllocatedSeats: 1.5,
+        allocatedSeats: 7.5,
+        remainderSeats: 0,
+        continuingDeficitSeats: 2.5,
+      },
       { ...holders.pools[1]!, continuingSeats: 0.5, continuingDeficitSeats: 0.25 },
     ],
   };

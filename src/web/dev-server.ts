@@ -49,7 +49,11 @@ const server = Bun.serve({
       const requested = params.get("range") ?? "7d";
       const range = RANGE_KEYS.find((r) => r === requested);
       if (!range) return fail(400, `unknown range "${requested}"`);
-      const rawProviders = params.getAll("providers").flatMap((s) => s.split(",")).map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const rawProviders = params
+        .getAll("providers")
+        .flatMap((s) => s.split(","))
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
       const providers = rawProviders.length > 0 ? [...new Set(rawProviders)].sort() : null;
       const scenario = scenarioFor(req);
       if (scenario !== "flaky") flakyHits = 0;
@@ -57,10 +61,16 @@ const server = Bun.serve({
       return Response.json(mockBoard(range, scenario, providers), { headers: { "cache-control": "no-store" } });
     },
     [`${PERSON_PATH}/:id`]: (req: Request & { params: { id: string } }) => {
-      const id = decodeURIComponent(req.params.id ?? "").trim().toLowerCase();
+      const id = decodeURIComponent(req.params.id ?? "")
+        .trim()
+        .toLowerCase();
       const params = new URL(req.url).searchParams;
       const month = params.get("month");
-      const rawProviders = params.getAll("providers").flatMap((s) => s.split(",")).map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const rawProviders = params
+        .getAll("providers")
+        .flatMap((s) => s.split(","))
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
       const providers = rawProviders.length > 0 ? [...new Set(rawProviders)].sort() : null;
       const scenario = scenarioFor(req);
       if (scenario !== "flaky") flakyHits = 0;

@@ -125,8 +125,16 @@ const CAST: readonly Profile[] = [
     threadsPerDay: 4,
     weekendFactor: 0.35,
     hours: NIGHT_OWL,
-    models: [[M.fable, 6], [M.opus, 3], [M.sonnet, 1]],
-    subagentModels: [[M.sonnet, 5], [M.haiku, 4], [M.opus, 1]],
+    models: [
+      [M.fable, 6],
+      [M.opus, 3],
+      [M.sonnet, 1],
+    ],
+    subagentModels: [
+      [M.sonnet, 5],
+      [M.haiku, 4],
+      [M.opus, 1],
+    ],
     delegation: 0.045,
     failures: 0.012,
     stamina: 55,
@@ -136,8 +144,15 @@ const CAST: readonly Profile[] = [
     threadsPerDay: 6,
     weekendFactor: 0.15,
     hours: OFFICE,
-    models: [[M.sol, 5], [M.codex, 4], [M.mini, 1]],
-    subagentModels: [[M.mini, 6], [M.codex, 2]],
+    models: [
+      [M.sol, 5],
+      [M.codex, 4],
+      [M.mini, 1],
+    ],
+    subagentModels: [
+      [M.mini, 6],
+      [M.codex, 2],
+    ],
     delegation: 0.02,
     failures: 0.008,
     stamina: 40,
@@ -147,8 +162,21 @@ const CAST: readonly Profile[] = [
     threadsPerDay: 2.5,
     weekendFactor: 4,
     hours: EVENINGS,
-    models: [[M.opus, 3], [M.sol, 2], [M.gemini, 3], [M.sonnet, 2], [M.glm, 2], [M.codex, 1], [M.fable, 1], [M.haiku, 1]],
-    subagentModels: [[M.haiku, 3], [M.mini, 2], [M.sonnet, 2]],
+    models: [
+      [M.opus, 3],
+      [M.sol, 2],
+      [M.gemini, 3],
+      [M.sonnet, 2],
+      [M.glm, 2],
+      [M.codex, 1],
+      [M.fable, 1],
+      [M.haiku, 1],
+    ],
+    subagentModels: [
+      [M.haiku, 3],
+      [M.mini, 2],
+      [M.sonnet, 2],
+    ],
     delegation: 0.025,
     failures: 0.015,
     stamina: 30,
@@ -158,8 +186,15 @@ const CAST: readonly Profile[] = [
     threadsPerDay: 4,
     weekendFactor: 0.4,
     hours: OFFICE,
-    models: [[M.sonnet, 5], [M.haiku, 3], [M.codex, 2]],
-    subagentModels: [[M.haiku, 8], [M.sonnet, 1]],
+    models: [
+      [M.sonnet, 5],
+      [M.haiku, 3],
+      [M.codex, 2],
+    ],
+    subagentModels: [
+      [M.haiku, 8],
+      [M.sonnet, 1],
+    ],
     delegation: 0.07,
     failures: 0.11,
     stamina: 28,
@@ -169,7 +204,11 @@ const CAST: readonly Profile[] = [
     threadsPerDay: 3.5,
     weekendFactor: 0.3,
     hours: EARLY_BIRD,
-    models: [[M.haiku, 4], [M.mini, 3], [M.sonnet, 2]],
+    models: [
+      [M.haiku, 4],
+      [M.mini, 3],
+      [M.sonnet, 2],
+    ],
     subagentModels: [[M.haiku, 1]],
     delegation: 0.015,
     failures: 0.01,
@@ -189,7 +228,10 @@ interface World {
 /** UTC instant of `hour:minute` local time on the day `daysAgo` before today in `tz`. */
 function localTime(tz: string, now: number, daysAgo: number, hour: number, minute: number): number {
   const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
-  const [y, m, d] = fmt.format(new Date(now - daysAgo * 86_400_000)).split("-").map(Number) as [number, number, number];
+  const [y, m, d] = fmt
+    .format(new Date(now - daysAgo * 86_400_000))
+    .split("-")
+    .map(Number) as [number, number, number];
   const guess = Date.UTC(y, m - 1, d, hour, minute);
   // Shift by the zone's offset at that moment.
   const local = new Date(new Date(guess).toLocaleString("en-US", { timeZone: tz })).getTime();
@@ -213,7 +255,13 @@ interface Conversation {
   depth: number;
 }
 
-const FAILURES: readonly (readonly [number, number])[] = [[429, 6], [529, 3], [500, 1.5], [503, 1], [502, 0.5]];
+const FAILURES: readonly (readonly [number, number])[] = [
+  [429, 6],
+  [529, 3],
+  [500, 1.5],
+  [503, 1],
+  [502, 0.5],
+];
 const FAIL_BODY: Record<number, string> = {
   429: '{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."}}',
   529: '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
@@ -385,7 +433,11 @@ function generate(w: World, days: number, keys: Map<string, string>, sharedKey: 
   });
 
   // And something happening right now, so the live parts of the board move.
-  for (const [profile, model, minutesAgo] of [[CAST[0]!, M.fable, 34], [CAST[1]!, M.sol, 19], [CAST[3]!, M.sonnet, 11]] as const) {
+  for (const [profile, model, minutesAgo] of [
+    [CAST[0]!, M.fable, 34],
+    [CAST[1]!, M.sol, 19],
+    [CAST[3]!, M.sonnet, 11],
+  ] as const) {
     converse(w, {
       apiKey: keys.get(profile.name)!,
       model,
@@ -405,7 +457,9 @@ async function reset(sql: Db, force: boolean): Promise<void> {
   const hasEvents = Number(row?.n ?? 0) > 0;
   const seeded = (await getMeta<boolean>(sql, SEED_MARK)) === true;
   if (hasEvents && !seeded && !force) {
-    throw new Error("this database holds events that were not seeded; refusing to wipe it (use --force to do it anyway)");
+    throw new Error(
+      "this database holds events that were not seeded; refusing to wipe it (use --force to do it anyway)",
+    );
   }
   await sql`truncate events, sessions, models, api_keys, people cascade`;
 }
@@ -430,7 +484,8 @@ async function main(): Promise<void> {
       await reset(sql, flag("--force"));
     } else {
       const [row] = await sql<{ n: string }[]>`select count(*) as n from events`;
-      if (Number(row?.n ?? 0) > 0) throw new Error("the database already has events; pass --reset to replace seeded data");
+      if (Number(row?.n ?? 0) > 0)
+        throw new Error("the database already has events; pass --reset to replace seeded data");
     }
 
     const [prices] = await sql<{ n: string }[]>`select count(*) as n from model_prices`;

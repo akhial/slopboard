@@ -153,10 +153,7 @@ export function defaultUnitMonthlyCost(provider: string): number {
 }
 
 /** Aggregates live upstream subscription supply per provider at `nowMs`. */
-export function summarizePoolSupply(
-  subs: readonly AccountSummary[],
-  nowMs: number,
-): Map<string, ProviderSupply> {
+export function summarizePoolSupply(subs: readonly AccountSummary[], nowMs: number): Map<string, ProviderSupply> {
   const byProvider = new Map<
     string,
     {
@@ -206,7 +203,8 @@ export function summarizePoolSupply(
   for (const [provider, e] of byProvider) {
     const activeSeats = round4(e.activeSeats);
     const continuingSeats = round4(e.continuingSeats);
-    const unitMonthlyCostUsd = activeSeats > 0 ? round2(e.activeMonthlyCostUsd / activeSeats) : defaultUnitMonthlyCost(provider);
+    const unitMonthlyCostUsd =
+      activeSeats > 0 ? round2(e.activeMonthlyCostUsd / activeSeats) : defaultUnitMonthlyCost(provider);
     out.set(provider, {
       provider,
       activeAccounts: e.activeAccounts,
@@ -248,7 +246,12 @@ export function buildChangeEvents(
   const filterSet = opts.providersFilter ? new Set(opts.providersFilter.map((p) => p.toLowerCase())) : null;
   const sorted = [...allocations]
     .filter((a) => (!filterSet || filterSet.has(a.provider)) && (!opts.holderId || a.holderId === opts.holderId))
-    .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom) || a.provider.localeCompare(b.provider) || a.holderId.localeCompare(b.holderId));
+    .sort(
+      (a, b) =>
+        a.effectiveFrom.localeCompare(b.effectiveFrom) ||
+        a.provider.localeCompare(b.provider) ||
+        a.holderId.localeCompare(b.holderId),
+    );
 
   const lastSeats = new Map<string, number>();
   const events: HolderChangeEvent[] = [];
@@ -375,7 +378,12 @@ export function computeHolderOverview(input: {
         providers: provs,
       };
     })
-    .sort((a, b) => b.monthlyCostUsd - a.monthlyCostUsd || Number(a.isRemainder) - Number(b.isRemainder) || a.name.localeCompare(b.name));
+    .sort(
+      (a, b) =>
+        b.monthlyCostUsd - a.monthlyCostUsd ||
+        Number(a.isRemainder) - Number(b.isRemainder) ||
+        a.name.localeCompare(b.name),
+    );
 
   const recentChanges = buildChangeEvents(holders, allocations, {
     providersFilter: input.providersFilter,
@@ -463,7 +471,12 @@ export function computeHolderMonthSummary(input: {
       });
     }
   }
-  rows.sort((a, b) => compareProviders(a.provider, b.provider) || b.proratedMonthlyCostUsd - a.proratedMonthlyCostUsd || a.holderName.localeCompare(b.holderName));
+  rows.sort(
+    (a, b) =>
+      compareProviders(a.provider, b.provider) ||
+      b.proratedMonthlyCostUsd - a.proratedMonthlyCostUsd ||
+      a.holderName.localeCompare(b.holderName),
+  );
 
   const changes = buildChangeEvents(input.holders, input.allocations, {
     providersFilter: input.providersFilter,

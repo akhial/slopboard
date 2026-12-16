@@ -14,7 +14,15 @@ const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(pre
  * shows a half-counted total. The text is written straight to the DOM while it moves, so a
  * refresh never re-renders the tree sixty times a second.
  */
-export function Num({ value, format = compact, className }: { value: number; format?: (n: number) => string; className?: string }) {
+export function Num({
+  value,
+  format = compact,
+  className,
+}: {
+  value: number;
+  format?: (n: number) => string;
+  className?: string;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const shown = useRef<number | null>(null);
   useEffect(() => {
@@ -100,7 +108,12 @@ export function Who({ id, cast, className = "" }: { id: string | null | undefine
   );
 }
 
-export const TOKEN_KINDS: readonly { key: "input" | "cacheRead" | "cacheWrite" | "output"; label: string; short: string; hint: string }[] = [
+export const TOKEN_KINDS: readonly {
+  key: "input" | "cacheRead" | "cacheWrite" | "output";
+  label: string;
+  short: string;
+  hint: string;
+}[] = [
   { key: "input", label: "Fresh input", short: "in", hint: "Prompt tokens that missed the cache" },
   { key: "cacheRead", label: "Cache read", short: "cache rd", hint: "Prompt tokens recycled from cache" },
   { key: "cacheWrite", label: "Cache write", short: "cache wr", hint: "Prompt tokens written into the cache" },
@@ -114,7 +127,11 @@ export function SplitBar({ tokens, className = "" }: { tokens: TokenCounts; clas
   return (
     <span className={`split ${className}`} role="img" aria-label={label} title={label}>
       {sum > 0 ? (
-        TOKEN_KINDS.map((k) => (tokens[k.key] > 0 ? <i key={k.key} className={`seg seg-${k.key}`} style={{ flexGrow: tokens[k.key] / sum }} /> : null))
+        TOKEN_KINDS.map((k) =>
+          tokens[k.key] > 0 ? (
+            <i key={k.key} className={`seg seg-${k.key}`} style={{ flexGrow: tokens[k.key] / sum }} />
+          ) : null,
+        )
       ) : (
         <i className="seg seg-none" style={{ flexGrow: 1 }} />
       )}
@@ -147,11 +164,11 @@ export function Spark({ values, id }: { values: readonly number[]; id: string })
   const max = Math.max(0, ...values);
   const peak = max > 0 ? max : 1;
   const points = values.map((v, i) => {
-    const x = 96 * i / Math.max(1, values.length - 1) + 2;
-    return `${x.toFixed(2)},${(27 - v / peak * 23).toFixed(2)}`;
+    const x = (96 * i) / Math.max(1, values.length - 1) + 2;
+    return `${x.toFixed(2)},${(27 - (v / peak) * 23).toFixed(2)}`;
   });
   if (points.length < 2) return <span>–</span>;
-  const end = 27 - values[values.length - 1]! / peak * 23;
+  const end = 27 - (values[values.length - 1]! / peak) * 23;
   return (
     <svg className="spark" viewBox="0 0 100 32" preserveAspectRatio="none" style={personStyle(id)} aria-hidden="true">
       <polygon points={`2,30 ${points.join(" ")} 98,30`} fill="var(--pc)" opacity=".1" />
@@ -185,7 +202,15 @@ export function Move({ movement, previous }: { movement: Movement; previous: str
   }[movement.kind];
   return (
     <span className={`move move-${movement.kind}`} title={text}>
-      <span aria-hidden="true">{movement.kind === "up" ? `↑${movement.by}` : movement.kind === "down" ? `↓${movement.by}` : movement.kind === "new" ? "NEW" : "–"}</span>
+      <span aria-hidden="true">
+        {movement.kind === "up"
+          ? `↑${movement.by}`
+          : movement.kind === "down"
+            ? `↓${movement.by}`
+            : movement.kind === "new"
+              ? "NEW"
+              : "–"}
+      </span>
       <span className="sr-only">{text}</span>
     </span>
   );

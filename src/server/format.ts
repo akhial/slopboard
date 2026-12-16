@@ -60,7 +60,9 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 
 function parts(date: Date, tz: string, options: Intl.DateTimeFormatOptions): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const p of new Intl.DateTimeFormat("en-GB", { timeZone: tz, hourCycle: "h23", ...options }).formatToParts(date)) {
+  for (const p of new Intl.DateTimeFormat("en-GB", { timeZone: tz, hourCycle: "h23", ...options }).formatToParts(
+    date,
+  )) {
     out[p.type] = p.value;
   }
   return out;
@@ -69,9 +71,7 @@ function parts(date: Date, tz: string, options: Intl.DateTimeFormatOptions): Rec
 /** "Tue 02:10", or "Tue 12 Nov 02:10" when the weekday alone would be ambiguous. */
 export function fmtWhen(date: Date, tz: string, withDate: boolean): string {
   const p = parts(date, tz, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  return withDate
-    ? `${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute}`
-    : `${p.weekday} ${p.hour}:${p.minute}`;
+  return withDate ? `${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute}` : `${p.weekday} ${p.hour}:${p.minute}`;
 }
 
 /** "Wed 12 Nov". */

@@ -92,7 +92,7 @@
 }
 .profile h1 {
   min-width: 0;
-  font: 880 clamp(1.7rem, 4cqw, 2.5rem)/1.1 var(--display);
+  font: 880 clamp(1.7rem, 4cqw, 2.5rem) / 1.1 var(--display);
   letter-spacing: -0.045em;
   overflow-wrap: anywhere;
 }
@@ -346,7 +346,11 @@
   background: var(--card-2);
 }
 .pf-metrics button[aria-pressed="true"] {
-  background: linear-gradient(0deg, color-mix(in srgb, var(--gold) 10%, transparent), color-mix(in srgb, var(--gold) 3%, transparent));
+  background: linear-gradient(
+    0deg,
+    color-mix(in srgb, var(--gold) 10%, transparent),
+    color-mix(in srgb, var(--gold) 3%, transparent)
+  );
   box-shadow: inset 0 -3px var(--pf-bar);
 }
 .pf-metrics button > span {
@@ -362,7 +366,7 @@
   color: var(--hot);
 }
 .pf-metrics b {
-  font: 850 clamp(1.6rem, 3.3cqw, 2.2rem)/1.15 var(--display);
+  font: 850 clamp(1.6rem, 3.3cqw, 2.2rem) / 1.15 var(--display);
   letter-spacing: -0.04em;
 }
 .pf-trends {
@@ -472,7 +476,7 @@
   color: var(--muted);
 }
 .pf-pair dd {
-  font: 810 1.32rem/1.4 var(--display);
+  font: 810 1.32rem / 1.4 var(--display);
   letter-spacing: -0.04em;
 }
 .pf-mix {
@@ -493,7 +497,7 @@
 }
 .pf-mix dd,
 .pf-details dd {
-  font: 600 0.79rem/1.45 var(--mono);
+  font: 600 0.79rem / 1.45 var(--mono);
   text-align: right;
 }
 .pf-mix dd span {
@@ -728,7 +732,7 @@
 .pf-request > b {
   font-weight: 690;
 }
-@container profile (max-width:56rem) {
+@container profile (max-width: 56rem) {
   .pf-activity {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -742,7 +746,7 @@
     grid-template-columns: minmax(0, 1fr) 17rem;
   }
 }
-@container profile (max-width:44rem) {
+@container profile (max-width: 44rem) {
   .pf-trends {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -781,7 +785,7 @@
     gap: 1rem;
   }
 }
-@container profile (max-width:36rem) {
+@container profile (max-width: 36rem) {
   .pf-period {
     width: 100%;
     display: flex;
@@ -860,12 +864,12 @@
   }
   .pf-model-value {
     grid-column: 2;
-    grid-row: 1/3;
+    grid-row: 1 / 3;
     font-size: 0.87rem;
   }
   .pf-model summary .icon {
     grid-column: 3;
-    grid-row: 1/3;
+    grid-row: 1 / 3;
   }
   .pf-request {
     padding-inline: 0.85rem;
@@ -881,7 +885,7 @@
     grid-template-columns: 1.6rem repeat(24, minmax(0, 1fr));
   }
 }
-@container profile (max-width:21rem) {
+@container profile (max-width: 21rem) {
   .pf-slot {
     min-height: 2lh;
   }

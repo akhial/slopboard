@@ -22,7 +22,7 @@
   min-width: 0;
 }
 .sp-summary:only-child {
-  grid-column: 1/-1;
+  grid-column: 1 / -1;
 }
 .sp-summary {
   display: grid;
@@ -49,13 +49,13 @@
   gap: 0.5rem;
 }
 .sp-overview h2 {
-  font: 780 1.08rem/1.2 var(--display);
+  font: 780 1.08rem / 1.2 var(--display);
   letter-spacing: -0.02em;
 }
 .sp-summary header > span,
 .sp-labels,
 .sp-month-bars a > span:last-child {
-  font: 600 0.69rem/1.3 var(--mono);
+  font: 600 0.69rem / 1.3 var(--mono);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -69,7 +69,7 @@
   align-items: baseline;
 }
 .sp-headline strong {
-  font: 850 clamp(2.25rem, 4.8cqi, 3.6rem)/1 var(--display);
+  font: 850 clamp(2.25rem, 4.8cqi, 3.6rem) / 1 var(--display);
   letter-spacing: -0.065em;
 }
 .sp-headline span,
@@ -179,7 +179,7 @@
   text-align: center;
 }
 .sp-month-bars b {
-  font: 650 0.78rem/1 var(--mono);
+  font: 650 0.78rem / 1 var(--mono);
 }
 .sp-month-bars a > span:last-child {
   color: var(--muted);
@@ -303,7 +303,7 @@
   align-items: center;
   padding: 0.8rem 1.3rem;
   text-align: right;
-  font: 500 0.86rem/1.2 var(--mono);
+  font: 500 0.86rem / 1.2 var(--mono);
   color: var(--muted);
 }
 .sp-api .sp-grid {
@@ -313,7 +313,7 @@
   text-align: left;
 }
 .sp-grid strong {
-  font: 750 1.05rem/1.25 var(--display);
+  font: 750 1.05rem / 1.25 var(--display);
   color: var(--fg);
   letter-spacing: -0.03em;
 }
@@ -328,7 +328,7 @@
 }
 .sp-labels {
   background: color-mix(in srgb, var(--card-2) 65%, transparent);
-  font: 700 0.68rem/1.2 var(--display);
+  font: 700 0.68rem / 1.2 var(--display);
   padding-block: 0.7rem;
 }
 .sp-grid:focus-visible {
@@ -375,12 +375,12 @@
   white-space: nowrap;
 }
 .sp-name b {
-  font: 680 0.97rem/1.3 var(--font);
+  font: 680 0.97rem / 1.3 var(--font);
   color: var(--fg);
 }
 .sp-name small {
   display: none;
-  font: 500 0.76rem/1.3 var(--font);
+  font: 500 0.76rem / 1.3 var(--font);
   margin-top: 0.15rem;
 }
 .sp-rows summary .sp-name small {
@@ -461,7 +461,7 @@
   color: var(--muted);
 }
 
-@container spending (max-width:55rem) {
+@container spending (max-width: 55rem) {
   .sp-overview > section {
     padding: 1.1rem;
   }
@@ -494,7 +494,7 @@
     font-size: 0.7rem;
   }
 }
-@container spending (max-width:43rem) {
+@container spending (max-width: 43rem) {
   .sp-overview {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -533,7 +533,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-@container spending (max-width:30rem) {
+@container spending (max-width: 30rem) {
   .sp-overview > section {
     padding: 0.95rem;
   }
@@ -600,7 +600,7 @@
   }
 }
 
-@container spending (max-width:20rem) {
+@container spending (max-width: 20rem) {
   .sp-controls nav a {
     font-size: 0.77rem;
   }

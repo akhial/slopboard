@@ -89,7 +89,9 @@ describe("keys add", () => {
     const people = await db.sql`select id, name from people`;
     expect(people.map((p: Record<string, unknown>) => [p.id, p.name])).toEqual([["ada-lovelace", "Ada Lovelace"]]);
     const keys = await keyRows();
-    expect(keys.map((k) => [k.key_hash, k.person_id, k.revoked_at])).toEqual([[hashApiKey(adaKey), "ada-lovelace", null]]);
+    expect(keys.map((k) => [k.key_hash, k.person_id, k.revoked_at])).toEqual([
+      [hashApiKey(adaKey), "ada-lovelace", null],
+    ]);
     await expectNotStored(adaKey);
   });
 
@@ -248,7 +250,9 @@ describe("keys add", () => {
     expect(res.stdout).toContain(hashApiKey(adaKey).slice(0, 12));
     expect(res.stdout).toMatch(/Ada Lovelace\s+ada-lovelace\s+[0-9a-f]{12}\s+active/);
     // The proxy's unlabelled keys are listed by hash as belonging to nobody.
-    expect(res.stdout).toMatch(new RegExp(`\\(nobody\\)\\s+shared\\s+${hashApiKey(OLD_SHARED).slice(0, 12)}\\s+unassigned`));
+    expect(res.stdout).toMatch(
+      new RegExp(`\\(nobody\\)\\s+shared\\s+${hashApiKey(OLD_SHARED).slice(0, 12)}\\s+unassigned`),
+    );
     for (const secret of [adaKey, OLD_SHARED, OTHER]) {
       expect(res.stdout + res.stderr).not.toContain(secret);
     }
@@ -259,10 +263,17 @@ describe("keys assign", () => {
   test("labels an existing key from standard input and re-attributes its past events", async () => {
     // Usage recorded on the shared key before anyone owned it.
     const row = normalizeRecord(
-      usageRecord({ kind: "claude", at: new Date(), apiKey: OLD_SHARED, model: "m", usage: { input: 5, cacheRead: 0, cacheWrite: 0, answer: 5, reasoning: 0 } }),
+      usageRecord({
+        kind: "claude",
+        at: new Date(),
+        apiKey: OLD_SHARED,
+        model: "m",
+        usage: { input: 5, cacheRead: 0, cacheWrite: 0, answer: 5, reasoning: 0 },
+      }),
     )!;
     await insertEvents(db.sql, [row]);
-    const owner = async () => (await db.sql`select person_id, unassigned from events_v where event_id = ${row.event_id}`)[0]!;
+    const owner = async () =>
+      (await db.sql`select person_id, unassigned from events_v where event_id = ${row.event_id}`)[0]!;
     expect(await owner()).toMatchObject({ person_id: "shared", unassigned: true });
 
     const res = await cli(["keys", "assign", "Margaret Hamilton"], { stdin: `${OLD_SHARED}\n` });
@@ -307,7 +318,13 @@ describe("keys revoke and people rename", () => {
     const before = [...proxy.apiKeys!];
     const graceKey = before.find((k) => hashApiKey(k) === graceHashes[0])!;
     const row = normalizeRecord(
-      usageRecord({ kind: "claude", at: new Date(), apiKey: graceKey, model: "m", usage: { input: 1, cacheRead: 0, cacheWrite: 0, answer: 1, reasoning: 0 } }),
+      usageRecord({
+        kind: "claude",
+        at: new Date(),
+        apiKey: graceKey,
+        model: "m",
+        usage: { input: 1, cacheRead: 0, cacheWrite: 0, answer: 1, reasoning: 0 },
+      }),
     )!;
     await insertEvents(db.sql, [row]);
 
@@ -318,7 +335,9 @@ describe("keys revoke and people rename", () => {
     expect(preview.stderr).toContain("--yes");
     expect(preview.stdout + preview.stderr).not.toContain(graceKey);
     expect(proxy.apiKeys).toEqual(before);
-    expect((await db.sql`select revoked_at from api_keys where key_hash = ${graceHashes[0]!}`)[0]!.revoked_at).toBeNull();
+    expect(
+      (await db.sql`select revoked_at from api_keys where key_hash = ${graceHashes[0]!}`)[0]!.revoked_at,
+    ).toBeNull();
 
     const res = await cli(["keys", "revoke", "Grace Hopper", "--yes"]);
     expect(res.code).toBe(0);
@@ -346,7 +365,10 @@ describe("keys revoke and people rename", () => {
     expect(preview.stderr).toMatch(new RegExp(`^${shared}\\s+1\\s`, "m"));
     expect(preview.stderr).toContain("Nothing was changed");
     expect(proxy.apiKeys).toEqual(before);
-    expect((await db.sql`select count(*) as n from api_keys where person_id = 'ada-lovelace' and revoked_at is not null`)[0]!.n).toBe("0");
+    expect(
+      (await db.sql`select count(*) as n from api_keys where person_id = 'ada-lovelace' and revoked_at is not null`)[0]!
+        .n,
+    ).toBe("0");
   });
 
   test("will not empty the proxy's key list unless forced", async () => {
@@ -360,7 +382,9 @@ describe("keys revoke and people rename", () => {
     expect(refused.stderr).toContain("accepts every request without a key");
     expect(refused.stderr).toContain("open to anyone");
     expect(proxy.apiKeys).toEqual([solo]);
-    expect((await db.sql`select revoked_at from api_keys where key_hash = ${hashApiKey(solo)}`)[0]!.revoked_at).toBeNull();
+    expect(
+      (await db.sql`select revoked_at from api_keys where key_hash = ${hashApiKey(solo)}`)[0]!.revoked_at,
+    ).toBeNull();
     expect((await cli(["keys", "drop", hashApiKey(solo).slice(0, 10), "--yes"])).code).toBe(2);
     expect(proxy.apiKeys).toEqual([solo]);
     const forced = await cli(["keys", "revoke", "Solo", "--yes", "--force"]);

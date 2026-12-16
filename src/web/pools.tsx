@@ -31,7 +31,8 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
   const bottom = rem * 10;
   const x = (t: number) => left + ((right - left) * (t - start)) / (end - start);
   const y = (v: number) => bottom - (bottom - top) * Math.max(0, Math.min(1, v / Math.max(1, pool.capacity)));
-  const path = (pts: PoolPoint[]) => pts.map((p, i) => `${i ? "L" : "M"}${x(Date.parse(p.at))} ${y(p.remaining)}`).join(" ");
+  const path = (pts: PoolPoint[]) =>
+    pts.map((p, i) => `${i ? "L" : "M"}${x(Date.parse(p.at))} ${y(p.remaining)}`).join(" ");
   const recorded = path(pool.recorded);
   const first = pool.recorded[0],
     last = pool.recorded.at(-1);
@@ -76,7 +77,14 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
                 </linearGradient>
               </defs>
               {[0, 0.25, 0.5, 0.75, 1].map((p) => (
-                <line className="u-gridline" key={p} x1={left} x2={right} y1={y(pool.capacity * p)} y2={y(pool.capacity * p)} />
+                <line
+                  className="u-gridline"
+                  key={p}
+                  x1={left}
+                  x2={right}
+                  y1={y(pool.capacity * p)}
+                  y2={y(pool.capacity * p)}
+                />
               ))}
               {first && last && (
                 <path
@@ -87,7 +95,14 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
               <path d={recorded} fill="none" stroke="var(--prov)" strokeWidth={2.5} strokeLinejoin="round" />
               <path d={path(pool.projected)} fill="none" stroke="var(--prov)" strokeWidth={2} strokeDasharray="5 4" />
               <line x1={x(now)} x2={x(now)} y1={top} y2={bottom} className="u-crosshair" />
-              <circle cx={x(now)} cy={y(pool.remaining)} r={4.5} fill="var(--prov)" stroke="var(--card)" strokeWidth={1.5} />
+              <circle
+                cx={x(now)}
+                cy={y(pool.remaining)}
+                r={4.5}
+                fill="var(--prov)"
+                stroke="var(--card)"
+                strokeWidth={1.5}
+              />
               {current && (
                 <circle
                   cx={x(Date.parse(current.at))}
@@ -169,6 +184,7 @@ function AccountQuotas({ pool, timezone }: { pool: PoolStatus; timezone: string 
       {pool.accountRemainingPct.map((remaining, i) => {
         const short = pool.accountFiveHour?.[i];
         return (
+          // biome-ignore lint/suspicious/noArrayIndexKey: anonymous per-account quota slots have no account id
           <div key={i}>
             {meter(i, "7d", remaining, pool.accountResetAt[i] ?? null)}
             {dual && meter(i, "5h", short?.remainingPct ?? null, short?.resetAt ?? null)}
@@ -197,7 +213,13 @@ function PoolCard({ pool, now, timezone }: { pool: PoolStatus; now: number; time
       <div className="u-pool-intro">
         <div className={`u-gauge${urgent ? " is-critical" : ""}`}>
           <svg viewBox="0 0 110 88" aria-hidden="true">
-            <path d="M 13,79 A 48 48 0 1 1 97,79" fill="none" pathLength="100" stroke="var(--line-2)" strokeWidth="10" />
+            <path
+              d="M 13,79 A 48 48 0 1 1 97,79"
+              fill="none"
+              pathLength="100"
+              stroke="var(--line-2)"
+              strokeWidth="10"
+            />
             <path
               d="M 13,79 A 48 48 0 1 1 97,79"
               fill="none"
@@ -239,7 +261,8 @@ function PoolCard({ pool, now, timezone }: { pool: PoolStatus; now: number; time
           <dd>
             {pool.nextResetAt ? (
               <>
-                {clock.dayTime(pool.nextResetAt)} {pool.nextResetAmount !== null && <span>+{Math.round(pool.nextResetAmount)}%</span>}
+                {clock.dayTime(pool.nextResetAt)}{" "}
+                {pool.nextResetAmount !== null && <span>+{Math.round(pool.nextResetAmount)}%</span>}
               </>
             ) : (
               "Unknown"
@@ -272,8 +295,8 @@ export function PoolStrip({ board, children }: { board: Board; children?: ReactN
         ))}
       </div>
       <p className="u-caption">
-        Each bar shows one account’s remaining quota and time until reset. Each full top-tier account contributes 100% to its pool.
-        The weekly forecast uses the last hour’s burn rate and scheduled refills.
+        Each bar shows one account’s remaining quota and time until reset. Each full top-tier account contributes 100%
+        to its pool. The weekly forecast uses the last hour’s burn rate and scheduled refills.
       </p>
     </section>
   );

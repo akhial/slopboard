@@ -130,7 +130,8 @@ export function Models({ board }: { board: Board }) {
                     )}
                     {isSub && m.listCostUsd !== null && (
                       <p>
-                        {usd(m.listCostUsd)} at API rates {m.subsidyMultiplier !== null && `· ${m.subsidyMultiplier.toFixed(1)}× subsidy`}
+                        {usd(m.listCostUsd)} at API rates{" "}
+                        {m.subsidyMultiplier !== null && `· ${m.subsidyMultiplier.toFixed(1)}× subsidy`}
                       </p>
                     )}
                   </div>
@@ -160,7 +161,9 @@ export function Feed({ board }: { board: Board }) {
   const matches = board.recent.filter((e) => {
     if (filter === "failed" && !e.failed) return false;
     if (filter === "subagents" && !e.subagent) return false;
-    return [cast.name(e.personId), e.model, e.modelName].some((v) => v.toLowerCase().includes(query.trim().toLowerCase()));
+    return [cast.name(e.personId), e.model, e.modelName].some((v) =>
+      v.toLowerCase().includes(query.trim().toLowerCase()),
+    );
   });
   const { visible, pager, reset } = usePage(matches);
 
@@ -212,6 +215,7 @@ export function Feed({ board }: { board: Board }) {
             {visible.map((e, i) => {
               const today = clock.date(e.at) === clock.date(board.generatedAt);
               return (
+                // biome-ignore lint/suspicious/noArrayIndexKey: recent requests have no unique id and can share timestamps
                 <li key={`${e.at}-${i}`} className="u-request-grid">
                   <time dateTime={e.at} title={clock.stamp(e.at)}>
                     {today ? clock.timeSec(e.at) : `${clock.date(e.at).slice(4)} ${clock.time(e.at)}`}
@@ -239,7 +243,9 @@ export function Feed({ board }: { board: Board }) {
           {pager}
         </>
       ) : (
-        <p className="u-empty">{board.recent.length ? "No matching requests in this sample." : "No requests recorded yet."}</p>
+        <p className="u-empty">
+          {board.recent.length ? "No matching requests in this sample." : "No requests recorded yet."}
+        </p>
       )}
     </section>
   );

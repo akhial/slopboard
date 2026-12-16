@@ -66,12 +66,22 @@ export function testContainer(): Promise<Container> {
     const name = `slopboard-test-${randomBytes(4).toString("hex")}`;
     const port = await freePort();
     const run = docker(
-      "run", "-d", "--name", name,
-      "-p", `127.0.0.1:${port}:5432`,
-      "-e", `POSTGRES_PASSWORD=${PASSWORD}`,
+      "run",
+      "-d",
+      "--name",
+      name,
+      "-p",
+      `127.0.0.1:${port}:5432`,
+      "-e",
+      `POSTGRES_PASSWORD=${PASSWORD}`,
       IMAGE,
       // Throwaway data: trade durability for speed.
-      "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
+      "-c",
+      "fsync=off",
+      "-c",
+      "synchronous_commit=off",
+      "-c",
+      "full_page_writes=off",
     );
     if (!run.ok) throw new Error(`could not start ${IMAGE}: ${run.out}`);
     const container = { name, port };

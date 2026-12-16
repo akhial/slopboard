@@ -3,7 +3,18 @@ import type { Board, PersonRow } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { go, personHref, rangeInfo } from "./data.ts";
 import { clockFor, compact as short, count, full, hourLabel, pct, usd } from "./format.ts";
-import { Avatar, contenders, Move, movementOf, Num, personStyle, Spark, SplitBar, SplitLegend, useSize } from "./ui.tsx";
+import {
+  Avatar,
+  contenders,
+  Move,
+  movementOf,
+  Num,
+  personStyle,
+  Spark,
+  SplitBar,
+  SplitLegend,
+  useSize,
+} from "./ui.tsx";
 import "./ranking.css";
 
 const columns = {
@@ -123,7 +134,13 @@ function Metric({ person: p, metric, board }: { person: PersonRow; metric: SortK
       return p.costUsd === null && p.tokens.total ? (
         <span className="unpriced">Unpriced</span>
       ) : (
-        <span title={board.costMode === "subscription" && p.listCostUsd !== null ? `${usd(p.listCostUsd)} at API list rates` : undefined}>
+        <span
+          title={
+            board.costMode === "subscription" && p.listCostUsd !== null
+              ? `${usd(p.listCostUsd)} at API list rates`
+              : undefined
+          }
+        >
           <Num value={p.costUsd ?? 0} format={usd} />
         </span>
       );
@@ -246,7 +263,10 @@ export function replayRows(board: Board, bucket: number) {
       person,
       total: person.spark.slice(0, bucket + 1).reduce((sum, value) => sum + value, 0),
     }))
-    .sort((a, b) => b.total - a.total || a.person.name.localeCompare(b.person.name) || a.person.id.localeCompare(b.person.id));
+    .sort(
+      (a, b) =>
+        b.total - a.total || a.person.name.localeCompare(b.person.name) || a.person.id.localeCompare(b.person.id),
+    );
 }
 
 function PlayIcon({ pause = false }: { pause?: boolean }) {
@@ -409,7 +429,8 @@ export function Standings({ board, compact = false }: { board: Board; compact?: 
         <>
           <table>
             <caption className="sr-only">
-              Standings by total tokens {rangeInfo(board.range).phrase}. Shared keys and zero-token entries are unranked.
+              Standings by total tokens {rangeInfo(board.range).phrase}. Shared keys and zero-token entries are
+              unranked.
             </caption>
             <thead>
               <tr>
@@ -437,7 +458,11 @@ export function Standings({ board, compact = false }: { board: Board; compact?: 
                   <th
                     scope="col"
                     className="col-trend"
-                    title={board.timeline.unit === "hour" ? `${label("costUsd", board)} per hour` : `${label("costUsd", board)} per day`}
+                    title={
+                      board.timeline.unit === "hour"
+                        ? `${label("costUsd", board)} per hour`
+                        : `${label("costUsd", board)} per day`
+                    }
                   >
                     Trend
                   </th>

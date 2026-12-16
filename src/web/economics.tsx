@@ -57,11 +57,19 @@ export function SpendSummary({ board }: { board: Board }) {
       </div>
       {costUsd !== null && costUsd > 0 && (
         <div className="sp-gauge" aria-hidden="true">
-          {sources.map((p) => p.value !== null && p.value > 0 && <i key={p.id} data-provider={p.id} style={{ flexGrow: p.value }} />)}
+          {sources.map(
+            (p) =>
+              p.value !== null && p.value > 0 && <i key={p.id} data-provider={p.id} style={{ flexGrow: p.value }} />,
+          )}
         </div>
       )}
       {sources.length ? (
-        <a className="sp-sources" href={hrefFor({ spending: "providers" })} onClick={go} title="Compare provider pricing">
+        <a
+          className="sp-sources"
+          href={hrefFor({ spending: "providers" })}
+          onClick={go}
+          title="Compare provider pricing"
+        >
           {sources.map((p) => (
             <span key={p.id} data-provider={p.id}>
               <i />
@@ -169,7 +177,10 @@ export function ServiceDetails({ board, row }: { board: Board; row: Service }) {
         )}
       </dl>
       {isSub && !isModel && (
-        <p>Thread costs include only threads with at least five successful requests. {full(row.substantialThreads)} qualified.</p>
+        <p>
+          Thread costs include only threads with at least five successful requests. {full(row.substantialThreads)}{" "}
+          qualified.
+        </p>
       )}
     </div>
   );
@@ -198,13 +209,15 @@ export function PriceNotes({ board }: { board: Board }) {
       {isSub ? (
         <>
           <p>
-            Subscription fees are allocated by billing cycle and measured quota use. API list value estimates the cost at public rates.
-            Multipliers compare only requests with both prices.
+            Subscription fees are allocated by billing cycle and measured quota use. API list value estimates the cost
+            at public rates. Multipliers compare only requests with both prices.
           </p>
           <p>Weighted tokens count fresh input once, cache reads at 0.1×, cache writes at 1.25× and output at 5×.</p>
         </>
       ) : (
-        <p>Amounts estimate the value of traffic at public API rates. Subscription costs aren’t available for this board.</p>
+        <p>
+          Amounts estimate the value of traffic at public API rates. Subscription costs aren’t available for this board.
+        </p>
       )}
     </details>
   );

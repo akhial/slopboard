@@ -52,10 +52,30 @@ export interface SyntheticRecord {
 const NO_USAGE: Usage = { input: 0, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 };
 
 const FAMILY: Record<ProviderKind, { provider: string; executor: string; endpoint: string; agent: string }> = {
-  claude: { provider: "claude", executor: "ClaudeExecutor", endpoint: "POST /v1/messages", agent: "claude-cli/2.9.14 (external, cli)" },
-  codex: { provider: "codex", executor: "CodexExecutor", endpoint: "POST /v1/responses", agent: "codex_cli_rs/0.142.0 (Ubuntu 24.04; x86_64)" },
-  gemini: { provider: "gemini", executor: "GeminiExecutor", endpoint: "POST /v1beta/models/*action", agent: "GeminiCLI/0.31.0 (linux; x64)" },
-  other: { provider: "openai-compatibility", executor: "OpenAICompatExecutor", endpoint: "POST /v1/chat/completions", agent: "opencode/1.4.2" },
+  claude: {
+    provider: "claude",
+    executor: "ClaudeExecutor",
+    endpoint: "POST /v1/messages",
+    agent: "claude-cli/2.9.14 (external, cli)",
+  },
+  codex: {
+    provider: "codex",
+    executor: "CodexExecutor",
+    endpoint: "POST /v1/responses",
+    agent: "codex_cli_rs/0.142.0 (Ubuntu 24.04; x86_64)",
+  },
+  gemini: {
+    provider: "gemini",
+    executor: "GeminiExecutor",
+    endpoint: "POST /v1beta/models/*action",
+    agent: "GeminiCLI/0.31.0 (linux; x64)",
+  },
+  other: {
+    provider: "openai-compatibility",
+    executor: "OpenAICompatExecutor",
+    endpoint: "POST /v1/chat/completions",
+    agent: "opencode/1.4.2",
+  },
 };
 
 /** The flat `tokens` object, with each family's own idea of what includes what. */

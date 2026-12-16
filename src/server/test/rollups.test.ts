@@ -46,20 +46,9 @@ afterAll(async () => {
 describe("analytics rollups", () => {
   test("mergeBucketRanges collapses contiguous 15-minute buckets", () => {
     const t0 = Date.parse("2026-12-10T10:00:00.000Z");
-    const merged = mergeBucketRanges([
-      t0,
-      t0 + ROLLUP_BUCKET_MS,
-      t0 + 2 * ROLLUP_BUCKET_MS,
-      t0 + 5 * ROLLUP_BUCKET_MS,
-    ]);
-    expect(merged.starts).toEqual([
-      "2026-12-10T10:00:00.000Z",
-      "2026-12-10T11:15:00.000Z",
-    ]);
-    expect(merged.ends).toEqual([
-      "2026-12-10T10:45:00.000Z",
-      "2026-12-10T11:30:00.000Z",
-    ]);
+    const merged = mergeBucketRanges([t0, t0 + ROLLUP_BUCKET_MS, t0 + 2 * ROLLUP_BUCKET_MS, t0 + 5 * ROLLUP_BUCKET_MS]);
+    expect(merged.starts).toEqual(["2026-12-10T10:00:00.000Z", "2026-12-10T11:15:00.000Z"]);
+    expect(merged.ends).toEqual(["2026-12-10T10:45:00.000Z", "2026-12-10T11:30:00.000Z"]);
   });
 
   test("handles cross-bucket retried failures, half-hour timezones, and direct SQL mutations", async () => {

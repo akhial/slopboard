@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { buildPoolStatuses } from "../pools.ts";
-import { analyzeBillingCycles, attributeAccountEvents, filterGlitchSamples, type QuotaPoint } from "../subscriptions.ts";
+import {
+  analyzeBillingCycles,
+  attributeAccountEvents,
+  filterGlitchSamples,
+  type QuotaPoint,
+} from "../subscriptions.ts";
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -127,7 +132,7 @@ describe("buildPoolStatuses", () => {
         mk("m4", "max20", 100, 100, 100, resetMon),
         // Burned 15% over the earlier 5h (3%/h), then 6% in the last ~55m (~6.5%/h).
         mk("m5", "max20", 70, 85, 91, resetMon),
-        mk("mid", "max5", 0, 0, 0, resetSat),   // 50% pool remaining
+        mk("mid", "max5", 0, 0, 0, resetSat), // 50% pool remaining
         mk("pro", "pro", 100, 100, 100, resetMon), // 0% pool remaining
         { ...mk("ignored", "max20", 0, 0, 0, resetMon), ignored: true },
       ],

@@ -78,6 +78,7 @@ function Race() {
         <video
           className="race-film"
           aria-hidden="true"
+          tabIndex={-1}
           ref={player}
           muted
           playsInline
@@ -104,11 +105,19 @@ export function Leader({ board }: { board: Board }) {
   return (
     <section className="leader" aria-label="Race leader">
       <Race />
-      <a className="leader-content" href={personHref(leader.id)} onClick={go} title={`Open ${leader.name}’s usage report`}>
+      <a
+        className="leader-content"
+        href={personHref(leader.id)}
+        onClick={go}
+        title={`Open ${leader.name}’s usage report`}
+      >
         <div className="leader-label">
           <Icon name="trophy" /> Race leader <i aria-hidden="true" />
         </div>
-        <p className="leader-name" style={{ "--letters": Math.max(1, Array.from(leader.name).length) } as CSSProperties}>
+        <p
+          className="leader-name"
+          style={{ "--letters": Math.max(1, Array.from(leader.name).length) } as CSSProperties}
+        >
           <span>{leader.name}</span>
           <Icon name="open" />
         </p>
@@ -156,7 +165,14 @@ function Traffic({ board }: { board: Board }) {
       <path d="M0 10H240M0 30H240M0 50H240" stroke="var(--line-2)" strokeDasharray="2 4" fill="none" />
       <path d={path + " V56 H0Z"} fill="url(#fuel)" />
       <path d={path} fill="none" stroke="currentColor" strokeWidth="2.25" strokeLinejoin="round" />
-      <circle cx="240" cy={y(totals[totals.length - 1]!)} r="3.75" fill="currentColor" stroke="var(--card)" strokeWidth="1.5" />
+      <circle
+        cx="240"
+        cy={y(totals[totals.length - 1]!)}
+        r="3.75"
+        fill="currentColor"
+        stroke="var(--card)"
+        strokeWidth="1.5"
+      />
     </svg>
   );
 }
@@ -186,7 +202,13 @@ export function TeamStats({ board }: { board: Board }) {
       href: hrefFor({ view: "usage", usage: "requests" }),
       title: `${full(t.failedRequests)} failed requests`,
     },
-    { icon: "thread", label: "Threads", value: <Num value={t.threads} />, href: usage, title: "Top-level conversations" },
+    {
+      icon: "thread",
+      label: "Threads",
+      value: <Num value={t.threads} />,
+      href: usage,
+      title: "Top-level conversations",
+    },
     { icon: "robot", label: "Subagents", value: <Num value={t.subagents} />, href: usage, title: "Helper sessions" },
   ] as const;
   return (

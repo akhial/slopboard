@@ -65,7 +65,11 @@ export interface PoolAccountInput {
 const clampPct = (v: number): number => Math.min(100, Math.max(0, v));
 const round2 = (v: number): number => Math.round(v * 100) / 100;
 
-function defaultPlanWeights(provider: string, currentPlans: readonly string[], pastPlans: readonly string[]): Map<string, number> {
+function defaultPlanWeights(
+  provider: string,
+  currentPlans: readonly string[],
+  pastPlans: readonly string[],
+): Map<string, number> {
   const units = PLAN_WEEKLY_UNITS[provider] ?? {};
   const known = currentPlans.map((p) => units[p]).filter((v): v is number => v !== undefined);
   const reference = known.length > 0 ? Math.max(...known) : 1;
@@ -186,9 +190,7 @@ function weighSeries(
   const first = series[0]!.t;
   const last = series[series.length - 1]!.t;
   const changes = new Set(earlierWeights.map((e) => e.until).filter((t) => t > first && t <= last));
-  const jumps = new Set(
-    series.filter((pt, idx) => idx > 0 && series[idx - 1]!.t === pt.t).map((pt) => pt.t),
-  );
+  const jumps = new Set(series.filter((pt, idx) => idx > 0 && series[idx - 1]!.t === pt.t).map((pt) => pt.t));
   const times = Array.from(new Set([...series.map((pt) => pt.t), ...changes])).sort((a, b) => a - b);
   return times.flatMap((t) => {
     const after = { t, v: weightAt(t, "post") * valueAt(series, t, "post") };
@@ -210,8 +212,7 @@ function sumSeries(inputs: readonly SeriesPoint[][]): SeriesPoint[] {
     }
   }
   const sorted = Array.from(times).sort((a, b) => a - b);
-  const total = (t: number, side: "pre" | "post") =>
-    active.reduce((sum, s) => sum + valueAt(s, t, side), 0);
+  const total = (t: number, side: "pre" | "post") => active.reduce((sum, s) => sum + valueAt(s, t, side), 0);
   const out: SeriesPoint[] = [];
   for (const t of sorted) {
     if (jumpTimes.has(t)) {
@@ -267,7 +268,13 @@ interface SimAccount {
 }
 
 function projectPool(
-  accounts: readonly { weight: number; remaining: number; burnRate: number | null; nextReset: number | null; endsAt: number | null }[],
+  accounts: readonly {
+    weight: number;
+    remaining: number;
+    burnRate: number | null;
+    nextReset: number | null;
+    endsAt: number | null;
+  }[],
   poolRate: number,
   start: number,
   end: number,
@@ -437,7 +444,10 @@ function compactSeries(series: readonly SeriesPoint[], maxPoints: number): PoolP
     });
 }
 
-function resolvePlans(samples: readonly QuotaPoint[], explicitPlan: string | null): {
+function resolvePlans(
+  samples: readonly QuotaPoint[],
+  explicitPlan: string | null,
+): {
   currentPlan: string;
   planChanges: { t: number; plan: string }[];
 } {
@@ -477,7 +487,13 @@ export function buildPoolStatuses(
   const filterSet = providersFilter ? new Set(providersFilter.map((p) => p.toLowerCase())) : null;
   const byProvider = new Map<
     string,
-    { clean: QuotaPoint[]; fiveHour?: QuotaPoint; currentPlan: string; planChanges: { t: number; plan: string }[]; endsAtMs: number | null }[]
+    {
+      clean: QuotaPoint[];
+      fiveHour?: QuotaPoint;
+      currentPlan: string;
+      planChanges: { t: number; plan: string }[];
+      endsAtMs: number | null;
+    }[]
   >();
 
   for (const acc of inputs) {
@@ -550,8 +566,7 @@ export function buildPoolStatuses(
     const capacity = prepared.reduce((s, a) => s + a.weight * 100, 0);
     const remaining = prepared.reduce((s, a) => s + a.weight * a.remaining, 0);
     const rated = prepared.filter((a) => a.burnRate !== null);
-    const burnRate =
-      rated.length > 0 ? rated.reduce((s, a) => s + a.weight * (a.burnRate as number), 0) : null;
+    const burnRate = rated.length > 0 ? rated.reduce((s, a) => s + a.weight * (a.burnRate as number), 0) : null;
 
     const recordedRaw = sumSeries(prepared.map((a) => clipSeries(a.pooled, recordedFrom, nowMs)));
     const proj = projectPool(
@@ -573,9 +588,10 @@ export function buildPoolStatuses(
       accounts: prepared.length,
       accountRemainingPct: prepared.map((a) => round2(a.remaining)),
       accountResetAt: prepared.map((a) => (a.nextReset === null ? null : new Date(a.nextReset).toISOString())),
-      accountFiveHour: provider === "antigravity"
-        ? accounts.map(({ fiveHour, endsAtMs }) => fiveHourQuota(fiveHour, endsAtMs, nowMs))
-        : [],
+      accountFiveHour:
+        provider === "antigravity"
+          ? accounts.map(({ fiveHour, endsAtMs }) => fiveHourQuota(fiveHour, endsAtMs, nowMs))
+          : [],
       remaining: round2(Math.max(0, remaining)),
       capacity: round2(capacity),
       burnPerHour: burnRate === null ? null : round2(Math.max(0, burnRate)),

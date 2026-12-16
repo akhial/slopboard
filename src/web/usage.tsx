@@ -67,7 +67,9 @@ function TokenMix({ board }: { board: Board }) {
         </dl>
       </div>
       <p className="u-caption">
-        {tokens.reasoning ? `${compact(tokens.reasoning)} reasoning tokens included in output` : "Output includes any reasoning tokens."}
+        {tokens.reasoning
+          ? `${compact(tokens.reasoning)} reasoning tokens included in output`
+          : "Output includes any reasoning tokens."}
       </p>
     </section>
   );

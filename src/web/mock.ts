@@ -71,12 +71,54 @@ interface ModelDef {
 }
 
 const MODELS: readonly ModelDef[] = [
-  { id: "claude-fable-5-2", name: "Claude Fable 5.2", provider: "anthropic", price: [8, 0.2, 10, 40], writesCache: true, reasoning: 0.45 },
-  { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", price: [4, 0.2, 5, 20], writesCache: true, reasoning: 0.35 },
-  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "anthropic", price: [2, 0.1, 2.5, 10], writesCache: true, reasoning: 0.25 },
-  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", price: [0.1, 0.01, 0.125, 0.5], writesCache: true, reasoning: 0.1 },
-  { id: "gpt-5.3-codex", name: "GPT-5.3 Codex", provider: "openai", price: [1.5, 0.15, 0, 12], writesCache: false, reasoning: 0.6 },
-  { id: "codex-nightly-preview", name: "Codex Nightly (preview)", provider: "openai", price: null, writesCache: false, reasoning: 0.5 },
+  {
+    id: "claude-fable-5-2",
+    name: "Claude Fable 5.2",
+    provider: "anthropic",
+    price: [8, 0.2, 10, 40],
+    writesCache: true,
+    reasoning: 0.45,
+  },
+  {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    provider: "anthropic",
+    price: [4, 0.2, 5, 20],
+    writesCache: true,
+    reasoning: 0.35,
+  },
+  {
+    id: "claude-sonnet-5-5",
+    name: "Claude Sonnet 5.5",
+    provider: "anthropic",
+    price: [2, 0.1, 2.5, 10],
+    writesCache: true,
+    reasoning: 0.25,
+  },
+  {
+    id: "claude-haiku-5-5",
+    name: "Claude Haiku 5.5",
+    provider: "anthropic",
+    price: [0.1, 0.01, 0.125, 0.5],
+    writesCache: true,
+    reasoning: 0.1,
+  },
+  {
+    id: "gpt-5.3-codex",
+    name: "GPT-5.3 Codex",
+    provider: "openai",
+    price: [1.5, 0.15, 0, 12],
+    writesCache: false,
+    reasoning: 0.6,
+  },
+  {
+    id: "codex-nightly-preview",
+    name: "Codex Nightly (preview)",
+    provider: "openai",
+    price: null,
+    writesCache: false,
+    reasoning: 0.5,
+  },
 ];
 const M = { fable: 0, opus: 1, sonnet: 2, haiku: 3, codex: 4, preview: 5 } as const;
 
@@ -128,8 +170,15 @@ const PEOPLE: readonly Profile[] = [
     threads: 5.2,
     hours: hours({ "0-2": 7, "3-3": 3, "10-12": 1, "13-18": 2, "19-20": 4, "21-23": 9 }, 0.05),
     weekend: 0.45,
-    models: [[M.fable, 8], [M.opus, 2]],
-    subModels: [[M.haiku, 5], [M.sonnet, 4], [M.fable, 1]],
+    models: [
+      [M.fable, 8],
+      [M.opus, 2],
+    ],
+    subModels: [
+      [M.haiku, 5],
+      [M.sonnet, 4],
+      [M.fable, 1],
+    ],
     subRate: 0.034,
     length: 46,
     failRate: 0.012,
@@ -145,8 +194,15 @@ const PEOPLE: readonly Profile[] = [
     threads: 5.6,
     hours: hours({ "8-8": 3, "9-12": 9, "13-13": 3, "14-17": 8, "18-18": 2 }, 0.02),
     weekend: 0.3,
-    models: [[M.opus, 6], [M.sonnet, 3], [M.fable, 1]],
-    subModels: [[M.haiku, 7], [M.sonnet, 3]],
+    models: [
+      [M.opus, 6],
+      [M.sonnet, 3],
+      [M.fable, 1],
+    ],
+    subModels: [
+      [M.haiku, 7],
+      [M.sonnet, 3],
+    ],
     subRate: 0.02,
     length: 40,
     failRate: 0.006,
@@ -162,7 +218,11 @@ const PEOPLE: readonly Profile[] = [
     threads: 4.6,
     hours: hours({ "6-6": 4, "7-11": 9, "12-14": 4, "15-16": 1 }, 0.03),
     weekend: 1.5,
-    models: [[M.codex, 7], [M.preview, 2], [M.sonnet, 1]],
+    models: [
+      [M.codex, 7],
+      [M.preview, 2],
+      [M.sonnet, 1],
+    ],
     subModels: [[M.codex, 1]],
     subRate: 0.008,
     length: 36,
@@ -179,8 +239,15 @@ const PEOPLE: readonly Profile[] = [
     threads: 2.6,
     hours: hours({ "11-13": 3, "14-19": 8, "20-22": 5 }, 0.05),
     weekend: 0.6,
-    models: [[M.sonnet, 5], [M.fable, 3], [M.haiku, 2]],
-    subModels: [[M.haiku, 8], [M.sonnet, 2]],
+    models: [
+      [M.sonnet, 5],
+      [M.fable, 3],
+      [M.haiku, 2],
+    ],
+    subModels: [
+      [M.haiku, 8],
+      [M.sonnet, 2],
+    ],
     subRate: 0.075,
     length: 30,
     failRate: 0.04,
@@ -197,8 +264,15 @@ const PEOPLE: readonly Profile[] = [
     threads: 4.2,
     hours: hours({ "9-11": 6, "12-13": 2, "14-18": 7, "19-21": 2 }, 0.04),
     weekend: 0.25,
-    models: [[M.fable, 5], [M.opus, 4], [M.sonnet, 1]],
-    subModels: [[M.sonnet, 6], [M.haiku, 4]],
+    models: [
+      [M.fable, 5],
+      [M.opus, 4],
+      [M.sonnet, 1],
+    ],
+    subModels: [
+      [M.sonnet, 6],
+      [M.haiku, 4],
+    ],
     subRate: 0.04,
     length: 52,
     failRate: 0.01,
@@ -411,7 +485,21 @@ function session(
     if (root && rng.next() < 0.03) gap += rng.between(6, 28) * 60_000; // went for coffee
     t += gap;
     if (rng.next() < who.failRate) {
-      out.push({ t, p: pi, m: mi, inp: 0, cr: 0, cw: 0, out: 0, rs: 0, total: 0, cost: model.price ? 0 : null, thread, sub, failed: true });
+      out.push({
+        t,
+        p: pi,
+        m: mi,
+        inp: 0,
+        cr: 0,
+        cw: 0,
+        out: 0,
+        rs: 0,
+        total: 0,
+        cost: model.price ? 0 : null,
+        thread,
+        sub,
+        failed: true,
+      });
       continue;
     }
     if (i > 0) context += rng.next() < 0.06 ? rng.between(18_000, 70_000) : rng.between(300, 6_500);
@@ -493,7 +581,9 @@ function getWorld(now: number): World {
   nextSession = 1;
   // The whole of today is simulated up front; boards only ever look at requests up to "now".
   for (let daysAgo = HISTORY_DAYS - 1; daysAgo >= 0; daysAgo--) {
-    PEOPLE.forEach((who, pi) => simulateDay(events, pi, who, today - daysAgo, daysAgo));
+    PEOPLE.forEach((who, pi) => {
+      simulateDay(events, pi, who, today - daysAgo, daysAgo);
+    });
   }
   events.sort((a, b) => a.t - b.t);
   world = { today, events };
@@ -625,7 +715,15 @@ function windowFor(range: RangeKey, w: World, cut: number): Window {
 }
 
 function emptyAwards(): Award[] {
-  return AWARDS.map((a) => ({ id: a.id, title: a.title, emoji: a.emoji, blurb: a.blurb, winnerId: null, value: null, runnerUpId: null }));
+  return AWARDS.map((a) => ({
+    id: a.id,
+    title: a.title,
+    emoji: a.emoji,
+    blurb: a.blurb,
+    winnerId: null,
+    value: null,
+    runnerUpId: null,
+  }));
 }
 
 interface AwardDef {
@@ -675,7 +773,8 @@ const AWARDS: readonly AwardDef[] = [
     id: "big-spender",
     title: "Why Plans Have Caps",
     emoji: "🧾",
-    blurb: "Burned the biggest share of the team's subscription budget. Single-handedly justifying the next tier upgrade.",
+    blurb:
+      "Burned the biggest share of the team's subscription budget. Single-handedly justifying the next tier upgrade.",
     score: (a) => (a.priced && a.cost > 0 ? a.cost / 50 : null),
     format: (v) => `${usd(v)} real spend`,
   },
@@ -773,7 +872,17 @@ function emptyBoard(range: RangeKey, now: number, registered: boolean, providers
     holders: null,
     lastEventAt: null,
     collectorLagSeconds: registered ? 4 : null,
-    totals: { requests: 0, failedRequests: 0, tokens: { ...ZERO }, costUsd: 0, listCostUsd: 0, threads: 0, subagents: 0, people: 0, tokensPerMinuteNow: 0 },
+    totals: {
+      requests: 0,
+      failedRequests: 0,
+      tokens: { ...ZERO },
+      costUsd: 0,
+      listCostUsd: 0,
+      threads: 0,
+      subagents: 0,
+      people: 0,
+      tokensPerMinuteNow: 0,
+    },
     people,
     models: [],
     providerEconomics: [],
@@ -794,8 +903,11 @@ export function mockBoard(
   now: number = Date.now(),
 ): Board {
   const activeProviders =
-    providers && providers.length > 0 ? [...new Set(providers.map((p) => p.trim().toLowerCase()).filter(Boolean))].sort() : null;
-  if (scenario === "empty" || scenario === "never") return emptyBoard(range, now, scenario === "empty", activeProviders);
+    providers && providers.length > 0
+      ? [...new Set(providers.map((p) => p.trim().toLowerCase()).filter(Boolean))].sort()
+      : null;
+  if (scenario === "empty" || scenario === "never")
+    return emptyBoard(range, now, scenario === "empty", activeProviders);
   const w = getWorld(now);
   const clock = clockFor(TZ);
   const lag = scenario === "stale" ? STALE_LAG_SECONDS : scenario === "lagging" ? LAGGING_SECONDS : 0;
@@ -817,7 +929,17 @@ export function mockBoard(
 
   const aggs = PEOPLE.map(() => newAgg(bucketCount));
   const team = newAgg(0);
-  const modelAggs = MODELS.map(() => ({ requests: 0, inp: 0, cr: 0, cw: 0, out: 0, rs: 0, total: 0, cost: 0, byPerson: new Array<number>(PEOPLE.length).fill(0) }));
+  const modelAggs = MODELS.map(() => ({
+    requests: 0,
+    inp: 0,
+    cr: 0,
+    cw: 0,
+    out: 0,
+    rs: 0,
+    total: 0,
+    cost: 0,
+    byPerson: new Array<number>(PEOPLE.length).fill(0),
+  }));
   const threads = new Map<number, ThreadAgg>();
   const hourSlots = new Map<number, { tokens: number; requests: number; people: Set<number> }>();
   let fattest: Ev | null = null;
@@ -874,7 +996,15 @@ export function mockBoard(
 
     let th = threads.get(e.thread);
     if (!th) {
-      th = { tokens: 0, requests: 0, first: e.t, last: e.t, p: e.p, byModel: new Array<number>(MODELS.length).fill(0), subs: new Set() };
+      th = {
+        tokens: 0,
+        requests: 0,
+        first: e.t,
+        last: e.t,
+        p: e.p,
+        byModel: new Array<number>(MODELS.length).fill(0),
+        subs: new Set(),
+      };
       threads.set(e.thread, th);
     }
     th.tokens += e.total;
@@ -910,7 +1040,9 @@ export function mockBoard(
       .map((total, p) => ({ total, p }))
       .filter((x) => x.total > 0 && !PEOPLE[x.p]?.unassigned)
       .sort((x, y) => y.total - x.total)
-      .forEach((x, i) => previousRank.set(x.p, i + 1));
+      .forEach((x, i) => {
+        previousRank.set(x.p, i + 1);
+      });
   }
 
   // Streaks, heatmap, and monthly spend look across all time (or last 28d for heatmap), whatever the range.
@@ -918,7 +1050,10 @@ export function mockBoard(
   const lastSeen = new Array<number>(PEOPLE.length).fill(0);
   const heatFrom = dayStart(w.today - 27);
   const heat = new Map<number, HeatCell>();
-  const monthlyMap = new Map<string, Map<number, { requests: number; tokens: number; listCost: number; priced: boolean }>>();
+  const monthlyMap = new Map<
+    string,
+    Map<number, { requests: number; tokens: number; listCost: number; priced: boolean }>
+  >();
   for (let i = 0; i < end; i++) {
     const e = events[i];
     if (!e) continue;
@@ -966,7 +1101,10 @@ export function mockBoard(
           }
           return { personId: id, costUsd, listCostUsd, tokens: v.tokens, requests: v.requests };
         })
-        .sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens - a.tokens || a.personId.localeCompare(b.personId));
+        .sort(
+          (a, b) =>
+            (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens - a.tokens || a.personId.localeCompare(b.personId),
+        );
       return {
         month,
         costUsd: hasCost ? costSum / 50 : requests === 0 ? 0 : null,
@@ -985,7 +1123,9 @@ export function mockBoard(
   // Every registered person gets a row, active or not: assigned people in rank order, then the
   // shared key if it has ever had traffic. Only assigned people are ranked.
   const byTokens = (x: number, y: number) =>
-    (aggs[y]?.total ?? 0) - (aggs[x]?.total ?? 0) || (aggs[y]?.requests ?? 0) - (aggs[x]?.requests ?? 0) || (PEOPLE[x]?.id ?? "").localeCompare(PEOPLE[y]?.id ?? "");
+    (aggs[y]?.total ?? 0) - (aggs[x]?.total ?? 0) ||
+    (aggs[y]?.requests ?? 0) - (aggs[x]?.requests ?? 0) ||
+    (PEOPLE[x]?.id ?? "").localeCompare(PEOPLE[y]?.id ?? "");
   const assigned = PEOPLE.map((_, p) => p)
     .filter((p) => !PEOPLE[p]?.unassigned)
     .sort(byTokens);
@@ -1072,7 +1212,21 @@ export function mockBoard(
     const prov = (MODELS[e.m]?.provider ?? "unknown").toLowerCase();
     let agg = provMap.get(prov);
     if (!agg) {
-      agg = { requests: 0, threads: new Set(), inp: 0, cr: 0, cw: 0, out: 0, rs: 0, total: 0, eff: 0, sub: 0, list: 0, hasSub: false, hasList: false };
+      agg = {
+        requests: 0,
+        threads: new Set(),
+        inp: 0,
+        cr: 0,
+        cw: 0,
+        out: 0,
+        rs: 0,
+        total: 0,
+        eff: 0,
+        sub: 0,
+        list: 0,
+        hasSub: false,
+        hasList: false,
+      };
       provMap.set(prov, agg);
     }
     agg.requests++;
@@ -1107,9 +1261,13 @@ export function mockBoard(
         subCostUsd,
         listCostUsd,
         quotaWeeks,
-        subsidyMultiplier: subCostUsd !== null && subCostUsd > 0 && listCostUsd !== null && listCostUsd > 0 ? listCostUsd / subCostUsd : null,
+        subsidyMultiplier:
+          subCostUsd !== null && subCostUsd > 0 && listCostUsd !== null && listCostUsd > 0
+            ? listCostUsd / subCostUsd
+            : null,
         apiUsdPerQuotaWeek: quotaWeeks > 0 && listCostUsd !== null ? listCostUsd / quotaWeeks : null,
-        subUsdPerMillionEffTokens: subCostUsd !== null && subCostUsd > 0 && a.eff > 0 ? (subCostUsd / a.eff) * 1e6 : null,
+        subUsdPerMillionEffTokens:
+          subCostUsd !== null && subCostUsd > 0 && a.eff > 0 ? (subCostUsd / a.eff) * 1e6 : null,
         outputTokensPerSubDollar: subCostUsd !== null && subCostUsd > 0 && a.out > 0 ? a.out / subCostUsd : null,
         medianThreadSubCostUsd: subCostUsd !== null && a.threads.size > 0 ? subCostUsd / a.threads.size : null,
         avgThreadSubCostUsd: subCostUsd !== null && a.threads.size > 0 ? subCostUsd / a.threads.size : null,
@@ -1421,8 +1579,22 @@ export function mockBoard(
       isRemainder: false,
       note: null,
       providers: [
-        { provider: "claude", seats: 2.5, monthlyCostUsd: 500, poolShare: 2.5 / 6, isRemainder: false, effectiveFrom: isoDay(-14) },
-        { provider: "codex", seats: 0.25, monthlyCostUsd: 50, poolShare: 0.25, isRemainder: false, effectiveFrom: isoDay(-11) },
+        {
+          provider: "claude",
+          seats: 2.5,
+          monthlyCostUsd: 500,
+          poolShare: 2.5 / 6,
+          isRemainder: false,
+          effectiveFrom: isoDay(-14),
+        },
+        {
+          provider: "codex",
+          seats: 0.25,
+          monthlyCostUsd: 50,
+          poolShare: 0.25,
+          isRemainder: false,
+          effectiveFrom: isoDay(-11),
+        },
       ],
     },
     {
@@ -1431,8 +1603,22 @@ export function mockBoard(
       isRemainder: false,
       note: null,
       providers: [
-        { provider: "claude", seats: 1.5, monthlyCostUsd: 300, poolShare: 1.5 / 6, isRemainder: false, effectiveFrom: isoDay(-10) },
-        { provider: "codex", seats: 0.25, monthlyCostUsd: 50, poolShare: 0.25, isRemainder: false, effectiveFrom: isoDay(-11) },
+        {
+          provider: "claude",
+          seats: 1.5,
+          monthlyCostUsd: 300,
+          poolShare: 1.5 / 6,
+          isRemainder: false,
+          effectiveFrom: isoDay(-10),
+        },
+        {
+          provider: "codex",
+          seats: 0.25,
+          monthlyCostUsd: 50,
+          poolShare: 0.25,
+          isRemainder: false,
+          effectiveFrom: isoDay(-11),
+        },
       ],
     },
     {
@@ -1441,8 +1627,22 @@ export function mockBoard(
       isRemainder: false,
       note: null,
       providers: [
-        { provider: "claude", seats: 1, monthlyCostUsd: 200, poolShare: 1 / 6, isRemainder: false, effectiveFrom: isoDay(-30) },
-        { provider: "codex", seats: 0.25, monthlyCostUsd: 50, poolShare: 0.25, isRemainder: false, effectiveFrom: isoDay(-11) },
+        {
+          provider: "claude",
+          seats: 1,
+          monthlyCostUsd: 200,
+          poolShare: 1 / 6,
+          isRemainder: false,
+          effectiveFrom: isoDay(-30),
+        },
+        {
+          provider: "codex",
+          seats: 0.25,
+          monthlyCostUsd: 50,
+          poolShare: 0.25,
+          isRemainder: false,
+          effectiveFrom: isoDay(-11),
+        },
       ],
     },
     {
@@ -1465,8 +1665,24 @@ export function mockBoard(
     };
   });
   const mockChanges = [
-    { date: isoDay(-10), provider: "claude", holderId: "speed-transfer", holderName: "Speed Transfer", previousSeats: 1, seats: 1.5, note: "Added 0.5 seat" },
-    { date: isoDay(-11), provider: "codex", holderId: "memo", holderName: "Memo", previousSeats: 0.5, seats: 0.25, note: "Split 4 ways" },
+    {
+      date: isoDay(-10),
+      provider: "claude",
+      holderId: "speed-transfer",
+      holderName: "Speed Transfer",
+      previousSeats: 1,
+      seats: 1.5,
+      note: "Added 0.5 seat",
+    },
+    {
+      date: isoDay(-11),
+      provider: "codex",
+      holderId: "memo",
+      holderName: "Memo",
+      previousSeats: 0.5,
+      seats: 0.25,
+      note: "Split 4 ways",
+    },
   ].filter((c) => !activeProviders || activeProviders.includes(c.provider));
   const holders =
     mockHolderPools.length > 0
@@ -1527,7 +1743,9 @@ export function mockPersonDetail(
   now: number = Date.now(),
 ): PersonDetail | null {
   const activeProviders =
-    providers && providers.length > 0 ? [...new Set(providers.map((p) => p.trim().toLowerCase()).filter(Boolean))].sort() : null;
+    providers && providers.length > 0
+      ? [...new Set(providers.map((p) => p.trim().toLowerCase()).filter(Boolean))].sort()
+      : null;
   const w = getWorld(now);
   const todayStr = localDateString(w.today);
   const currentMonth = todayStr.slice(0, 7);
@@ -1607,10 +1825,7 @@ export function mockPersonDetail(
   });
   const byMonth = new Map<string, MonthBucket>();
   const byDay = new Map<string, MonthBucket>();
-  const byModel = new Map<
-    number,
-    MonthBucket & { eff: number }
-  >();
+  const byModel = new Map<number, MonthBucket & { eff: number }>();
   const byProv = new Map<string, MonthBucket>();
   const byHour = new Array<number>(24).fill(0);
   const heat = new Map<number, HeatCell>();
@@ -1817,7 +2032,10 @@ export function mockPersonDetail(
         costShare: sCost !== null && sCost > 0 && costUsd !== null ? Math.min(1, Math.max(0, costUsd / sCost)) : null,
       };
     })
-    .sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens.total - a.tokens.total || a.model.localeCompare(b.model));
+    .sort(
+      (a, b) =>
+        (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens.total - a.tokens.total || a.model.localeCompare(b.model),
+    );
 
   const byProvider: PersonProviderRow[] = [...byProv.entries()]
     .map(([provider, b]) => {
@@ -1833,7 +2051,12 @@ export function mockPersonDetail(
         subsidyMultiplier: costUsd !== null && costUsd > 0 && listCostUsd !== null ? listCostUsd / costUsd : null,
       };
     })
-    .sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens.total - a.tokens.total || a.provider.localeCompare(b.provider));
+    .sort(
+      (a, b) =>
+        (b.costUsd ?? -1) - (a.costUsd ?? -1) ||
+        b.tokens.total - a.tokens.total ||
+        a.provider.localeCompare(b.provider),
+    );
 
   return {
     generatedAt: new Date(now).toISOString(),

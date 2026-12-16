@@ -3,9 +3,17 @@
 
 import type { Board, PersonDetail } from "../../shared/api.ts";
 
-type Spec = string | readonly [Spec] | { readonly _nullable?: true; readonly [key: string]: Spec | boolean | undefined };
+type Spec =
+  string | readonly [Spec] | { readonly _nullable?: true; readonly [key: string]: Spec | boolean | undefined };
 
-const TOKENS = { input: "int", cacheRead: "int", cacheWrite: "int", output: "int", reasoning: "int", total: "int" } as const;
+const TOKENS = {
+  input: "int",
+  cacheRead: "int",
+  cacheWrite: "int",
+  output: "int",
+  reasoning: "int",
+  total: "int",
+} as const;
 
 const BOARD: Spec = {
   generatedAt: "iso",
@@ -219,9 +227,40 @@ const BOARD: Spec = {
   ],
   timeline: { unit: "unit", buckets: ["iso"], series: "series" },
   heatmap: [{ weekday: "weekday", hour: "hour", tokens: "int", requests: "int" }],
-  awards: [{ id: "slug", title: "string", emoji: "string", blurb: "string", winnerId: "string?", value: "string?", runnerUpId: "string?" }],
-  records: [{ id: "slug", title: "string", emoji: "string", value: "string", detail: "string", personId: "string?", at: "iso?" }],
-  recent: [{ at: "iso", personId: "string", model: "string", modelName: "string", totalTokens: "int", costUsd: "number?", subagent: "boolean", failed: "boolean" }],
+  awards: [
+    {
+      id: "slug",
+      title: "string",
+      emoji: "string",
+      blurb: "string",
+      winnerId: "string?",
+      value: "string?",
+      runnerUpId: "string?",
+    },
+  ],
+  records: [
+    {
+      id: "slug",
+      title: "string",
+      emoji: "string",
+      value: "string",
+      detail: "string",
+      personId: "string?",
+      at: "iso?",
+    },
+  ],
+  recent: [
+    {
+      at: "iso",
+      personId: "string",
+      model: "string",
+      modelName: "string",
+      totalTokens: "int",
+      costUsd: "number?",
+      subagent: "boolean",
+      failed: "boolean",
+    },
+  ],
 };
 
 const PERSON_DETAIL: Spec = {
@@ -322,7 +361,18 @@ const PERSON_DETAIL: Spec = {
     },
   ],
   heatmap: [{ weekday: "weekday", hour: "hour", tokens: "int", requests: "int" }],
-  recent: [{ at: "iso", personId: "string", model: "string", modelName: "string", totalTokens: "int", costUsd: "number?", subagent: "boolean", failed: "boolean" }],
+  recent: [
+    {
+      at: "iso",
+      personId: "string",
+      model: "string",
+      modelName: "string",
+      totalTokens: "int",
+      costUsd: "number?",
+      subagent: "boolean",
+      failed: "boolean",
+    },
+  ],
 };
 
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
@@ -362,7 +412,9 @@ function check(value: unknown, spec: Spec, path: string, problems: string[]): vo
   }
   if (Array.isArray(spec)) {
     if (!Array.isArray(value)) return void problems.push(`${path}: expected an array`);
-    value.forEach((item, i) => check(item, spec[0] as Spec, `${path}[${i}]`, problems));
+    value.forEach((item, i) => {
+      check(item, spec[0] as Spec, `${path}[${i}]`, problems);
+    });
     return;
   }
   const shape = spec as { readonly _nullable?: true; readonly [key: string]: Spec | boolean | undefined };
@@ -371,7 +423,9 @@ function check(value: unknown, spec: Spec, path: string, problems: string[]): vo
     return void problems.push(`${path}: expected an object`);
   }
   const have = Object.keys(value).sort().join(",");
-  const wantKeys = Object.keys(shape).filter((k) => k !== "_nullable").sort();
+  const wantKeys = Object.keys(shape)
+    .filter((k) => k !== "_nullable")
+    .sort();
   const want = wantKeys.join(",");
   if (have !== want) problems.push(`${path}: keys are [${have}], contract says [${want}]`);
   for (const key of wantKeys) {
@@ -396,12 +450,14 @@ export function assertBoard(value: unknown): asserts value is Board {
       if (t.reasoning > t.output) problems.push(`${where}: reasoning exceeds output`);
     }
     for (const pool of b.pools) {
-      if (pool.accountRemainingPct.length !== pool.accounts) problems.push(`${pool.provider}: account quota count mismatch`);
+      if (pool.accountRemainingPct.length !== pool.accounts)
+        problems.push(`${pool.provider}: account quota count mismatch`);
       if (pool.accountResetAt.length !== pool.accounts) problems.push(`${pool.provider}: account reset count mismatch`);
       if (pool.accountFiveHour.length !== (pool.provider === "antigravity" ? pool.accounts : 0)) {
         problems.push(`${pool.provider}: five-hour quota count mismatch`);
       }
-      if (pool.accountRemainingPct.some((pct) => pct < 0 || pct > 100)) problems.push(`${pool.provider}: invalid account quota`);
+      if (pool.accountRemainingPct.some((pct) => pct < 0 || pct > 100))
+        problems.push(`${pool.provider}: invalid account quota`);
     }
     const assigned = b.people.filter((p) => !p.unassigned);
     b.people.forEach((p, i) => {
@@ -412,23 +468,28 @@ export function assertBoard(value: unknown): asserts value is Board {
         if (p.previousRank !== null) problems.push(`person ${p.id}: unassigned but has a previous rank`);
       } else {
         if (p.rank !== i + 1) problems.push(`person ${p.id}: rank ${p.rank} at position ${i}`);
-        if (i > 0 && p.tokens.total > b.people[i - 1]!.tokens.total) problems.push(`people are not sorted by tokens at ${p.id}`);
+        if (i > 0 && p.tokens.total > b.people[i - 1]!.tokens.total)
+          problems.push(`people are not sorted by tokens at ${p.id}`);
         if (p.previousRank !== null && (p.previousRank < 1 || p.previousRank > assigned.length)) {
           problems.push(`person ${p.id}: previous rank ${p.previousRank} is not a rank among assigned people`);
         }
       }
       if (b.range === "all" && p.previousRank !== null) problems.push(`person ${p.id}: previous rank in range all`);
       if (p.tokens.total === 0 && p.costUsd !== 0) problems.push(`person ${p.id}: no tokens but cost ${p.costUsd}`);
-      if (p.spark.length !== b.timeline.buckets.length) problems.push(`person ${p.id}: spark is not aligned with the buckets`);
-      if (p.costSpark.length !== b.timeline.buckets.length) problems.push(`person ${p.id}: costSpark is not aligned with the buckets`);
+      if (p.spark.length !== b.timeline.buckets.length)
+        problems.push(`person ${p.id}: spark is not aligned with the buckets`);
+      if (p.costSpark.length !== b.timeline.buckets.length)
+        problems.push(`person ${p.id}: costSpark is not aligned with the buckets`);
       if (p.costSpark.some((v) => v < 0)) problems.push(`person ${p.id}: negative costSpark value`);
-      if (JSON.stringify(b.timeline.series[p.id]) !== JSON.stringify(p.spark)) problems.push(`person ${p.id}: series differs from spark`);
+      if (JSON.stringify(b.timeline.series[p.id]) !== JSON.stringify(p.spark))
+        problems.push(`person ${p.id}: series differs from spark`);
       if (p.failedRequests > p.requests) problems.push(`person ${p.id}: more failures than requests`);
       if (p.unassigned !== (p.id === "shared")) problems.push(`person ${p.id}: unassigned flag`);
     });
     const previous = assigned.map((p) => p.previousRank).filter((r): r is number => r !== null);
     if (new Set(previous).size !== previous.length) problems.push("two people share a previous rank");
-    if (b.totals.people !== assigned.filter((p) => p.requests > 0).length) problems.push("totals.people is not the assigned people with requests");
+    if (b.totals.people !== assigned.filter((p) => p.requests > 0).length)
+      problems.push("totals.people is not the assigned people with requests");
     if (b.totals.tokens.total === 0 && b.totals.costUsd !== 0) problems.push("totals: no tokens but a cost");
     // Every person id used anywhere resolves in people.
     const known = new Set(b.people.map((p) => p.id));
@@ -439,22 +500,32 @@ export function assertBoard(value: unknown): asserts value is Board {
       ...b.awards.flatMap((a) => [a.winnerId, a.runnerUpId]),
       ...b.monthlySpend.flatMap((m) => m.people.map((p) => p.personId)),
     ];
-    for (const id of used) if (id !== null && !known.has(id)) problems.push(`person id ${id} is used but not listed in people`);
+    for (const id of used)
+      if (id !== null && !known.has(id)) problems.push(`person id ${id} is used but not listed in people`);
     for (let i = 1; i < b.monthlySpend.length; i++) {
       if (b.monthlySpend[i]!.month >= b.monthlySpend[i - 1]!.month) {
         problems.push("monthlySpend is not sorted newest month first");
       }
     }
-    if (Object.keys(b.timeline.series).length !== b.people.length) problems.push("timeline.series has other ids than people");
+    if (Object.keys(b.timeline.series).length !== b.people.length)
+      problems.push("timeline.series has other ids than people");
     b.models.forEach((m, i) => {
-      if (i > 0 && m.tokens.total > b.models[i - 1]!.tokens.total) problems.push(`models are not sorted by tokens at ${m.model}`);
+      if (i > 0 && m.tokens.total > b.models[i - 1]!.tokens.total)
+        problems.push(`models are not sorted by tokens at ${m.model}`);
       if (!m.priced && m.costUsd !== null) problems.push(`model ${m.model}: unpriced but has a cost`);
     });
-    if ([...b.timeline.buckets].sort().join() !== b.timeline.buckets.join()) problems.push("buckets are not oldest first");
-    if (b.timeline.unit !== (b.range === "today" ? "hour" : "day")) problems.push("timeline unit does not match the range");
+    if ([...b.timeline.buckets].sort().join() !== b.timeline.buckets.join())
+      problems.push("buckets are not oldest first");
+    if (b.timeline.unit !== (b.range === "today" ? "hour" : "day"))
+      problems.push("timeline unit does not match the range");
     if ((b.rangeStart === null) !== (b.range === "all")) problems.push("rangeStart must be null exactly for range all");
     if (b.recent.length > 30) problems.push("more than 30 recent events");
-    if ([...b.recent].sort((x, y) => y.at.localeCompare(x.at)).map((e) => e.at).join() !== b.recent.map((e) => e.at).join()) {
+    if (
+      [...b.recent]
+        .sort((x, y) => y.at.localeCompare(x.at))
+        .map((e) => e.at)
+        .join() !== b.recent.map((e) => e.at).join()
+    ) {
       problems.push("recent is not newest first");
     }
     const ids = new Set(b.people.map((p) => p.id));

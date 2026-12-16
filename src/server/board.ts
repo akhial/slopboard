@@ -102,7 +102,14 @@ function tokenCounts(row: Row | undefined): TokenCounts {
   const cacheRead = num(row?.cache_read);
   const cacheWrite = num(row?.cache_write);
   const output = num(row?.output);
-  return { input, cacheRead, cacheWrite, output, reasoning: num(row?.reasoning), total: input + cacheRead + cacheWrite + output };
+  return {
+    input,
+    cacheRead,
+    cacheWrite,
+    output,
+    reasoning: num(row?.reasoning),
+    total: input + cacheRead + cacheWrite + output,
+  };
 }
 
 function iso(value: unknown): string | null {
@@ -883,9 +890,15 @@ export async function buildBoard(
     failed.byDay.map((r) => [`${r.person_id}\0${iso(r.bucket) ?? ""}`, num(r.n)]),
   );
 
-  const threadsByPerson = new Map<string, number>(threadsData.personThreads.map((r) => [String(r.person_id), num(r.n)]));
-  const threadsByProvider = new Map<string, number>(threadsData.providerThreads.map((r) => [String(r.provider), num(r.n)]));
-  const subagentsByPerson = new Map<string, number>(threadsData.personSubagents.map((r) => [String(r.person_id), num(r.n)]));
+  const threadsByPerson = new Map<string, number>(
+    threadsData.personThreads.map((r) => [String(r.person_id), num(r.n)]),
+  );
+  const threadsByProvider = new Map<string, number>(
+    threadsData.providerThreads.map((r) => [String(r.provider), num(r.n)]),
+  );
+  const subagentsByPerson = new Map<string, number>(
+    threadsData.personSubagents.map((r) => [String(r.person_id), num(r.n)]),
+  );
 
   const personRows = rollup.people ?? [];
   const personModelRows = rollup.personModels ?? [];
@@ -945,7 +958,10 @@ export async function buildBoard(
       topModel.set(id, { model, tokens });
     }
     const bestPerson = topPerson.get(model);
-    if (tokens > 0 && (!bestPerson || tokens > bestPerson.tokens || (tokens === bestPerson.tokens && id < bestPerson.id))) {
+    if (
+      tokens > 0 &&
+      (!bestPerson || tokens > bestPerson.tokens || (tokens === bestPerson.tokens && id < bestPerson.id))
+    ) {
       topPerson.set(model, { id, tokens });
     }
   }
@@ -964,7 +980,9 @@ export async function buildBoard(
   const statsById = new Map<string, Row>(personRows.map((r) => [String(r.person_id), r]));
   // Any id that is not a registered person is the shared row. The all-time
   // facts are a little stale, so also look at what this very board mentions.
-  const mentionsShared = [personRows, prevRows, recentRows, monthlyRows].some((rows) => rows.some((r) => !names.has(String(r.person_id))));
+  const mentionsShared = [personRows, prevRows, recentRows, monthlyRows].some((rows) =>
+    rows.some((r) => !names.has(String(r.person_id))),
+  );
   const sharedEver = mentionsShared || [...slow.lastSeen.keys()].some((id) => !names.has(id));
   const ids = new Set<string>([...names.keys(), ...(sharedEver ? [SHARED_ID] : [])]);
 
@@ -975,7 +993,9 @@ export async function buildBoard(
     .map((r) => ({ id: String(r.person_id), tokens: num(r.tokens) }))
     .filter((p) => p.tokens > 0 && names.has(p.id))
     .sort((a, b) => b.tokens - a.tokens || a.id.localeCompare(b.id))
-    .forEach((p, i) => previousRank.set(p.id, i + 1));
+    .forEach((p, i) => {
+      previousRank.set(p.id, i + 1);
+    });
 
   const stats: PersonStats[] = [];
   const people: PersonRow[] = [];
@@ -1039,7 +1059,9 @@ export async function buildBoard(
       a.name.localeCompare(b.name) ||
       a.id.localeCompare(b.id),
   );
-  people.forEach((p, i) => (p.rank = p.unassigned ? 0 : i + 1));
+  people.forEach((p, i) => {
+    p.rank = p.unassigned ? 0 : i + 1;
+  });
 
   const timeline: Timeline = { unit, buckets, series: Object.fromEntries(people.map((p) => [p.id, p.spark])) };
 
@@ -1052,9 +1074,7 @@ export async function buildBoard(
       const pairedApi = numOrNull(r.paired_api_cost);
       const pairedSub = numOrNull(r.paired_sub_cost);
       const subsidyMultiplier =
-        pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0
-          ? pairedApi / pairedSub
-          : null;
+        pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0 ? pairedApi / pairedSub : null;
       return {
         model,
         displayName: displayModelName(model),
@@ -1085,9 +1105,7 @@ export async function buildBoard(
       const pairedApi = numOrNull(r.paired_api_cost);
       const pairedSub = numOrNull(r.paired_sub_cost);
       const subsidyMultiplier =
-        pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0
-          ? pairedApi / pairedSub
-          : null;
+        pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0 ? pairedApi / pairedSub : null;
       const pairedQuotaApi = numOrNull(r.paired_quota_api_cost);
       const pairedQuotaWeeks = numOrNull(r.paired_quota_weeks);
       const apiUsdPerQuotaWeek =
@@ -1095,13 +1113,9 @@ export async function buildBoard(
           ? pairedQuotaApi / pairedQuotaWeeks
           : null;
       const subUsdPerMillionEffTokens =
-        subCostUsd !== null && subCostUsd > 0 && effectiveTokens > 0
-          ? (subCostUsd / effectiveTokens) * 1e6
-          : null;
+        subCostUsd !== null && subCostUsd > 0 && effectiveTokens > 0 ? (subCostUsd / effectiveTokens) * 1e6 : null;
       const outputTokensPerSubDollar =
-        subCostUsd !== null && subCostUsd > 0 && tokens.output > 0
-          ? tokens.output / subCostUsd
-          : null;
+        subCostUsd !== null && subCostUsd > 0 && tokens.output > 0 ? tokens.output / subCostUsd : null;
       const tRow = threadStatsByProvider.get(provider);
       const inputSide = tokens.input + tokens.cacheRead + tokens.cacheWrite;
       return {
@@ -1173,7 +1187,13 @@ export async function buildBoard(
 
   const poolSubs = new Map<
     string,
-    { plan: string | null; ignored: boolean; billingDay: number | null; cancelledAtMs: number | null; updatedAtMs: number | null }
+    {
+      plan: string | null;
+      ignored: boolean;
+      billingDay: number | null;
+      cancelledAtMs: number | null;
+      updatedAtMs: number | null;
+    }
   >();
   for (const r of poolSubRows) {
     const provider = String(r.provider).toLowerCase();
@@ -1226,7 +1246,14 @@ export async function buildBoard(
   // ---- monthly spend (all recorded months, newest first; refreshed with BoardCache)
   const byMonth = new Map<
     string,
-    { month: string; personId: string; requests: number; tokens: number; subCost: number | null; listCost: number | null }[]
+    {
+      month: string;
+      personId: string;
+      requests: number;
+      tokens: number;
+      subCost: number | null;
+      listCost: number | null;
+    }[]
   >();
   for (const r of monthlyRows) {
     const month = String(r.month);
@@ -1275,9 +1302,7 @@ export async function buildBoard(
         })
         .sort(
           (a, b) =>
-            (b.costUsd ?? -1) - (a.costUsd ?? -1) ||
-            b.tokens - a.tokens ||
-            a.personId.localeCompare(b.personId),
+            (b.costUsd ?? -1) - (a.costUsd ?? -1) || b.tokens - a.tokens || a.personId.localeCompare(b.personId),
         );
       return {
         month,

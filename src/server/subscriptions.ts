@@ -173,7 +173,10 @@ export function billingCycleFor(tsMs: number, billingDay: number | null): Billin
  * Derives the exclusive UTC end timestamp of a cancelled subscription's final
  * paid billing cycle. Returns `null` when the subscription is not cancelled.
  */
-export function subscriptionEndsAtMs(cancelledAtMs: number | null | undefined, billingDay: number | null): number | null {
+export function subscriptionEndsAtMs(
+  cancelledAtMs: number | null | undefined,
+  billingDay: number | null,
+): number | null {
   if (cancelledAtMs === null || cancelledAtMs === undefined || !Number.isFinite(cancelledAtMs)) return null;
   return billingCycleFor(cancelledAtMs, billingDay).endMs;
 }
@@ -326,7 +329,12 @@ export function extractTierSegments(points: readonly QuotaPoint[], provider: str
       if (pPlan) lastPlan = pPlan;
       continue;
     }
-    if (p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS && hw !== null && p.usedPct >= lastPreResetHw - 2 && p.usedPct > hw + 10) {
+    if (
+      p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS &&
+      hw !== null &&
+      p.usedPct >= lastPreResetHw - 2 &&
+      p.usedPct > hw + 10
+    ) {
       if (pPlan) lastPlan = pPlan;
       continue;
     }
@@ -441,7 +449,13 @@ function computeBurnedWeeksInRange(
       continue;
     }
     if (curResetAtMs !== null && p.resetAtMs !== null && p.resetAtMs < curResetAtMs - RESET_MERGE_MS) continue;
-    if (p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS && hw !== null && p.usedPct >= lastPreResetHw - 2 && p.usedPct > hw + 10) continue;
+    if (
+      p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS &&
+      hw !== null &&
+      p.usedPct >= lastPreResetHw - 2 &&
+      p.usedPct > hw + 10
+    )
+      continue;
 
     const raAdvanced = curResetAtMs !== null && p.resetAtMs !== null && p.resetAtMs > curResetAtMs + RESET_MERGE_MS;
     const drop = hw !== null ? hw - p.usedPct : 0;
@@ -523,8 +537,9 @@ export function analyzeBillingCycles(
 
   for (let i = 0; i < sorted.length; i++) {
     const p = sorted[i]!;
-    const pPlan = (p.plan?.trim().toLowerCase() || "");
-    const effectivePlan = pPlan === "max" && resolvedFallback?.startsWith("max") ? resolvedFallback : (pPlan || lastPlan || resolvedFallback);
+    const pPlan = p.plan?.trim().toLowerCase() || "";
+    const effectivePlan =
+      pPlan === "max" && resolvedFallback?.startsWith("max") ? resolvedFallback : pPlan || lastPlan || resolvedFallback;
     touchCycle(p.tsMs, effectivePlan);
 
     // Ignore stale in-flight headers from an older window.
@@ -533,7 +548,12 @@ export function analyzeBillingCycles(
       continue;
     }
     // Ignore a single stale bounce-back right after a mid-window reset.
-    if (p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS && hw !== null && p.usedPct >= lastPreResetHw - 2 && p.usedPct > hw + 10) {
+    if (
+      p.tsMs - lastMidResetAtMs <= STALE_POST_RESET_MS &&
+      hw !== null &&
+      p.usedPct >= lastPreResetHw - 2 &&
+      p.usedPct > hw + 10
+    ) {
       if (pPlan) lastPlan = pPlan;
       continue;
     }
@@ -545,7 +565,12 @@ export function analyzeBillingCycles(
     const tierChanged = isPlanTierChange(lastPlan, inferredPlan);
 
     if (raAdvanced) {
-      if (drop >= RESET_DROP_THRESHOLD && !tierChanged && curResetAtMs !== null && p.tsMs < curResetAtMs - EARLY_RESET_MARGIN_MS) {
+      if (
+        drop >= RESET_DROP_THRESHOLD &&
+        !tierChanged &&
+        curResetAtMs !== null &&
+        p.tsMs < curResetAtMs - EARLY_RESET_MARGIN_MS
+      ) {
         const elapsedFrac = Math.max(0, 1 - (curResetAtMs - p.tsMs) / WEEK_MS);
         const bonusWeeks = Math.max(0, drop / 100 - elapsedFrac);
         if (bonusWeeks >= 0.03) {
@@ -841,7 +866,14 @@ export function fitModelWeights(chunks: readonly QuotaChunk[], opts: FitWeightsO
 
   const baselineRate = totalUsd > 0 ? totalDq / totalUsd : 0;
   const tokenBaselineRate = totalEffTokens > 0 ? totalTokenDq / totalEffTokens : 0;
-  const multipliers = fitRelativeMultipliers(chunks, chunkWeights, (ch) => ch.byModelApiUsd, baselineRate, totalUsd, modelTotals);
+  const multipliers = fitRelativeMultipliers(
+    chunks,
+    chunkWeights,
+    (ch) => ch.byModelApiUsd,
+    baselineRate,
+    totalUsd,
+    modelTotals,
+  );
   const tokenMultipliers = fitRelativeMultipliers(
     chunks,
     chunkWeights,
@@ -1026,10 +1058,7 @@ function effectiveTokensOf(ev: AttrEvent): number {
  * First pass over one account's stream: collects interior ~5% quota chunks
  * (for empirical model-weight fitting across all accounts of the same plan).
  */
-export function collectQuotaChunks(
-  events: readonly AttrEvent[],
-  samples: readonly QuotaPoint[],
-): QuotaChunk[] {
+export function collectQuotaChunks(events: readonly AttrEvent[], samples: readonly QuotaPoint[]): QuotaChunk[] {
   const items = mergeStream(events, samples);
   const chunks: QuotaChunk[] = [];
 
@@ -1180,7 +1209,9 @@ export function attributeAccountEventsWithState(
   const cleanAllSamples = opts.samplesAlreadyCleaned ? samples : filterGlitchSamples(samples);
   const tailEvents = initial
     ? events.filter(
-        (ev) => ev.tsMs > initial.boundaryTsMs || (ev.tsMs === initial.boundaryTsMs && !initial.settledAtBoundaryIds.has(ev.eventId)),
+        (ev) =>
+          ev.tsMs > initial.boundaryTsMs ||
+          (ev.tsMs === initial.boundaryTsMs && !initial.settledAtBoundaryIds.has(ev.eventId)),
       )
     : events;
   if (tailEvents.length === 0) {
@@ -1498,7 +1529,9 @@ export async function syncQuotaHistory(sql: Db, proxy: ProxyClient): Promise<Quo
 
     // Resolve plan active at each sample timestamp from `acc.plans` (oldest first).
     const planChanges = Array.isArray(acc.plans)
-      ? [...acc.plans].filter((p) => Array.isArray(p) && typeof p[0] === "number" && typeof p[1] === "string").sort((a, b) => a[0] - b[0])
+      ? [...acc.plans]
+          .filter((p) => Array.isArray(p) && typeof p[0] === "number" && typeof p[1] === "string")
+          .sort((a, b) => a[0] - b[0])
       : [];
     const fallbackPlan = acc.plan?.trim().toLowerCase() || null;
 
@@ -1936,7 +1969,9 @@ function compactEventQuotaPoints(events: readonly AttrEvent[], prevLast?: QuotaP
     const resetChanged =
       last === null ||
       (ev.quotaResetAtMs === null) !== (last.resetAtMs === null) ||
-      (ev.quotaResetAtMs !== null && last.resetAtMs !== null && Math.abs(ev.quotaResetAtMs - last.resetAtMs) > RESET_MERGE_MS);
+      (ev.quotaResetAtMs !== null &&
+        last.resetAtMs !== null &&
+        Math.abs(ev.quotaResetAtMs - last.resetAtMs) > RESET_MERGE_MS);
     const pctChanged = last === null || Math.abs(ev.quotaUsedPct - last.usedPct) > 1e-6;
     if (last === null || resetChanged || pctChanged || ev.tsMs - last.tsMs >= RESET_MERGE_MS) {
       const pt: QuotaPoint = { tsMs: ev.tsMs, usedPct: ev.quotaUsedPct, resetAtMs: ev.quotaResetAtMs, plan: null };
@@ -2064,7 +2099,12 @@ function buildAccountCostFn(
       return matched.tierMonthlyUsd / fullCycle.scheduledWeeks;
     }
     let cycle = billingCycleFor(tsMs, billingDay);
-    if (latestSeg?.isUpgrade && tsMs >= latestSeg.startMs && cycle.endMs - latestSeg.startMs <= DAY_MS && tsMs < cycle.endMs) {
+    if (
+      latestSeg?.isUpgrade &&
+      tsMs >= latestSeg.startMs &&
+      cycle.endMs - latestSeg.startMs <= DAY_MS &&
+      tsMs < cycle.endMs
+    ) {
       cycle = billingCycleFor(cycle.endMs, billingDay);
     }
     const found = cycles.get(cycle.key);
@@ -2444,7 +2484,10 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
     });
   }
 
-  const aggByAccount = new Map<string, { events: number; quotaWeeks: number; subCostUsd: number | null; apiCostUsd: number | null }>();
+  const aggByAccount = new Map<
+    string,
+    { events: number; quotaWeeks: number; subCostUsd: number | null; apiCostUsd: number | null }
+  >();
   for (const r of eventAggRows) {
     const provider = String(r.provider).toLowerCase();
     const source = String(r.source);
@@ -2562,7 +2605,8 @@ function deserializeWeightsMap(raw: unknown): Map<string, ModelWeights> | null {
     if (obj.schema !== APPLIED_WEIGHTS_SCHEMA) return null;
     if (typeof obj.provider !== "string") continue;
     const plan = typeof obj.plan === "string" ? obj.plan : "";
-    const baselineRate = typeof obj.baselineRate === "number" && Number.isFinite(obj.baselineRate) ? obj.baselineRate : 0;
+    const baselineRate =
+      typeof obj.baselineRate === "number" && Number.isFinite(obj.baselineRate) ? obj.baselineRate : 0;
     const tokenBaselineRate =
       typeof obj.tokenBaselineRate === "number" && Number.isFinite(obj.tokenBaselineRate) ? obj.tokenBaselineRate : 0;
     const multipliers = new Map<string, number>();
@@ -2618,7 +2662,10 @@ function cycleRatesOf(cycles: ReadonlyMap<string, CyclePricing>): Map<string, nu
   return out;
 }
 
-function cycleRatesChanged(prev: ReadonlyMap<string, number | null>, next: ReadonlyMap<string, number | null>): boolean {
+function cycleRatesChanged(
+  prev: ReadonlyMap<string, number | null>,
+  next: ReadonlyMap<string, number | null>,
+): boolean {
   for (const [k, v] of next) {
     if (!prev.has(k)) continue;
     if (!approxEqual(prev.get(k) ?? null, v, 1e-6)) return true;
@@ -2626,11 +2673,7 @@ function cycleRatesChanged(prev: ReadonlyMap<string, number | null>, next: Reado
   return false;
 }
 
-function shouldUpdateEvent(
-  ev: StoredEvent,
-  res: AttrResult,
-  isTrailing: boolean,
-): boolean {
+function shouldUpdateEvent(ev: StoredEvent, res: AttrResult, isTrailing: boolean): boolean {
   if (!isTrailing) {
     return !approxEqual(ev.prevQuotaWeeks, res.quotaWeeks) || !approxEqual(ev.prevSubCostUsd, res.subCostUsd);
   }
@@ -2729,7 +2772,9 @@ export class SubscriptionSyncEngine {
                failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
         from events
         where source is not null`,
-      !this.initialized && !opts.forceWeights ? getMeta<unknown>(this.sql, APPLIED_WEIGHTS_KEY).catch(() => null) : Promise.resolve(null),
+      !this.initialized && !opts.forceWeights
+        ? getMeta<unknown>(this.sql, APPLIED_WEIGHTS_KEY).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     this.configStamp = stamp;
@@ -3192,7 +3237,9 @@ export function scheduleSubscriptionSync(
       dirtyAccounts.clear();
       const res = await engine.syncDirtyAccounts(batch, { checkWeightRefit: withProxySync });
       if (res.eventsUpdated > 0) {
-        log(`updated subscription costs for ${res.eventsUpdated} / ${res.eventsChecked} events (${res.accounts} accounts)`);
+        log(
+          `updated subscription costs for ${res.eventsUpdated} / ${res.eventsChecked} events (${res.accounts} accounts)`,
+        );
       }
     } catch (error) {
       log(`sync failed: ${(error as Error).message}`);

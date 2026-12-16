@@ -53,7 +53,6 @@ Events are matched to people using that hash when you read the data, not when th
    > **Important:** Slopboard must be the **only reader of the usage queue**. Reading the queue is destructive: once a record is read, it is removed. Anything taken by another reader — whether through the management API endpoint or the `SUBSCRIBE usage` RESP (Redis-protocol) channel on the same port — is gone before Slopboard ever sees it. While any RESP subscriber is connected, the proxy stops putting records into the queue altogether.
 
 2. **Create `deploy/.env`.** Copy the template and fill it in: `cp .env.example deploy/.env`. Every setting is explained inside `.env.example`. The ones you must fill in are:
-
    - The two database passwords, used in `POSTGRES_PASSWORD`, `DATABASE_URL`, and `DATABASE_RO_URL` (use a different password for the read-only URL).
    - `PROXY_URL` and `PROXY_MANAGEMENT_KEY`.
    - `BOARD_TZ` (your IANA time zone, which decides what "today", a day, and an hour mean on the board).
@@ -188,19 +187,19 @@ There is no login in front of `POST /api/sql`; see [Security notes](#security-no
 
 ### Tables and views
 
-| Table or view | What it holds |
-| --- | --- |
-| `events` | One row per attempt sent to an AI provider. Holds extracted columns plus `raw`, the full record from the proxy with the plaintext key removed. |
-| `events_v` | **Query this one.** `events` joined with `person_id`, `person_name`, `unassigned`, `price_source`, `api_cost_usd`, `sub_cost_usd`, `quota_weeks`, and `cost_usd`. |
-| `threads_v` | One row per conversation thread: owner, start time, end time, tokens, cost (`sub_cost_usd`, `api_cost_usd`), subagents, and model. |
-| `subscriptions` | Configured monthly price, billing day of month, and ignore flag per upstream `(provider, source)`. |
-| `quota_samples` | Persisted weekly quota history synced from CLIProxyAPI `/v8/management/quota/history`. |
-| `people`, `api_keys` | People and which key hash belongs to whom (`revoked_at` is filled in once a key is revoked). |
-| `sessions` | Session tree: `session_id`, `parent_session_id`, and `thread_id` (the root session of the tree). |
-| `model_prices` | LiteLLM's downloaded price list. |
-| `model_price_overrides` | Manual model aliases and custom per-token prices. |
-| `model_pricing` | The price each model resolves to, and where it came from (`manual`, `alias`, `exact`, `provider-prefix`, or `null` if unpriced). |
-| `models`, `meta` | Every model seen so far, plus small pieces of internal state. |
+| Table or view           | What it holds                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events`                | One row per attempt sent to an AI provider. Holds extracted columns plus `raw`, the full record from the proxy with the plaintext key removed.                    |
+| `events_v`              | **Query this one.** `events` joined with `person_id`, `person_name`, `unassigned`, `price_source`, `api_cost_usd`, `sub_cost_usd`, `quota_weeks`, and `cost_usd`. |
+| `threads_v`             | One row per conversation thread: owner, start time, end time, tokens, cost (`sub_cost_usd`, `api_cost_usd`), subagents, and model.                                |
+| `subscriptions`         | Configured monthly price, billing day of month, and ignore flag per upstream `(provider, source)`.                                                                |
+| `quota_samples`         | Persisted weekly quota history synced from CLIProxyAPI `/v8/management/quota/history`.                                                                            |
+| `people`, `api_keys`    | People and which key hash belongs to whom (`revoked_at` is filled in once a key is revoked).                                                                      |
+| `sessions`              | Session tree: `session_id`, `parent_session_id`, and `thread_id` (the root session of the tree).                                                                  |
+| `model_prices`          | LiteLLM's downloaded price list.                                                                                                                                  |
+| `model_price_overrides` | Manual model aliases and custom per-token prices.                                                                                                                 |
+| `model_pricing`         | The price each model resolves to, and where it came from (`manual`, `alias`, `exact`, `provider-prefix`, or `null` if unpriced).                                  |
+| `models`, `meta`        | Every model seen so far, plus small pieces of internal state.                                                                                                     |
 
 ### Useful columns on `events`
 
@@ -222,21 +221,21 @@ AI providers disagree about what each token field includes:
 
 The proxy's flat `tokens` object keeps each provider's original numbers, so adding its fields together double-counts tokens. Slopboard reads `token_breakdown` instead, which the proxy has already normalised into non-overlapping buckets:
 
-| Column | Meaning |
-| --- | --- |
-| `input_tokens` | Input tokens neither read from nor written to the cache |
-| `cache_read_tokens` | Input tokens read from the cache |
-| `cache_write_tokens` | Input tokens written to the cache (`cache_write_1h_tokens`: the part with the 1-hour cache lifetime) |
-| `output_tokens` | Output tokens, with reasoning tokens included |
-| `reasoning_tokens` | The part of `output_tokens` spent on reasoning |
-| `unclassified_tokens` | Tokens the proxy could not place in a bucket (for example, from an unknown provider) |
-| `total_tokens` | The sum of the columns above except `reasoning_tokens` (which is already inside `output_tokens`) |
+| Column                | Meaning                                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `input_tokens`        | Input tokens neither read from nor written to the cache                                              |
+| `cache_read_tokens`   | Input tokens read from the cache                                                                     |
+| `cache_write_tokens`  | Input tokens written to the cache (`cache_write_1h_tokens`: the part with the 1-hour cache lifetime) |
+| `output_tokens`       | Output tokens, with reasoning tokens included                                                        |
+| `reasoning_tokens`    | The part of `output_tokens` spent on reasoning                                                       |
+| `unclassified_tokens` | Tokens the proxy could not place in a bucket (for example, from an unknown provider)                 |
+| `total_tokens`        | The sum of the columns above except `reasoning_tokens` (which is already inside `output_tokens`)     |
 
 Unclassified tokens are still counted (the board displays them as input) but never priced: an event with any unclassified tokens gets no cost.
 
 ### Requests vs. attempts
 
-Each row in `events` is one upstream *attempt* (a single try sent to an AI provider). If the proxy retries a request, all attempts for that inbound request share the same `trace_id`. All turns sent over a single Codex WebSocket connection also share a `trace_id`.
+Each row in `events` is one upstream _attempt_ (a single try sent to an AI provider). If the proxy retries a request, all attempts for that inbound request share the same `trace_id`. All turns sent over a single Codex WebSocket connection also share a `trace_id`.
 
 To count user-level "requests", count every successful attempt plus any `trace_id` where no attempt succeeded:
 
@@ -284,18 +283,18 @@ The test suite never talks to a real proxy; `src/server/test/fake-proxy.ts` stan
 
 ### Project layout
 
-| File | Role |
-| --- | --- |
-| `src/shared/api.ts` | Shared API contract between the server and the web UI. |
-| `src/server/main.ts` | Entry point: runs migrations, the collector, price refreshes, and the HTTP server. |
-| `src/server/collector.ts` | Poll loop, retry back-off, and the in-memory buffer. |
-| `src/server/ingest.ts` | Converts proxy records into `events` rows, inserts them, and resolves `thread_id`. |
-| `src/server/proxy.ts` | Client for the proxy's management API. |
-| `src/server/board.ts`, `awards.ts`, `format.ts` | Builds the board, its awards and records, and their wording. |
-| `src/server/prices.ts` | Downloads and stores LiteLLM's price list. |
-| `src/server/sqlapi.ts` | `POST /api/sql` endpoint and read-only query safeguards. |
-| `src/server/http.ts` | HTTP routes. |
-| `src/server/keys.ts`, `cli.ts` | People, API keys, and the admin CLI. |
-| `src/server/db.ts` | Database connections, migrations, and the read-only role. |
-| `src/server/seed.ts`, `synthetic.ts` | Synthetic usage data for local development. |
-| `src/server/migrations/` | SQL migrations, applied in order at startup. Never edit one that has already run; add the next number. |
+| File                                            | Role                                                                                                   |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `src/shared/api.ts`                             | Shared API contract between the server and the web UI.                                                 |
+| `src/server/main.ts`                            | Entry point: runs migrations, the collector, price refreshes, and the HTTP server.                     |
+| `src/server/collector.ts`                       | Poll loop, retry back-off, and the in-memory buffer.                                                   |
+| `src/server/ingest.ts`                          | Converts proxy records into `events` rows, inserts them, and resolves `thread_id`.                     |
+| `src/server/proxy.ts`                           | Client for the proxy's management API.                                                                 |
+| `src/server/board.ts`, `awards.ts`, `format.ts` | Builds the board, its awards and records, and their wording.                                           |
+| `src/server/prices.ts`                          | Downloads and stores LiteLLM's price list.                                                             |
+| `src/server/sqlapi.ts`                          | `POST /api/sql` endpoint and read-only query safeguards.                                               |
+| `src/server/http.ts`                            | HTTP routes.                                                                                           |
+| `src/server/keys.ts`, `cli.ts`                  | People, API keys, and the admin CLI.                                                                   |
+| `src/server/db.ts`                              | Database connections, migrations, and the read-only role.                                              |
+| `src/server/seed.ts`, `synthetic.ts`            | Synthetic usage data for local development.                                                            |
+| `src/server/migrations/`                        | SQL migrations, applied in order at startup. Never edit one that has already run; add the next number. |
