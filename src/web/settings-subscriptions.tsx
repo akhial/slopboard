@@ -2,13 +2,33 @@ import { useState } from "react";
 import type { AdminCancelSubscriptionResult, AdminSubscription, AdminSyncSubscriptionsResult } from "../shared/api.ts";
 import { adminRequest } from "./admin.ts";
 import { Icon } from "./art.tsx";
+import { providerLabel } from "./data.ts";
 import { dayLabel } from "./format.ts";
-import { field, Provider, type Save, submit } from "./settings-controls.tsx";
+import { field, Provider, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
 
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
 
+function isLapsed(endsAt: string | null) {
+  return endsAt !== null && Date.parse(endsAt) <= Date.now();
+}
+
+function statusOf({ ignored, endsAt, cancelledAt }: AdminSubscription) {
+  if (ignored) return "Ignored";
+  if (isLapsed(endsAt)) return "Lapsed";
+  return cancelledAt ? "Cancelling" : "Active";
+}
+
 export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSubscription[]; save: Save }) {
-  const groups = Map.groupBy(subscriptions, (sub) => sub.provider);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const search = query.trim().toLowerCase();
+  const matches = subscriptions.filter(
+    (sub) =>
+      (!status || statusOf(sub) === status) &&
+      (!search ||
+        [sub.source, providerLabel(sub.provider), sub.plan].some((value) => value?.toLowerCase().includes(search))),
+  );
+  const groups = Map.groupBy(matches, (sub) => sub.provider);
   const sync = () =>
     save(async () => {
       const result = await adminRequest<AdminSyncSubscriptionsResult>("/subscriptions/sync", "POST");
@@ -23,21 +43,57 @@ export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSub
     });
   return (
     <>
-      <div className="settings-line">
-        <h2>
-          Subscriptions <small>({subscriptions.length})</small>
-        </h2>
-        <button type="button" className="btn" onClick={sync}>
-          <Icon name="refresh" /> Sync quota &amp; recompute
-        </button>
-      </div>
-      <p>Mark renewal changes here after making them with the provider.</p>
-      {!groups.size && <p className="panel">No subscription accounts found.</p>}
-      {Array.from(groups, ([provider, accounts]) => (
-        <section className="panel" key={provider}>
+      <div className="settings-section">
+        <div className="settings-line">
           <h2>
-            <Provider id={provider} />
+            Subscriptions <span className="settings-count">{subscriptions.length}</span>
           </h2>
+          <button type="button" className="btn" onClick={sync} aria-label="Sync quota & recompute">
+            <Icon name="refresh" />{" "}
+            <span>
+              Sync quota<span className="sync-label"> &amp; recompute</span>
+            </span>
+          </button>
+        </div>
+        <p>Change renewals with your provider first.</p>
+        {subscriptions.length > 0 && (
+          <div className="subscription-filter">
+            <label>
+              <Icon name="search" />
+              <input
+                type="search"
+                name="search"
+                placeholder="Search"
+                aria-label="Find an account"
+                value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+              />
+            </label>
+            <SettingsSelect
+              name="status"
+              aria-label="Subscription status"
+              value={status}
+              onChange={(event) => setStatus(event.currentTarget.value)}
+            >
+              <option value="">All statuses</option>
+              {["Active", "Cancelling", "Lapsed", "Ignored"].map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </SettingsSelect>
+          </div>
+        )}
+      </div>
+      {!groups.size && (
+        <p className="panel" role="status">
+          {subscriptions.length ? "No accounts match these filters." : "No subscription accounts found."}
+        </p>
+      )}
+      {Array.from(groups, ([provider, accounts]) => (
+        <section className="panel settings-list" key={provider}>
+          <h3>
+            <Provider id={provider} />
+            <span className="settings-count">{accounts.length}</span>
+          </h3>
           <ul>
             {accounts.map((sub) => (
               <Account key={sub.source} sub={sub} save={save} />
@@ -58,8 +114,11 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
   const [editing, setEditing] = useState(false);
   const { provider, source, currentCycle, cancelledAt, endsAt, ignored, billingDay, monthlyCostUsd } = sub;
   const account = { provider, source };
-  const lapsed = endsAt && Date.parse(endsAt) <= Date.now();
-  const status = ignored ? "Ignored" : lapsed ? "Lapsed" : cancelledAt ? "Cancelling" : "Active";
+  const lapsed = isLapsed(endsAt);
+  const status = statusOf(sub);
+  const billing = billingDay
+    ? `Bills on day ${billingDay}${sub.billingDayInferred ? " (inferred)" : ""}`
+    : "Billing day unknown";
 
   const cancel = (cancelled: boolean, timestamp?: string) =>
     save(async () => {
@@ -70,7 +129,7 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
       });
       setEditing(false);
       const message = cancelled ? `Marked ${source} cancelled.` : `Undid cancellation for ${source}.`;
-      return result.proxyError ? message + " Proxy sync failed. " + result.proxyError : message;
+      return result.proxyError ? `${message} Proxy sync failed. ${result.proxyError}` : message;
     });
 
   const edit = submit((data) =>
@@ -91,57 +150,74 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
   );
 
   return (
-    <li className="settings-row">
-      <div className="settings-line">
-        <div className="settings-summary">
-          <div className="settings-actions">
-            <h3>
-              <bdi>{source}</bdi>
-            </h3>
+    <SettingsRow
+      summary={
+        <span className="subscription-overview">
+          <bdi>{source}</bdi>
+          <span className="subscription-cost">
+            {monthlyCostUsd === null ? (
+              "Unpriced"
+            ) : (
+              <>
+                {dollars(monthlyCostUsd)}
+                <small>/mo</small>
+              </>
+            )}
+          </span>
+          <span className="subscription-meta">
             <span className="settings-pill" data-status={status.toLowerCase()}>
               {status}
             </span>
-            {endsAt && (
-              <small>
-                {lapsed ? "Ended" : "Ends"} {endsAt.slice(0, 10)} UTC
-              </small>
-            )}
-          </div>
-          <span>
-            {sub.plan || "No plan"} · {monthlyCostUsd === null ? "Unpriced" : dollars(monthlyCostUsd) + "/mo"}
-            {" · "}
-            {billingDay
-              ? `Bills on day ${billingDay}${sub.billingDayInferred ? " (inferred)" : ""}`
-              : "Billing day unknown"}
+            <span>{sub.plan || "No plan"}</span>
+            <span>
+              {endsAt ? (
+                <>
+                  {lapsed ? "Ended" : "Ends"}{" "}
+                  <time dateTime={endsAt} title={`${endsAt.slice(0, 10)} UTC`}>
+                    {dayLabel(endsAt.slice(0, 10), false)}
+                  </time>
+                </>
+              ) : (
+                billing
+              )}
+            </span>
           </span>
-          {currentCycle && (
-            <small>
-              {dayLabel(currentCycle.startDate, false)} – {dayLabel(currentCycle.endDate, false)} ·{" "}
-              {currentCycle.resets} resets
-              {currentCycle.costPerReset !== null && ` · ${dollars(currentCycle.costPerReset)}/reset`}
-            </small>
-          )}
-          {sub.note && <p>{sub.note}</p>}
-        </div>
-        <div className="settings-actions">
-          <button type="button" onClick={() => cancel(!cancelledAt)}>
-            {cancelledAt ? "Uncancel" : "Cancel"}
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              save(async () => {
-                await adminRequest("/subscriptions/ignore", "POST", { ...account, ignored: !ignored });
-                return ignored ? `Included ${source}.` : `Ignored ${source}.`;
-              })
-            }
-          >
-            {ignored ? "Unignore" : "Ignore"}
-          </button>
-          <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>
-            {editing ? "Close" : "Edit"}
-          </button>
-        </div>
+        </span>
+      }
+    >
+      <div className="settings-summary">
+        {endsAt && (
+          <span>
+            {lapsed ? "Ended" : "Ends"} {endsAt.slice(0, 10)} UTC · {billing}
+          </span>
+        )}
+        {currentCycle && (
+          <span>
+            {dayLabel(currentCycle.startDate, false)} – {dayLabel(currentCycle.endDate, false)} · {currentCycle.resets}{" "}
+            {currentCycle.resets === 1 ? "reset" : "resets"}
+            {currentCycle.costPerReset !== null && ` · ${dollars(currentCycle.costPerReset)}/reset`}
+          </span>
+        )}
+        {sub.note && <p>{sub.note}</p>}
+      </div>
+      <div className="settings-actions">
+        <button type="button" onClick={() => cancel(!cancelledAt)}>
+          {cancelledAt ? "Undo cancellation" : "Mark cancelled"}
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            save(async () => {
+              await adminRequest("/subscriptions/ignore", "POST", { ...account, ignored: !ignored });
+              return ignored ? `Included ${source}.` : `Ignored ${source}.`;
+            })
+          }
+        >
+          {ignored ? "Unignore" : "Ignore"}
+        </button>
+        <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>
+          <Icon name={editing ? "close" : "edit"} /> {editing ? "Close" : "Edit"}
+        </button>
       </div>
       {editing && (
         <div className="settings-editor">
@@ -226,6 +302,6 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
           </form>
         </div>
       )}
-    </li>
+    </SettingsRow>
   );
 }

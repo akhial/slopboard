@@ -80,8 +80,11 @@ test("the passphrase gate shows login failures, then opens Settings and locks on
   expect(page.calls.map((call) => call.path)).toEqual(["/api/admin/session"]);
   expect(document.querySelector('input[type="password"]')).not.toBeNull();
   page.input("password", "wrong");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Show passphrase"]')!.click());
+  expect(document.querySelector<HTMLInputElement>('[name="password"]')?.type).toBe("text");
   await page.click("Unlock settings");
   expect(document.body.textContent).toContain("Invalid admin passphrase");
+  expect(document.querySelector<HTMLInputElement>('[name="password"]')?.type).toBe("password");
   page.input("password", " passphrase ");
   await page.click("Unlock settings");
   expect(page.calls.at(-2)).toMatchObject({ method: "POST", path: "/api/admin/login", credentials: "same-origin" });
@@ -137,7 +140,7 @@ test("target ranges validate, save optional defaults and reset to the environmen
     method: "PUT",
     body: { targets: { claude: { min: 2, max: 4 }, "*": { min: 3, max: 5 } } },
   });
-  await page.click("Reset to env default");
+  await page.click("Reset to defaults");
   expect(page.calls.at(-2)?.body).toEqual({ targets: null });
 });
 
@@ -146,12 +149,16 @@ test("a note edit preserves inferred subscription values and direct cancellation
   await page.click("Subscriptions");
   expect(document.body.textContent).toContain("12 (inferred)");
   expect(document.body.textContent).toContain("$50.00/reset");
+  const details = document.querySelector("details")!;
+  expect(details.open).toBeFalse();
+  await act(async () => details.querySelector("summary")!.click());
+  expect(details.open).toBeTrue();
   await page.click("Edit");
   page.input("note", "New note");
   await page.click("Save changes");
   const account = { provider: "claude", source: "alice@example.org" };
   expect(page.calls.at(-2)?.body).toEqual({ ...account, note: "New note" });
-  await page.click("Cancel");
+  await page.click("Mark cancelled");
   expect(page.calls.at(-2)).toMatchObject({
     path: "/api/admin/subscriptions/cancel",
     body: { ...account, cancelled: true },
@@ -203,12 +210,15 @@ test("API key creation shows the secret once and can copy then dismiss it", asyn
   await page.click("Dismiss key");
   await page.click("Refresh");
   expect(document.body.textContent).not.toContain("one-time-secret");
+  const [person, key] = document.querySelectorAll("summary");
+  await act(async () => key!.click());
   window.confirm = () => false;
   await page.click("Drop key");
   expect(page.calls.some((c) => c.path.endsWith("/drop"))).toBeFalse();
   window.confirm = () => true;
   await page.click("Drop key");
   expect(page.calls.at(-2)?.body).toEqual({ keyHash: state.keys[0]!.keyHash });
+  await act(async () => person!.click());
   await page.click("Revoke all");
   expect(page.calls.at(-2)?.body).toEqual({ personId: "alice" });
 });
@@ -220,6 +230,7 @@ test("proxy errors disable key management and leave local rename available", asy
   expect(page.button("Drop key").disabled).toBeTrue();
   expect(page.button("Revoke all").disabled).toBeTrue();
   expect(page.button("Create key").closest("fieldset")?.disabled).toBeTrue();
+  await act(async () => document.querySelector("summary")!.click());
   await page.click("Rename");
   page.input("name", "Ali");
   await page.click("Save");
@@ -271,4 +282,45 @@ test("sync feedback preserves partial proxy errors and recompute counts", async 
   expect(page.calls.at(-2)).toMatchObject({ path: "/api/admin/subscriptions/sync", method: "POST" });
   expect(document.body.textContent).toContain("42 events updated");
   expect(document.body.textContent).toContain("End date sync failed");
+});
+
+test("the planner counts paid-through cancellations and excludes ignored and expired accounts", async () => {
+  const sub = state.subscriptions[0]!;
+  await using page = await settings({
+    ...state,
+    subscriptions: [
+      sub,
+      { ...sub, source: "ending", cancelledAt: new Date().toISOString(), endsAt: "2099-01-01T00:00:00Z" },
+      { ...sub, source: "expired", endsAt: "2020-01-01T00:00:00Z" },
+      { ...sub, source: "ignored", ignored: true },
+    ],
+  });
+  expect(document.querySelector('[data-provider="claude"]')?.textContent).toContain("2 active now");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Increase Claude min"]')!.click());
+  await page.click("Save targets");
+  expect(page.calls.at(-2)?.body).toEqual({ targets: { claude: { min: 3, max: 4 } } });
+});
+
+test("account search and status filters combine without requesting new data", async () => {
+  const sub = state.subscriptions[0]!;
+  await using page = await settings({
+    ...state,
+    subscriptions: [sub, { ...sub, provider: "codex", source: "bob@example.org", ignored: true }],
+  });
+  await page.click("Subscriptions");
+  await act(async () => page.input("status", "Ignored"));
+  expect(document.body.textContent).not.toContain(sub.source);
+  expect(document.body.textContent).toContain("bob@example.org");
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => {
+    // Update the native value like a keystroke, bypassing React's value tracker.
+    const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+    set.call(input, " CLAUDE ");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain("No accounts match");
+  await act(async () => page.input("status", ""));
+  expect(document.body.textContent).toContain(sub.source);
+  expect(document.body.textContent).not.toContain("bob@example.org");
+  expect(page.calls).toHaveLength(2);
 });

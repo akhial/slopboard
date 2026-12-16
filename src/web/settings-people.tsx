@@ -1,8 +1,10 @@
 import { useState } from "react";
 import type { AdminAddKeyResult, AdminKey, AdminState } from "../shared/api.ts";
 import { adminRequest } from "./admin.ts";
+import { Icon } from "./art.tsx";
 import { clockFor, full } from "./format.ts";
-import { field, Rename, type Save, submit } from "./settings-controls.tsx";
+import { field, Rename, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
+import { Avatar } from "./ui.tsx";
 
 function onProxy(key: AdminKey) {
   return key.status === "active" || key.status === "unassigned";
@@ -14,11 +16,7 @@ export function PeopleSettings({ state, save }: Props) {
   const { people, keys, proxyConfigured, proxyError } = state;
   const available = proxyConfigured && !proxyError;
   const clock = clockFor(state.timezone);
-  const activity = ({ events, lastSeenAt }: { events: number; lastSeenAt: string | null }) => (
-    <small>
-      {full(events)} events · {lastSeenAt ? `Last seen ${clock.stamp(lastSeenAt)}` : "Never seen"}
-    </small>
-  );
+  const seen = (lastSeenAt: string | null) => (lastSeenAt ? `Last seen ${clock.stamp(lastSeenAt)}` : "Never seen");
   return (
     <>
       {!available && (
@@ -28,23 +26,35 @@ export function PeopleSettings({ state, save }: Props) {
         </p>
       )}
       <CreateKey state={state} save={save} available={available} />
-      <section className="panel">
+      <section className="panel settings-list">
         <h2>
-          People <small>({people.length})</small>
+          People <span className="settings-count">{people.length}</span>
         </h2>
         {!people.length && <p>No people yet.</p>}
         <ul>
           {people.map((person) => (
-            <li className="settings-line settings-row" key={person.id}>
-              <div className="settings-summary">
-                <h3>{person.name}</h3>
-                <span>
-                  {person.keyCount} keys · {available ? `${person.activeKeyCount} active` : "Active count unavailable"}
-                </span>
-                {activity(person)}
-              </div>
+            <SettingsRow
+              key={person.id}
+              summary={
+                <>
+                  <Avatar id={person.id} />
+                  <span className="settings-summary">
+                    <b>{person.name}</b>
+                    <small>
+                      {full(person.events)} events<span className="person-last-seen"> · {seen(person.lastSeenAt)}</span>
+                    </small>
+                  </span>
+                  <span className="person-keys">
+                    <Icon name="key" />
+                    {person.keyCount} {person.keyCount === 1 ? "key" : "keys"}
+                    <small>{available ? `${person.activeKeyCount} active` : "Active count unavailable"}</small>
+                  </span>
+                </>
+              }
+            >
+              <small className="person-last-detail">{seen(person.lastSeenAt)}</small>
               <div className="settings-actions">
-                <Rename path={"/people/" + encodeURIComponent(person.id)} name={person.name} save={save} />
+                <Rename path={`/people/${encodeURIComponent(person.id)}`} name={person.name} save={save} />
                 <button
                   type="button"
                   className="danger"
@@ -65,52 +75,63 @@ export function PeopleSettings({ state, save }: Props) {
                   Revoke all
                 </button>
               </div>
-            </li>
+            </SettingsRow>
           ))}
         </ul>
       </section>
-      <section className="panel">
+      <section className="panel settings-list">
         <h2>
-          API keys <small>({keys.length})</small>
+          API keys <span className="settings-count">{keys.length}</span>
         </h2>
         {!keys.length && <p>No API keys found.</p>}
         <ul>
           {keys.map((key) => {
-            const prefix = key.keyHash.slice(0, 12) + "…";
+            const prefix = `${key.keyHash.slice(0, 12)}…`;
             return (
-              <li key={key.keyHash} className="settings-line settings-row">
-                <div className="settings-summary">
-                  <div className="settings-actions">
-                    <code>{prefix}</code>
+              <SettingsRow
+                key={key.keyHash}
+                summary={
+                  <>
+                    <span className="key-mark">
+                      <Icon name="key" />
+                    </span>
+                    <span className="settings-summary">
+                      <b>
+                        {key.personName ?? "Unassigned"} · {key.label || "No label"}
+                      </b>
+                      <code>{prefix}</code>
+                    </span>
                     <span className="settings-pill" data-status={key.status}>
                       {key.status}
                     </span>
-                  </div>
-                  <span>
-                    {key.personName ?? "Unassigned"} · {key.label || "No label"}
-                  </span>
-                  {activity(key)}
+                  </>
+                }
+              >
+                <div className="settings-line">
+                  <small>
+                    {full(key.events)} events · {seen(key.lastSeenAt)}
+                  </small>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={!available || !onProxy(key)}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Drop key ${prefix} (${key.personName ?? "unassigned"})? Clients using it will lose access.`,
+                        )
+                      ) {
+                        void save(async () => {
+                          await adminRequest("/keys/drop", "POST", { keyHash: key.keyHash });
+                          return `Dropped key ${prefix}.`;
+                        });
+                      }
+                    }}
+                  >
+                    Drop key
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={!available || !onProxy(key)}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        `Drop key ${prefix} (${key.personName ?? "unassigned"})? Clients using it will lose access.`,
-                      )
-                    ) {
-                      void save(async () => {
-                        await adminRequest("/keys/drop", "POST", { keyHash: key.keyHash });
-                        return `Dropped key ${prefix}.`;
-                      });
-                    }
-                  }}
-                >
-                  Drop key
-                </button>
-              </li>
+              </SettingsRow>
             );
           })}
         </ul>
@@ -169,13 +190,16 @@ function CreateKey({ state, save, available }: Props & { available: boolean }) {
     );
 
   return (
-    <form className="panel" onSubmit={create}>
-      <h2>Create API key</h2>
+    <form className="panel settings-create" onSubmit={create}>
+      <h2>
+        <Icon name="key" /> Create API key
+      </h2>
       <fieldset className="settings-fields" disabled={!available}>
         {state.people.length > 0 && (
-          <label>
+          <label htmlFor="key-owner">
             Person
-            <select
+            <SettingsSelect
+              id="key-owner"
               name="owner"
               defaultValue={newPerson ? "+" : ""}
               onChange={(event) => setNewPerson(event.target.value === "+")}
@@ -190,7 +214,7 @@ function CreateKey({ state, save, available }: Props & { available: boolean }) {
                 </option>
               ))}
               <option value="+">New person</option>
-            </select>
+            </SettingsSelect>
           </label>
         )}
         {newPerson && (
@@ -199,9 +223,9 @@ function CreateKey({ state, save, available }: Props & { available: boolean }) {
             <input name="name" required pattern=".*\S.*" />
           </label>
         )}
-        <label>
+        <label className={newPerson && state.people.length ? "wide-field" : undefined}>
           Label (optional)
-          <input name="label" placeholder="e.g. Work laptop" />
+          <input name="label" placeholder="Work laptop" />
         </label>
         {first && (
           <label className="settings-check">
@@ -210,7 +234,7 @@ function CreateKey({ state, save, available }: Props & { available: boolean }) {
           </label>
         )}
         <button type="submit" className="btn">
-          Create key
+          <Icon name="plus" /> Create key
         </button>
       </fieldset>
     </form>

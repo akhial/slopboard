@@ -1,6 +1,8 @@
-import { type SubmitEvent, useState } from "react";
+import { type ComponentProps, type ReactNode, type SubmitEvent, useState } from "react";
 import { adminRequest } from "./admin.ts";
+import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
+import { ProviderMark } from "./holders.tsx";
 
 export type Save = (action: () => Promise<string>) => Promise<void>;
 
@@ -15,12 +17,38 @@ export function field(data: FormData, key: string) {
   return String(data.get(key) ?? "").trim();
 }
 
-export function Provider({ id }: { id: string }) {
+export function SettingsSelect(props: ComponentProps<"select">) {
+  return (
+    <span className="settings-select">
+      <select {...props} />
+      <Icon name="chevron" />
+    </span>
+  );
+}
+
+export function Provider({ id, detail }: { id: string; detail?: string }) {
   return (
     <span className="settings-provider" data-provider={id}>
-      <i className="provider-dot" />
-      {providerLabel(id)}
+      <span className="provider-mark">{id === "*" ? <Icon name="layers" /> : <ProviderMark provider={id} />}</span>
+      <span>
+        {id === "*" ? "Default" : providerLabel(id)}
+        {detail && <small>{detail}</small>}
+      </span>
     </span>
+  );
+}
+
+export function SettingsRow({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  return (
+    <li className="settings-row">
+      <details>
+        <summary>
+          {summary}
+          <Icon name="chevron" />
+        </summary>
+        <div className="settings-detail">{children}</div>
+      </details>
+    </li>
   );
 }
 
@@ -29,7 +57,7 @@ export function Rename({ name, path, save }: { name: string; path: string; save:
   if (!editing)
     return (
       <button type="button" onClick={() => setEditing(true)}>
-        Rename
+        <Icon name="edit" /> Rename
       </button>
     );
   return (

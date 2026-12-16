@@ -145,6 +145,17 @@ const themes = [
   { key: "system", icon: "display", text: "System" },
 ] as const;
 
+export function Wordmark() {
+  return (
+    <>
+      <svg viewBox="0 0 34 26" aria-hidden="true">
+        <path d="M12 0h21l-5 7H14l-2 3h15L17 26H0l5-7h10l2-3H2z" />
+      </svg>
+      <span>Slopboard</span>
+    </>
+  );
+}
+
 export function Appearance() {
   const [current, choose] = useTheme();
   const index = themes.findIndex((t) => t.key === current);
@@ -365,10 +376,7 @@ export function Masthead({
   return (
     <header className="masthead">
       <a className="wordmark" aria-label="Slopboard" href={hrefFor({ personId: null, view: "board" })} onClick={go}>
-        <svg viewBox="0 0 34 26" aria-hidden="true">
-          <path d="M12 0h21l-5 7H14l-2 3h15L17 26H0l5-7h10l2-3H2z" />
-        </svg>
-        <span>Slopboard</span>
+        <Wordmark />
       </a>
       <QuickFind people={roster} />
       <nav className="main-nav" aria-label="Reports">

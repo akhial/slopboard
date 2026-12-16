@@ -22,7 +22,7 @@ function seatLabel(value: number) {
 
 const CLAUDE_RAY_ANGLES = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
 
-function ProviderMark({ provider }: { provider: string }) {
+export function ProviderMark({ provider }: { provider: string }) {
   if (provider === "claude") {
     return (
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

@@ -1,9 +1,11 @@
 import { useState } from "react";
 import type { AdminHoldersState, HolderSummary } from "../shared/api.ts";
 import { adminRequest } from "./admin.ts";
+import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
+import { dayLabel } from "./format.ts";
 import { HolderIcon, PoolOverview } from "./holders.tsx";
-import { field, Provider, Rename, type Save, submit } from "./settings-controls.tsx";
+import { field, Provider, Rename, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
 
 type Props = { holders: AdminHoldersState; save: Save };
 
@@ -24,6 +26,7 @@ export function HolderSettings({ holders, save }: Props) {
 
   return (
     <>
+      {overview && <Allocation holders={holders} save={save} />}
       {overview && (
         <section className="panel settings-pools" aria-label="Pool balance">
           <div className="sp-holders">
@@ -31,12 +34,11 @@ export function HolderSettings({ holders, save }: Props) {
           </div>
         </section>
       )}
-      <section className="panel">
-        <h2>Holders</h2>
-        <p>
-          The remainder holder automatically receives all unallocated seats. Choosing a new one replaces the current
-          holder.
-        </p>
+      <section className="panel settings-list">
+        <h2>
+          Holders <span className="settings-count">{overview?.holders.length ?? 0}</span>
+        </h2>
+        <p>The remainder holder gets any unallocated seats. Choosing a new one replaces the current holder.</p>
         {overview && (
           <ul>
             {overview.holders.map((holder) => (
@@ -44,41 +46,53 @@ export function HolderSettings({ holders, save }: Props) {
             ))}
           </ul>
         )}
-        <form onSubmit={add}>
-          <div className="settings-fields">
-            <label>
-              Holder name
-              <input name="name" required pattern=".*\S.*" />
-            </label>
-            <label>
-              Note (optional)
-              <input name="note" />
-            </label>
-            <label className="settings-check">
-              <input name="remainder" type="checkbox" /> Remainder holder
-            </label>
-            <button className="btn" type="submit">
-              Add holder
-            </button>
-          </div>
-        </form>
+        <details className="settings-add" open={!overview?.holders.length}>
+          <summary>
+            <Icon name="plus" /> Add holder
+          </summary>
+          <form onSubmit={add}>
+            <div className="settings-fields">
+              <label>
+                Holder name
+                <input name="name" required pattern=".*\S.*" />
+              </label>
+              <label>
+                Note (optional)
+                <input name="note" />
+              </label>
+              <label className="settings-check">
+                <input name="remainder" type="checkbox" /> Remainder holder
+              </label>
+              <button className="btn" type="submit">
+                Add holder
+              </button>
+            </div>
+          </form>
+        </details>
       </section>
-      {overview && <Allocation holders={holders} save={save} />}
       <section className="panel">
-        <h2>Recent allocations</h2>
+        <h2>
+          <Icon name="time" /> Recent allocations
+        </h2>
         {!history.length ? (
           <p>No allocation changes yet.</p>
         ) : (
           <ul className="settings-history">
             {history.map((change) => (
               <li key={`${change.date}:${change.holderId}:${change.provider}`}>
-                <time dateTime={change.date}>{change.date}</time>
-                <b>{change.holderName}</b>
                 <Provider id={change.provider} />
-                <span>
-                  {change.previousSeats} → {change.seats} seats
+                <span className="settings-summary">
+                  <b>{change.holderName}</b>
+                  {change.note && <small>{change.note}</small>}
                 </span>
-                {change.note && <small>{change.note}</small>}
+                <span>
+                  <span>
+                    {change.previousSeats} → <b>{change.seats}</b> {change.seats === 1 ? "seat" : "seats"}
+                  </span>
+                  <time dateTime={change.date} title={change.date}>
+                    {dayLabel(change.date, false)} {change.date.slice(0, 4)}
+                  </time>
+                </span>
               </li>
             ))}
           </ul>
@@ -89,22 +103,28 @@ export function HolderSettings({ holders, save }: Props) {
 }
 
 function Holder({ holder, save }: { holder: HolderSummary; save: Save }) {
-  const path = "/holders/" + encodeURIComponent(holder.id);
+  const path = `/holders/${encodeURIComponent(holder.id)}`;
   const remainder = holder.isRemainder;
   return (
-    <li className="settings-row settings-line">
-      <div className="holder-name">
-        <HolderIcon holder={holder} />
-        <div className="settings-summary">
-          <h3>
-            {holder.name} {remainder && <span className="settings-pill">Remainder</span>}
-          </h3>
-          <span>
-            {holder.totalSeats} seats {holder.providers.map((a) => ` · ${providerLabel(a.provider)} ${a.seats}`)}
+    <SettingsRow
+      summary={
+        <>
+          <HolderIcon holder={holder} />
+          <span className="settings-summary">
+            <b>
+              {holder.name} {remainder && <span className="settings-pill">Remainder</span>}
+            </b>
+            <small>
+              {holder.providers.map((a) => `${providerLabel(a.provider)} ${a.seats}`).join(" · ") || "No allocations"}
+            </small>
           </span>
-          {holder.note && <small>{holder.note}</small>}
-        </div>
-      </div>
+          <span className="holder-seats">
+            {holder.totalSeats} {holder.totalSeats === 1 ? "seat" : "seats"}
+          </span>
+        </>
+      }
+    >
+      {holder.note && <p>{holder.note}</p>}
       <div className="settings-actions">
         <Rename path={path} name={holder.name} save={save} />
         <button
@@ -133,7 +153,7 @@ function Holder({ holder, save }: { holder: HolderSummary; save: Save }) {
           Delete
         </button>
       </div>
-    </li>
+    </SettingsRow>
   );
 }
 
@@ -167,15 +187,15 @@ function Allocation({ holders, save }: Props) {
     }),
   );
   return (
-    <section className="panel">
+    <section className="panel settings-allocation">
       <div className="settings-line">
         <h2>Seat allocations</h2>
         <div className="settings-switch" role="group" aria-label="Allocation type">
           <button type="button" aria-pressed={!transfer} onClick={() => setTransfer(false)}>
-            Set seats
+            <Icon name="layers" /> Set seats
           </button>
           <button type="button" aria-pressed={transfer} onClick={() => setTransfer(true)}>
-            Transfer seats
+            <Icon name="requests" /> Transfer seats
           </button>
         </div>
       </div>
@@ -183,36 +203,36 @@ function Allocation({ holders, save }: Props) {
         <p>{transfer ? "Add a second holder to transfer seats." : "Add a non-remainder holder to set seats."}</p>
       ) : (
         <form key={String(transfer)} onSubmit={apply}>
-          <div className="settings-fields">
-            <label>
+          <div className="settings-fields" data-transfer={transfer}>
+            <label className="allocation-holder" htmlFor="seat-holder">
               {transfer ? "From" : "Holder"}
-              <select name="holderId" required defaultValue="">
+              <SettingsSelect id="seat-holder" name="holderId" required defaultValue="">
                 <option value="" disabled>
                   Choose holder
                 </option>
                 {options}
-              </select>
+              </SettingsSelect>
             </label>
             {transfer && (
-              <label>
+              <label htmlFor="seat-recipient">
                 To
-                <select name="toHolderId" required defaultValue="">
+                <SettingsSelect id="seat-recipient" name="toHolderId" required defaultValue="">
                   <option value="" disabled>
                     Choose holder
                   </option>
                   {options}
-                </select>
+                </SettingsSelect>
               </label>
             )}
-            <label>
+            <label className="allocation-provider" htmlFor="seat-provider">
               Provider
-              <select name="provider" required>
+              <SettingsSelect id="seat-provider" name="provider" required>
                 {holders.providers.map((id) => (
                   <option key={id} value={id}>
                     {providerLabel(id)}
                   </option>
                 ))}
-              </select>
+              </SettingsSelect>
             </label>
             <label>
               Seats
@@ -230,16 +250,20 @@ function Allocation({ holders, save }: Props) {
               Effective from
               <input type="date" name="effectiveFrom" required defaultValue={holders.today} />
             </label>
-            <label>
+            <label className="allocation-note">
               Note (optional)
-              <input name="note" />
+              <input name="note" placeholder="Reason for this change" />
             </label>
           </div>
           <div className="settings-actions">
             <button type="submit" className="btn">
-              {transfer ? "Transfer seats" : "Set seats"}
+              <Icon name={transfer ? "requests" : "check"} /> {transfer ? "Transfer seats" : "Set seats"}
             </button>
-            {!transfer && <small>Enter the new total, including fractional seats. Set 0 to clear.</small>}
+            <small>
+              {transfer
+                ? "Move seats between holders from the selected date."
+                : "Use decimals for partial seats or 0 to clear."}
+            </small>
           </div>
         </form>
       )}
