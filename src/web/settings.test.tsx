@@ -67,6 +67,37 @@ test("settings preserves the board report and removes person-specific filters", 
   expect(hrefFor({ personId: null }, next)).toBe("/?view=usage&usage=quota");
 });
 
+test("Pit Pass respects reduced motion and keeps the artwork if playback fails", async () => {
+  await using page = await renderPage(<App />, () => locked);
+  const video = document.querySelector<HTMLVideoElement>(".pass-art video")!;
+  const toggle = document.querySelector<HTMLButtonElement>(".pass-art .film-toggle")!;
+  expect(video.loop).toBeTrue();
+  expect(video.hasAttribute("playsinline")).toBeTrue();
+  expect(video.preload).toBe("none");
+  expect(toggle.getAttribute("aria-label")).toBe("Pause Pit Pass animation");
+  page.device.prefersReducedMotion = "reduce";
+  await act(async () => {
+    window.dispatchEvent(new Event("resize"));
+  });
+  expect(toggle.getAttribute("aria-label")).toBe("Play Pit Pass animation");
+  expect(video.hasAttribute("src")).toBeFalse();
+
+  video.play = async () => {
+    throw new DOMException("Playback blocked", "NotAllowedError");
+  };
+  await act(async () => toggle.click());
+  expect(video.getAttribute("src")).toEndWith(".mp4");
+  expect(video.muted).toBeTrue();
+  expect(toggle.getAttribute("aria-label")).toBe("Play Pit Pass animation");
+  const poster = video.getAttribute("poster");
+  expect(poster).toEndWith(".webp");
+  await act(async () => {
+    video.dispatchEvent(new Event("error"));
+  });
+  expect(document.querySelector(".pass-art img")?.getAttribute("src")).toBe(poster);
+  expect(document.querySelector(".pass-art .film-toggle")).toBeNull();
+});
+
 test("the passphrase gate shows login failures, then opens Settings and locks on logout", async () => {
   await using page = await renderPage(<App />, ({ path, body }) => {
     if (path === "/api/admin/login") {
@@ -85,10 +116,14 @@ test("the passphrase gate shows login failures, then opens Settings and locks on
   await page.click("Unlock settings");
   expect(document.body.textContent).toContain("Invalid admin passphrase");
   expect(document.querySelector<HTMLInputElement>('[name="password"]')?.type).toBe("password");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Pause Pit Pass animation"]')!.click());
   page.input("password", " passphrase ");
   await page.click("Unlock settings");
   expect(page.calls.at(-2)).toMatchObject({ method: "POST", path: "/api/admin/login", credentials: "same-origin" });
   expect(page.calls.at(-1)?.path).toBe("/api/admin/state");
+  expect(document.querySelector('.settings-banner [aria-label="Play Pit Pass animation"]')).not.toBeNull();
+  expect(document.querySelector(".settings-banner video")?.hasAttribute("src")).toBeFalse();
+  expect(window.localStorage.getItem("slopboard.pauseRace")).toBeNull();
   expect(document.querySelector('input[type="password"]')).toBeNull();
   for (const name of ["Planner targets", "Subscriptions", "Holders & seats", "People & API keys"]) {
     expect(page.button(name)).toBeDefined();

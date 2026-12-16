@@ -1,102 +1,13 @@
-import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { Board } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { go, hrefFor, personHref, providerLabel, rangeInfo } from "./data.ts";
+import { Film } from "./film.tsx";
 import { compact, count, full, pct, usd } from "./format.ts";
 import race from "./race.mp4";
 import poster from "./race.webp";
 import { contenders, Num } from "./ui.tsx";
 import "./hero.css";
-
-const MOTION_KEY = "slopboard.pauseRace";
-
-function initiallyPaused() {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return true;
-  try {
-    return localStorage.getItem(MOTION_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-// A single video surface survives board refreshes. Delay the source until the
-// banner is visible, and never fetch the movie for a still-only session.
-function Race() {
-  const player = useRef<HTMLVideoElement>(null);
-  const [paused, setPaused] = useState(initiallyPaused);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    const change = () => setPaused(initiallyPaused());
-    reduced.addEventListener("change", change);
-    return () => reduced.removeEventListener("change", change);
-  }, []);
-  useEffect(() => {
-    const video = player.current;
-    if (!video || failed || paused) return;
-    let inView = false;
-    let current = true;
-    const sync = () => {
-      if (!inView || document.hidden) {
-        video.pause();
-        return;
-      }
-      if (!video.hasAttribute("src")) video.src = race;
-      video.muted = true;
-      video.play().catch((error) => {
-        if (current && error.name !== "AbortError") setPaused(true);
-      });
-    };
-    const observer = new IntersectionObserver(([entry]) => {
-      inView = Boolean(entry?.isIntersecting);
-      sync();
-    });
-    observer.observe(video);
-    document.addEventListener("visibilitychange", sync);
-    return () => {
-      current = false;
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", sync);
-      video.pause();
-    };
-  }, [paused, failed]);
-  const toggle = () => {
-    setPaused(!paused);
-    try {
-      localStorage.setItem(MOTION_KEY, String(!paused));
-    } catch {
-      /* Keep this session's choice. */
-    }
-  };
-  const label = paused ? "Play race animation" : "Pause race animation";
-  return (
-    <>
-      {failed ? (
-        <img className="race-film" src={poster} alt="" />
-      ) : (
-        <video
-          className="race-film"
-          aria-hidden="true"
-          tabIndex={-1}
-          ref={player}
-          muted
-          playsInline
-          loop
-          poster={poster}
-          preload="none"
-          disablePictureInPicture
-          onError={() => setFailed(true)}
-        />
-      )}
-      {!failed && (
-        <button type="button" className="film-toggle" aria-label={label} title={label} onClick={toggle}>
-          <Icon name={paused ? "play" : "pause"} />
-        </button>
-      )}
-    </>
-  );
-}
 
 export function Leader({ board }: { board: Board }) {
   const [leader] = contenders(board);
@@ -104,7 +15,7 @@ export function Leader({ board }: { board: Board }) {
   const share = leader.tokens.total / board.totals.tokens.total;
   return (
     <section className="leader" aria-label="Race leader">
-      <Race />
+      <Film src={race} poster={poster} name="race" pauseKey="slopboard.pauseRace" />
       <a
         className="leader-content"
         href={personHref(leader.id)}

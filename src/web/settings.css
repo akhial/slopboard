@@ -81,12 +81,15 @@
   color: white;
   overflow: hidden;
 }
-.settings-art::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  background: url("./paddock.webp") right center / cover no-repeat;
+.settings-art .film-toggle {
+  width: 1.65rem;
+  height: 1.65rem;
+  right: 0.5rem;
+  bottom: 0.5rem;
+}
+.settings-art .film-toggle .icon {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 .settings-art .wordmark {
   display: flex;
@@ -111,8 +114,7 @@
   padding: 1.8rem 3.2%;
   box-shadow: inset 0 0 0 1px #ffffff0a;
 }
-.settings-banner::before {
-  left: auto;
+.settings-banner .film {
   width: min(100%, 42rem);
   mask-image: linear-gradient(90deg, transparent, black 35%);
 }
@@ -121,7 +123,7 @@
   font: 900 clamp(2.6rem, 5.2vw, 3.6rem) / 1 var(--display);
   letter-spacing: -0.06em;
   text-transform: uppercase;
-  transform: skewX(-10deg);
+  font-style: italic;
 }
 .settings-banner small {
   color: #c8c9ce;
@@ -216,7 +218,7 @@ body:has(.settings-gate) {
   border-radius: 1.35rem 1.35rem 0 0;
   container-type: inline-size;
 }
-.pass-art::before {
+.pass-art .film {
   mask-image: linear-gradient(90deg, #0003 0 31%, black 46%);
 }
 .pass-art .wordmark {
@@ -231,6 +233,7 @@ body:has(.settings-gate) {
   line-height: 0.86;
 }
 .pass-title b {
+  margin-left: -0.14em;
   display: block;
   color: var(--gold);
   font-weight: inherit;
@@ -395,7 +398,7 @@ body:has(.settings-gate) {
   .settings-body :is(input, select, button, summary) {
     scroll-margin-bottom: calc(var(--bottom) + 1rem);
   }
-  .settings-banner::before {
+  .settings-banner .film {
     width: 75%;
   }
 }
@@ -416,7 +419,7 @@ body:has(.settings-gate) {
     gap: 0.4rem;
     border-radius: 0.9rem;
   }
-  .settings-banner::before {
+  .settings-banner .film {
     width: 95%;
     mask-image: linear-gradient(90deg, transparent 15%, #0004 43%, black 54%);
   }
@@ -440,7 +443,7 @@ body:has(.settings-gate) {
   .settings-tools > button:not(.cycle-theme) {
     font-size: 0.8rem;
   }
-  .settings-banner::before {
+  .settings-banner .film {
     width: 86%;
   }
   .settings-banner small {

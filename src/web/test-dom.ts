@@ -68,6 +68,7 @@ export async function renderPage(
   return {
     [Symbol.asyncDispose]: cleanup,
     calls,
+    device: window.happyDOM.settings.device,
     button,
     click: (label: string, scope?: ParentNode) => act(async () => button(label, scope).click()),
     input(name: string, value: string) {

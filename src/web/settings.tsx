@@ -4,8 +4,11 @@ import { type AdminAuth, adminRequest, errorText } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { registerPeople } from "./colors.ts";
 import { boardHref, go } from "./data.ts";
+import { Film } from "./film.tsx";
 import { clockFor } from "./format.ts";
 import { Appearance, Wordmark } from "./masthead.tsx";
+import paddock from "./paddock.mp4";
+import poster from "./paddock.webp";
 import { type Save, submit } from "./settings-controls.tsx";
 import { HolderSettings } from "./settings-holders.tsx";
 import { PeopleSettings } from "./settings-people.tsx";
@@ -34,6 +37,10 @@ function Tools({ children }: { children?: ReactNode }) {
   );
 }
 
+function Paddock() {
+  return <Film src={paddock} poster={poster} name="Pit Pass" pauseKey="slopboard.pausePitPass" />;
+}
+
 function Unlock({ auth }: { auth: AdminAuth }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -56,6 +63,7 @@ function Unlock({ auth }: { auth: AdminAuth }) {
       <Tools />
       <section className="settings-pass">
         <div className="settings-art pass-art">
+          <Paddock />
           <span className="wordmark">
             <Wordmark />
           </span>
@@ -213,6 +221,7 @@ function Dashboard({ auth }: { auth: AdminAuth }) {
         </button>
       </Tools>
       <header className="settings-art settings-banner">
+        <Paddock />
         <span className="wordmark">
           <Wordmark />
         </span>
