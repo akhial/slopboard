@@ -1,8 +1,9 @@
 import { useState } from "react";
-import type { Board, BurnSprintAlert, SubscriptionReminder } from "../shared/api.ts";
+import type { AdminCancelSubscriptionResult, Board, BurnSprintAlert, SubscriptionReminder } from "../shared/api.ts";
+import { adminRequest, errorText } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
-import { clockFor, compact, dayLabel, duration, usd, type Clock } from "./format.ts";
+import { type Clock, clockFor, compact, dayLabel, duration, usd } from "./format.ts";
 
 const actions = { cancel: "Cancel renewal", resubscribe: "Resubscribe", uncancel: "Keep active" };
 type Filter = "all" | "reminders" | "burn";
@@ -47,7 +48,53 @@ function Account({ provider, account }: { provider: string; account: string }) {
   );
 }
 
-function Reminder({ reminder: r }: { reminder: SubscriptionReminder }) {
+export interface QuotaPlanProps {
+  board: Board;
+  plan: QuotaPlanState;
+  isAdmin?: boolean;
+  onRefresh?: () => void;
+}
+
+interface ReminderProps {
+  reminder: SubscriptionReminder;
+  onSaved?: (warning: string | null) => void;
+}
+
+function ReminderAction({ reminder, onSaved }: Required<ReminderProps>) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const cancelled = reminder.action === "cancel";
+
+  async function save() {
+    setPending(true);
+    setError(null);
+    try {
+      const result = await adminRequest<AdminCancelSubscriptionResult>("/subscriptions/cancel", "POST", {
+        provider: reminder.provider,
+        source: reminder.account,
+        cancelled,
+        expectedEndsDate: cancelled && reminder.endsDate ? reminder.endsDate : undefined,
+      });
+      onSaved(result.proxyError ? `Saved ${reminder.account}. Proxy sync failed. ${result.proxyError}` : null);
+    } catch (error) {
+      setError(errorText(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="u-plan-action">
+      <button type="button" disabled={pending} onClick={save}>
+        <Icon name={cancelled ? "check" : "back"} />
+        {pending ? "Saving…" : cancelled ? "Mark cancelled" : "Undo cancellation"}
+      </button>
+      {error && <span role="alert">{error}</span>}
+    </div>
+  );
+}
+
+function Reminder({ reminder: r, onSaved }: ReminderProps) {
   const today = r.urgency === "now";
   // A hold can extend past the current cycle, so its date may differ from endsDate.
   const [instruction, ...context] = r.detail
@@ -74,6 +121,9 @@ function Reminder({ reminder: r }: { reminder: SubscriptionReminder }) {
       <div className="u-plan-instruction">
         <strong>{instruction}</strong>
         {context.length > 0 && <span className="u-caption">{context.join(" · ")}</span>}
+        {today && onSaved && (r.action === "cancel" || r.action === "uncancel") && (
+          <ReminderAction reminder={r} onSaved={onSaved} />
+        )}
       </div>
     </li>
   );
@@ -163,8 +213,23 @@ function scheduledAt(event: SubscriptionReminder | BurnSprintAlert) {
   return Date.parse("dueDate" in event ? event.dueDate : event.startAt);
 }
 
-export function QuotaPlan({ board, plan }: { board: Board; plan: QuotaPlanState }) {
-  if (!plan.total) return null;
+export function QuotaPlan({ board, plan, isAdmin, onRefresh }: QuotaPlanProps) {
+  // A successful change can remove the reminder, including the last one.
+  const [warning, setWarning] = useState<string | null>(null);
+  const onSaved = (message: string | null) => {
+    setWarning(message);
+    onRefresh?.();
+  };
+  const notice =
+    isAdmin && warning ? (
+      <div role="alert" className="alert">
+        <p>{warning}</p>
+        <button type="button" className="round-btn" onClick={() => setWarning(null)} aria-label="Dismiss warning">
+          <Icon name="close" />
+        </button>
+      </div>
+    ) : null;
+  if (!plan.total) return notice;
   const clock = clockFor(board.timezone);
   const events = [
     ...(plan.filter === "burn" ? [] : plan.reminders),
@@ -194,10 +259,11 @@ export function QuotaPlan({ board, plan }: { board: Board; plan: QuotaPlanState 
           </div>
         )}
       </div>
+      {notice}
       <ol className="panel">
         {events.map((event) =>
           "dueDate" in event ? (
-            <Reminder key={event.id} reminder={event} />
+            <Reminder key={event.id} reminder={event} onSaved={isAdmin ? onSaved : undefined} />
           ) : (
             <Sprint
               key={`${event.provider}:${event.account}:${event.kind}:${event.endAt}`}

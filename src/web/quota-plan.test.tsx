@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test";
+import { act, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Board } from "../shared/api.ts";
 import { mockBoard } from "./mock.ts";
 import { QuotaPlan, useQuotaPlan } from "./quota-plan.tsx";
+import { renderPage } from "./test-dom.ts";
 import { Usage } from "./usage.tsx";
 
-function Plan({ board }: { board: Board }) {
+function Plan({ board, isAdmin, onRefresh }: { board: Board; isAdmin?: boolean; onRefresh?: () => void }) {
   const plan = useQuotaPlan(board);
-  return <QuotaPlan board={board} plan={plan} />;
+  return <QuotaPlan board={board} plan={plan} isAdmin={isAdmin} onRefresh={onRefresh} />;
 }
 
 function Report({ board }: { board: Board }) {
@@ -179,4 +181,77 @@ test("active sprints show quota pace without token estimates and local dates acr
   expect(html).toContain("8.3%/h");
   expect(html).toContain("Renewal is later");
   expect(html).not.toContain("Reminders");
+});
+
+test("only admins can mark cancellation and undo it on due-now reminder rows", async () => {
+  const board = mockBoard("7d");
+  const reminder = board.reminders[0]!;
+  board.reminders = [
+    { ...reminder, action: "cancel" },
+    { ...reminder, id: "undo", action: "uncancel", account: "second" },
+    { ...reminder, id: "renew", action: "resubscribe" },
+    { ...reminder, id: "later", action: "cancel", urgency: "soon", account: "future" },
+    { ...reminder, id: "later-undo", action: "uncancel", urgency: "upcoming", account: "future-undo" },
+  ];
+  const html = renderToStaticMarkup(<Plan board={board} />);
+  expect(html).not.toContain("Mark cancelled");
+  expect(html).not.toContain("Undo cancellation");
+  let refreshed = 0;
+  await using page = await renderPage(<Plan board={board} isAdmin onRefresh={() => refreshed++} />, () => ({
+    ok: true,
+  }));
+  expect(document.querySelectorAll(".u-plan-action button")).toHaveLength(2);
+  await page.click("Mark cancelled");
+  await page.click("Undo cancellation");
+  const request = { path: "/api/admin/subscriptions/cancel", method: "POST", credentials: "same-origin" } as const;
+  expect(page.calls).toEqual([
+    {
+      ...request,
+      body: {
+        provider: reminder.provider,
+        source: reminder.account,
+        cancelled: true,
+        expectedEndsDate: reminder.endsDate,
+      },
+    },
+    { ...request, body: { provider: reminder.provider, source: "second", cancelled: false } },
+  ]);
+  expect(refreshed).toBe(2);
+});
+
+test("a failed quota update stays on the reminder and allows retry", async () => {
+  const board = mockBoard("7d");
+  let refreshed = false;
+  await using page = await renderPage(
+    <Plan
+      board={board}
+      isAdmin
+      onRefresh={() => {
+        refreshed = true;
+      }}
+    />,
+    () => Response.json({ error: "Could not update" }, { status: 500 }),
+  );
+  await page.click("Mark cancelled");
+  expect(document.querySelector(".u-plan-action [role=alert]")?.textContent).toBe("Could not update");
+  expect(page.button("Mark cancelled").disabled).toBeFalse();
+  expect(refreshed).toBeFalse();
+});
+
+function Schedule({ initial }: { initial: Board }) {
+  const [board, setBoard] = useState(initial);
+  return <Plan board={board} isAdmin onRefresh={() => setBoard({ ...board, reminders: [] })} />;
+}
+
+test("saving disables the action and a proxy warning survives removal of the last reminder", async () => {
+  const initial = mockBoard("7d");
+  initial.reminders = [initial.reminders[0]!];
+  initial.burnSprints = [];
+  const response = Promise.withResolvers<unknown>();
+  await using page = await renderPage(<Schedule initial={initial} />, () => response.promise);
+  await page.click("Mark cancelled");
+  expect(page.button("Saving…").disabled).toBeTrue();
+  await act(async () => response.resolve({ ok: true, proxyError: "Could not sync end dates" }));
+  expect(document.querySelector(".u-plan-action")).toBeNull();
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("Could not sync end dates");
 });

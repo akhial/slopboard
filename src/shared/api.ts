@@ -618,3 +618,129 @@ export interface SqlResult {
 export interface ApiError {
   error: string;
 }
+
+// ---------------------------------------------------------------- admin API
+
+export const ADMIN_PATH = "/api/admin";
+
+export interface AdminTargetRange {
+  min: number;
+  max: number;
+}
+
+export type AdminTargetMap = Record<string, AdminTargetRange>;
+
+export interface AdminSession {
+  /** False when ADMIN_PASSWORD is not configured on the server. */
+  configured: boolean;
+  authenticated: boolean;
+  /** ISO expiry timestamp of the current session cookie, or null when unauthenticated. */
+  expiresAt: string | null;
+}
+
+export interface AdminTargetsState {
+  effective: AdminTargetMap;
+  source: "db" | "env" | "none";
+  envFallback: AdminTargetMap | null;
+  /** Known providers in display order (e.g. claude, codex, antigravity). */
+  providers: string[];
+}
+
+export interface AdminSubscription {
+  provider: string;
+  source: string;
+  plan: string | null;
+  configured: boolean;
+  ignored: boolean;
+  cancelledAt: string | null;
+  endsAt: string | null;
+  monthlyCostUsd: number | null;
+  billingDay: number | null;
+  billingDayInferred: boolean;
+  note: string | null;
+  currentCycle: {
+    startDate: string;
+    endDate: string;
+    resets: number;
+    costPerReset: number | null;
+  } | null;
+  events: number;
+  quotaWeeks: number;
+  subCostUsd: number | null;
+  apiCostUsd: number | null;
+}
+
+export interface AdminPerson {
+  id: string;
+  name: string;
+  keyCount: number;
+  activeKeyCount: number;
+  events: number;
+  lastSeenAt: string | null;
+}
+
+export interface AdminKey {
+  keyHash: string;
+  personId: string | null;
+  personName: string | null;
+  label: string | null;
+  createdAt: string | null;
+  status: "active" | "revoked" | "missing" | "unassigned" | "unknown";
+  events: number;
+  lastSeenAt: string | null;
+}
+
+export interface AdminHoldersState {
+  overview: HolderOverview | null;
+  history: HolderChangeEvent[];
+  providers: string[];
+  today: string;
+}
+
+export interface AdminState {
+  timezone: string;
+  proxyConfigured: boolean;
+  proxyError: string | null;
+  targets: AdminTargetsState;
+  subscriptions: AdminSubscription[];
+  holders: AdminHoldersState;
+  people: AdminPerson[];
+  keys: AdminKey[];
+}
+
+export interface AdminCancelSubscriptionResult {
+  ok: true;
+  provider: string;
+  source: string;
+  cancelledAt: string | null;
+  endsAt: string | null;
+  proxySynced: boolean;
+  proxyError: string | null;
+}
+
+export interface AdminSyncSubscriptionsResult {
+  ok: true;
+  synced: boolean;
+  accounts: number;
+  samplesStored: number;
+  eventsUpdated: number;
+  endDatesUpdated: number;
+  errors: string[];
+}
+
+export interface AdminAddKeyResult {
+  ok: true;
+  person: { id: string; name: string };
+  /** Plaintext key returned once; never stored by Slopboard. */
+  key: string;
+  keyHash: string;
+  proxyKeysBefore: number;
+  proxyKeysAfter: number;
+}
+
+export interface AdminRevokeKeyResult {
+  ok: true;
+  removedFromProxy: number;
+  markedRevoked: number;
+  proxyKeysAfter: number;
+}

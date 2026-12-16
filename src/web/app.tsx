@@ -1,20 +1,22 @@
-import { Component, useEffect, useState } from "react";
 import type { ErrorInfo, ReactNode } from "react";
+import { Component, useEffect, useState } from "react";
 import type { Board } from "../shared/api.ts";
+import { useAdminSession } from "./admin.ts";
 import { Cabinet } from "./cabinet.tsx";
-import { useQuotaPlan, type QuotaPlanState } from "./quota-plan.tsx";
-import { Usage } from "./usage.tsx";
-import { providerLabel, VIEWS, sameProviders, useBoard, usePersonDetail, useUrlState } from "./data.ts";
 import type { UrlState } from "./data.ts";
-import { Spending } from "./spending.tsx";
+import { providerLabel, sameProviders, useBoard, usePersonDetail, useUrlState, VIEWS } from "./data.ts";
 import { monthLabel } from "./format.ts";
 import { Leader, TeamStats } from "./hero.tsx";
-import { Alerts, DemoBar, Footer, Masthead, Toolbar } from "./masthead.tsx";
 import type { PageStatus } from "./masthead.tsx";
+import { Alerts, DemoBar, Footer, Masthead, Toolbar } from "./masthead.tsx";
 import { PersonNotFound, PersonPage } from "./person-page.tsx";
+import { type QuotaPlanState, useQuotaPlan } from "./quota-plan.tsx";
 import { Standings } from "./ranking.tsx";
+import { Settings } from "./settings.tsx";
+import { Spending } from "./spending.tsx";
 import { DayOne, Down, Loading, QuietRange } from "./states.tsx";
 import { contenders } from "./ui.tsx";
+import { Usage } from "./usage.tsx";
 
 /** A rendering bug should cost one section its content, not the wall monitor its whole page. */
 class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -41,6 +43,8 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
 }
 
 function Reports({
+  isAdmin,
+  onRefresh,
   board,
   url,
   compact,
@@ -50,9 +54,12 @@ function Reports({
   board: Board;
   url: UrlState;
   compact: boolean;
+  isAdmin: boolean;
+  onRefresh: () => void;
 }) {
   if (url.view === "awards") return <Cabinet board={board} section={url.awards} />;
-  if (url.view === "usage") return <Usage plan={plan} board={board} section={url.usage} />;
+  if (url.view === "usage")
+    return <Usage isAdmin={isAdmin} onRefresh={onRefresh} plan={plan} board={board} section={url.usage} />;
   if (url.view === "spending") return <Spending board={board} section={url.spending} />;
   if (!board.totals.requests) {
     return (
@@ -80,6 +87,17 @@ function Reports({
 
 export function App() {
   const url = useUrlState();
+  const auth = useAdminSession(url.mock);
+  if (url.settings)
+    return (
+      <Guard>
+        <Settings auth={auth} />
+      </Guard>
+    );
+  return <BoardPage url={url} isAdmin={auth.session?.authenticated === true} />;
+}
+
+function BoardPage({ url, isAdmin }: { url: UrlState; isAdmin: boolean }) {
   const [compact, setCompact] = useState(() => {
     try {
       return localStorage.getItem("slopboard.compact") === "true";
@@ -144,6 +162,7 @@ export function App() {
     <div className="page">
       {url.mock ? <DemoBar url={url} /> : null}
       <Masthead
+        isAdmin={isAdmin}
         quotaUrgent={plan.urgent}
         url={url}
         status={status}
@@ -169,7 +188,14 @@ export function App() {
               </Guard>
             )}
             <Guard>
-              <Reports plan={plan} board={board} url={url} compact={compact} />
+              <Reports
+                isAdmin={isAdmin}
+                onRefresh={boardState.refresh}
+                plan={plan}
+                board={board}
+                url={url}
+                compact={compact}
+              />
             </Guard>
           </main>
         ) : url.personId && state.error?.startsWith("404:") ? (

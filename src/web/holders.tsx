@@ -1,5 +1,5 @@
-import { useState } from "react";
 import type { CSSProperties } from "react";
+import { useState } from "react";
 import type { HolderOverview, HolderPoolBalance, HolderSummary } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
@@ -211,7 +211,7 @@ const holderIcons = new Map([
   ["taalimup", taalimup],
 ]);
 
-function HolderIcon({ holder }: { holder: HolderSummary }) {
+export function HolderIcon({ holder }: { holder: HolderSummary }) {
   // Wizuit uses a mask so its ink follows the board theme even when the OS theme differs.
   if (holder.id === "wizuit") return <span className="holder-icon" data-holder="wizuit" aria-hidden="true" />;
   const icon = holderIcons.get(holder.id);
@@ -286,21 +286,13 @@ function HolderRow({
   );
 }
 
-export function HoldersLedger({ overview }: { overview: HolderOverview }) {
-  const [unit, setUnit] = useState<Unit>("Seats");
-  const { pools, holders, recentChanges } = overview;
-  const hasColumns = pools.length === 2 || pools.length === 3;
+export function PoolOverview({ overview }: { overview: HolderOverview }) {
+  const { pools, holders } = overview;
   const unbalanced = pools.some(
     (p) => p.overAllocatedSeats > 0 || (!overview.remainderHolderName && p.remainderSeats > 0),
   );
-  // Leave unassigned spend visible in the track and cap combined shares at 100% when over-allocated.
-  const denominator = Math.max(overview.totalMonthlyCostUsd, overview.allocatedMonthlyCostUsd);
   return (
-    <div
-      className="sp-holders"
-      data-columns={hasColumns || undefined}
-      style={{ "--pools": pools.length } as CSSProperties}
-    >
+    <>
       <div className="holder-overview">
         <div className="holder-total">
           <SeatRing pools={pools} />
@@ -325,6 +317,23 @@ export function HoldersLedger({ overview }: { overview: HolderOverview }) {
         )}
       </div>
       <Cancellations pools={pools} />
+    </>
+  );
+}
+
+export function HoldersLedger({ overview }: { overview: HolderOverview }) {
+  const [unit, setUnit] = useState<Unit>("Seats");
+  const { pools, holders, recentChanges } = overview;
+  const hasColumns = pools.length === 2 || pools.length === 3;
+  // Leave unassigned spend visible in the track and cap combined shares at 100% when over-allocated.
+  const denominator = Math.max(overview.totalMonthlyCostUsd, overview.allocatedMonthlyCostUsd);
+  return (
+    <div
+      className="sp-holders"
+      data-columns={hasColumns || undefined}
+      style={{ "--pools": pools.length } as CSSProperties}
+    >
+      <PoolOverview overview={overview} />
 
       <div className="holder-grid holder-head">
         <div>

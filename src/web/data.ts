@@ -1,12 +1,12 @@
 // URL state and the polling loop that keeps the board fresh.
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MouseEvent } from "react";
-import { BOARD_PATH, PERSON_PATH } from "../shared/api.ts";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Board, PersonDetail, RangeKey } from "../shared/api.ts";
+import { BOARD_PATH, PERSON_PATH } from "../shared/api.ts";
 import { registerPeople } from "./colors.ts";
-import { loadMockBoard, loadMockPersonDetail, parseScenario } from "./mock.ts";
 import type { Scenario } from "./mock.ts";
+import { loadMockBoard, loadMockPersonDetail, parseScenario } from "./mock.ts";
 
 export const RANGES: readonly { key: RangeKey; label: string; short: string; phrase: string; previous: string }[] = [
   { key: "today", label: "Today", short: "Today", phrase: "today", previous: "yesterday" },
@@ -34,6 +34,7 @@ export type View = keyof typeof VIEWS;
 export type UsageSection = "quota" | "models" | "requests" | null;
 
 export interface UrlState {
+  settings: boolean;
   view: View;
   usage: UsageSection;
   /** Spending breakdown by model, provider or calendar month. Defaults to developers in the selected range. */
@@ -156,6 +157,7 @@ export function parseUrl(pathname: string, search: string): UrlState {
   const tab = personId ? q.get("profile") : null;
   const profile = tab === "models" || tab === "activity" || tab === "history" ? tab : null;
   return {
+    settings: pathname === "/settings" || pathname === "/settings/",
     view,
     usage,
     spending,
@@ -170,11 +172,15 @@ export function parseUrl(pathname: string, search: string): UrlState {
   };
 }
 
-/** A link to the same page (or another route when `personId` is patched) with selected state changed. */
+/** A link to the same page (or another route when `personId` or `settings` is patched) with selected state changed. */
 export function hrefFor(patch: Partial<UrlState>, current: Pick<Location, "pathname" | "search"> = location): string {
   const q = new URLSearchParams(current.search);
   let pathname = current.pathname;
-  if ("personId" in patch) {
+  if ("settings" in patch) {
+    pathname = patch.settings ? "/settings" : "/";
+    q.delete("month");
+    q.delete("profile");
+  } else if ("personId" in patch) {
     if (patch.personId) {
       pathname = `/people/${encodeURIComponent(patch.personId)}`;
     } else {

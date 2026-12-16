@@ -1,0 +1,274 @@
+import { expect, test } from "bun:test";
+import { act } from "react";
+import type { AdminState } from "../shared/api.ts";
+import { App } from "./app.tsx";
+import { hrefFor, parseUrl } from "./data.ts";
+import { mockBoard } from "./mock.ts";
+import { renderPage } from "./test-dom.ts";
+
+const locked = { configured: true, authenticated: false, expiresAt: null };
+const unlocked = { ...locked, authenticated: true };
+const providers = ["claude", "codex"];
+const board = mockBoard("7d");
+const state: AdminState = {
+  timezone: "UTC",
+  proxyConfigured: true,
+  proxyError: null,
+  targets: { effective: { claude: { min: 2, max: 4 } }, source: "db", envFallback: null, providers },
+  subscriptions: [
+    {
+      provider: "claude",
+      source: "alice@example.org",
+      configured: true,
+      plan: "max",
+      ignored: false,
+      cancelledAt: null,
+      endsAt: null,
+      monthlyCostUsd: 200,
+      billingDay: 12,
+      billingDayInferred: true,
+      note: "Team account",
+      currentCycle: { startDate: "2026-12-12", endDate: "2027-01-12", resets: 4, costPerReset: 50 },
+      events: 2,
+      quotaWeeks: 1,
+      subCostUsd: 5,
+      apiCostUsd: 1,
+    },
+  ],
+  holders: { overview: board.holders, history: board.holders?.recentChanges ?? [], today: "2026-12-16", providers },
+  people: [{ id: "alice", name: "Alice", keyCount: 1, activeKeyCount: 1, events: 123, lastSeenAt: null }],
+  keys: [
+    {
+      personId: "alice",
+      personName: "Alice",
+      status: "active",
+      keyHash: "1234567890abcdef",
+      label: "Laptop",
+      createdAt: null,
+      lastSeenAt: null,
+      events: 123,
+    },
+  ],
+};
+
+function settings(snapshot = state) {
+  return renderPage(<App />, ({ path }) => {
+    if (path === "/api/admin/session") return unlocked;
+    if (path === "/api/admin/state") return snapshot;
+    if (path === "/api/admin/keys") return { ok: true, person: state.people[0], key: "one-time-secret" };
+    return { ok: true };
+  });
+}
+
+test("settings preserves the board report and removes person-specific filters", () => {
+  const report = new URL("https://example.org/people/sam?month=all&profile=models&view=usage&usage=quota");
+  const next = new URL(hrefFor({ settings: true }, report), report);
+  expect(parseUrl(next.pathname, next.search)).toMatchObject({ settings: true, personId: null, month: null });
+  expect(hrefFor({ personId: null }, next)).toBe("/?view=usage&usage=quota");
+});
+
+test("the passphrase gate shows login failures, then opens Settings and locks on logout", async () => {
+  await using page = await renderPage(<App />, ({ path, body }) => {
+    if (path === "/api/admin/login") {
+      return JSON.stringify(body) === JSON.stringify({ password: " passphrase " })
+        ? unlocked
+        : Response.json({ error: "Invalid admin passphrase" }, { status: 401 });
+    }
+    if (path === "/api/admin/state") return state;
+    return locked;
+  });
+  expect(page.calls.map((call) => call.path)).toEqual(["/api/admin/session"]);
+  expect(document.querySelector('input[type="password"]')).not.toBeNull();
+  page.input("password", "wrong");
+  await page.click("Unlock settings");
+  expect(document.body.textContent).toContain("Invalid admin passphrase");
+  page.input("password", " passphrase ");
+  await page.click("Unlock settings");
+  expect(page.calls.at(-2)).toMatchObject({ method: "POST", path: "/api/admin/login", credentials: "same-origin" });
+  expect(page.calls.at(-1)?.path).toBe("/api/admin/state");
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+  for (const name of ["Planner targets", "Subscriptions", "Holders & seats", "People & API keys"]) {
+    expect(page.button(name)).toBeDefined();
+  }
+  await page.click("Log out");
+  expect(page.calls.at(-1)).toMatchObject({ path: "/api/admin/logout", method: "POST" });
+  expect(document.body.textContent).toContain("Unlock settings");
+  expect(document.body.textContent).not.toContain("People & API keys");
+});
+
+test("disabled admin explains setup without exposing an unlock form", async () => {
+  await using page = await renderPage(<App />, () => ({ ...locked, configured: false }));
+  expect(document.body.textContent).toContain("ADMIN_PASSWORD");
+  expect(document.querySelector("form")).toBeNull();
+  expect(page.calls).toHaveLength(1);
+});
+
+test("demo mode never checks the real session", async () => {
+  await using page = await renderPage(<App />, () => unlocked, "https://example.org/settings?mock=1");
+  expect(page.calls).toHaveLength(0);
+  expect(document.body.textContent).toContain("demo mode");
+});
+
+for (const session of [locked, unlocked]) {
+  test(`masthead admin link follows session authenticated=${session.authenticated}`, async () => {
+    await using page = await renderPage(
+      <App />,
+      ({ path }) => (path === "/api/admin/session" ? session : board),
+      "https://example.org/?view=usage&usage=quota",
+    );
+    expect(!!document.querySelector('.main-nav [aria-label="Settings"]')).toBe(session.authenticated);
+    expect(!!document.querySelector(".u-plan-action")).toBe(session.authenticated);
+    expect(page.calls.some((c) => c.path === "/api/admin/state")).toBeFalse();
+  });
+}
+
+test("target ranges validate, save optional defaults and reset to the environment", async () => {
+  await using page = await settings();
+  expect(document.body.textContent).toContain("Database override");
+  page.input("*.min", "3");
+  page.input("*.max", "2");
+  await page.click("Save targets");
+  expect(page.calls).toHaveLength(2);
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("minimum");
+  page.input("*.max", "5");
+  await page.click("Save targets");
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/targets",
+    method: "PUT",
+    body: { targets: { claude: { min: 2, max: 4 }, "*": { min: 3, max: 5 } } },
+  });
+  await page.click("Reset to env default");
+  expect(page.calls.at(-2)?.body).toEqual({ targets: null });
+});
+
+test("a note edit preserves inferred subscription values and direct cancellation refreshes state", async () => {
+  await using page = await settings();
+  await page.click("Subscriptions");
+  expect(document.body.textContent).toContain("12 (inferred)");
+  expect(document.body.textContent).toContain("$50.00/reset");
+  await page.click("Edit");
+  page.input("note", "New note");
+  await page.click("Save changes");
+  const account = { provider: "claude", source: "alice@example.org" };
+  expect(page.calls.at(-2)?.body).toEqual({ ...account, note: "New note" });
+  await page.click("Cancel");
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/subscriptions/cancel",
+    body: { ...account, cancelled: true },
+  });
+  expect(page.calls.at(-1)?.path).toBe("/api/admin/state");
+});
+
+test("seat transfers use fractional seats and the board date", async () => {
+  await using page = await settings();
+  await page.click("Holders & seats");
+  await page.click("Transfer seats");
+  page.input("holderId", "memo");
+  page.input("toHolderId", "wizuit");
+  page.input("seats", "0.25");
+  page.input("provider", "codex");
+  await page.click("Transfer seats", document.querySelector('select[name="holderId"]')!.closest("form")!);
+  expect(page.calls.at(-2)).toMatchObject({
+    method: "POST",
+    path: "/api/admin/holders/transfer",
+    body: {
+      fromHolderId: "memo",
+      toHolderId: "wizuit",
+      provider: "codex",
+      seats: 0.25,
+      note: null,
+      effectiveFrom: "2026-12-16",
+    },
+  });
+});
+
+test("API key creation shows the secret once and can copy then dismiss it", async () => {
+  await using page = await settings();
+  await page.click("People & API keys");
+  expect(document.body.textContent).toContain("1234567890ab…");
+  expect(document.body.textContent).not.toContain("1234567890abcdef");
+  await act(async () => page.input("owner", "alice"));
+  page.input("label", "Test device");
+  await page.click("Create key");
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/keys",
+    method: "POST",
+    body: { personId: "alice", label: "Test device" },
+  });
+  expect(page.calls.at(-2)?.body).not.toHaveProperty("personName");
+  expect(document.body.textContent).toContain("shown only once");
+  expect(document.body.textContent).toContain("one-time-secret");
+  await page.click("Copy");
+  expect(await navigator.clipboard.readText()).toBe("one-time-secret");
+  await page.click("Dismiss key");
+  await page.click("Refresh");
+  expect(document.body.textContent).not.toContain("one-time-secret");
+  window.confirm = () => false;
+  await page.click("Drop key");
+  expect(page.calls.some((c) => c.path.endsWith("/drop"))).toBeFalse();
+  window.confirm = () => true;
+  await page.click("Drop key");
+  expect(page.calls.at(-2)?.body).toEqual({ keyHash: state.keys[0]!.keyHash });
+  await page.click("Revoke all");
+  expect(page.calls.at(-2)?.body).toEqual({ personId: "alice" });
+});
+
+test("proxy errors disable key management and leave local rename available", async () => {
+  await using page = await settings({ ...state, proxyError: "Proxy offline" });
+  await page.click("People & API keys");
+  expect(document.body.textContent).toContain("Proxy offline");
+  expect(page.button("Drop key").disabled).toBeTrue();
+  expect(page.button("Revoke all").disabled).toBeTrue();
+  expect(page.button("Create key").closest("fieldset")?.disabled).toBeTrue();
+  await page.click("Rename");
+  page.input("name", "Ali");
+  await page.click("Save");
+  expect(page.calls.at(-2)).toMatchObject({ path: "/api/admin/people/alice", method: "PATCH", body: { name: "Ali" } });
+});
+
+test("rejected state refresh removes admin data and restores the unlock form", async () => {
+  let valid = true;
+  await using page = await renderPage(<App />, ({ path }) => {
+    if (path === "/api/admin/session") return unlocked;
+    return valid ? state : Response.json({ error: "Session expired" }, { status: 401 });
+  });
+  await page.click("Subscriptions");
+  expect(document.body.textContent).toContain("alice@example.org");
+  valid = false;
+  await page.click("Refresh");
+  expect(document.body.textContent).not.toContain("alice@example.org");
+  expect(document.body.textContent).toContain("Unlock settings");
+});
+
+test("the first proxy key requires explicit consent and supports a new person", async () => {
+  await using page = await settings({ ...state, keys: [] });
+  await page.click("People & API keys");
+  await act(async () => page.input("owner", "+"));
+  page.input("name", "Sam");
+  await page.click("Create key");
+  expect(page.calls).toHaveLength(2);
+  document.querySelector<HTMLInputElement>("[name=allowFirstKey]")!.click();
+  await page.click("Create key");
+  expect(page.calls.at(-2)?.body).toEqual({ personName: "Sam", allowFirstKey: true });
+});
+
+test("sync feedback preserves partial proxy errors and recompute counts", async () => {
+  await using page = await renderPage(<App />, ({ path }) => {
+    if (path === "/api/admin/session") return unlocked;
+    if (path === "/api/admin/state") return state;
+    return {
+      ok: true,
+      synced: true,
+      accounts: 3,
+      samplesStored: 12,
+      eventsUpdated: 42,
+      endDatesUpdated: 0,
+      errors: ["End date sync failed"],
+    };
+  });
+  await page.click("Subscriptions");
+  await page.click("Sync quota & recompute");
+  expect(page.calls.at(-2)).toMatchObject({ path: "/api/admin/subscriptions/sync", method: "POST" });
+  expect(document.body.textContent).toContain("42 events updated");
+  expect(document.body.textContent).toContain("End date sync failed");
+});

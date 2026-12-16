@@ -13,20 +13,21 @@
 //     avoiding 28-day February traps and keeping weekly resets well-staggered.
 
 import type { BurnSprintAlert, SubscriptionReminder } from "../shared/api.ts";
-import { num, numOrNull, type Db } from "./db.ts";
+import { type Db, num, numOrNull } from "./db.ts";
 import {
+  type BillingCycle,
   billingCycleFor,
   defaultPlanMonthlyCost,
   extractTierSegments,
   filterGlitchSamples,
+  type QuotaPoint,
   resolveEffectiveBillingDay,
   subscriptionEndsAtMs,
-  type BillingCycle,
-  type QuotaPoint,
 } from "./subscriptions.ts";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
+const FIVE_HOUR_MS = 5 * HOUR_MS;
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 const STEADY_WEEKS_PER_MONTH = 365.2425 / 12 / 7;
@@ -397,18 +398,65 @@ export function buildDrainCurve(
 
 // ------------------------------------------------------------ cycle & resubscribe math
 
+/**
+ * Maximum fraction (0..1) of a fresh 100% weekly quota that is physically
+ * burnable within `runwayMs` given an optional 5-hour session cap.
+ *
+ * Without a 5-hour cap, any positive runway is 100% achievable via backlog burn.
+ * With a 5-hour cap (`fiveHourSharePct`% of weekly quota per 5h window), you can
+ * burn the first window immediately at t=0 and start a new window every 5h, so
+ * `runwayMs` fits `Math.ceil(runwayMs / 5h)` windows (e.g. 12h => 3 windows).
+ */
+export function maxBurnableFraction(runwayMs: number, fiveHourSharePct?: number | null): number {
+  if (runwayMs <= 0) return 0;
+  if (
+    fiveHourSharePct === null ||
+    fiveHourSharePct === undefined ||
+    !Number.isFinite(fiveHourSharePct) ||
+    fiveHourSharePct <= 0
+  ) {
+    return 1;
+  }
+  const windows = Math.ceil(runwayMs / FIVE_HOUR_MS);
+  return Math.min(1, (windows * fiveHourSharePct) / 100);
+}
+
 export function evaluateCycle(
   cycle: BillingCycle,
   resetAnchorMs: number,
   monthlyCostUsd: number,
-  drainCurve: DrainCurve,
+  _drainCurve: DrainCurve,
   upgradeTimeOfDayMs: number | null = null,
+  fiveHourSharePct: number | null = null,
+  current?: { nowMs: number; account: PlanAccountInput },
 ): CycleEval {
   const resets = resetsInRange(cycle.startMs, cycle.endMs, resetAnchorMs);
   const resetCount = resets.length;
   const lastReset = resets[resets.length - 1];
-  const lastResetRunwayHours = lastReset !== undefined ? (cycle.endMs - lastReset) / HOUR_MS : 0;
-  const lastResetUsableFrac = resetCount > 0 ? drainCurve.usableFraction(lastResetRunwayHours) : 0;
+  const lastResetRunwayMs = lastReset !== undefined ? cycle.endMs - lastReset : 0;
+  const lastResetRunwayHours = lastResetRunwayMs / HOUR_MS;
+  let lastResetUsableFrac = maxBurnableFraction(lastResetRunwayMs, fiveHourSharePct);
+  if (
+    current &&
+    lastReset !== undefined &&
+    current.nowMs >= lastReset &&
+    current.nowMs < cycle.endMs &&
+    fiveHourSharePct !== null &&
+    fiveHourSharePct > 0
+  ) {
+    // Quota already consumed counts toward this reset. Only the remainder can be lost.
+    const { account, nowMs } = current;
+    const cap = computeFiveHourBurnCap({
+      quotaPct: 100 - (account.latestUsedPct ?? 0),
+      startMs: nowMs,
+      endMs: cycle.endMs,
+      nowMs,
+      fiveHourSharePct,
+      latestFiveHourUsedPct: account.latestFiveHourUsedPct,
+      latestFiveHourResetAtMs: account.latestFiveHourResetAtMs,
+    });
+    lastResetUsableFrac = (100 - cap.lostPct) / 100;
+  }
   const effectiveResets = resetCount > 0 ? resetCount - 1 + lastResetUsableFrac : 0;
   const exitCostPerReset = effectiveResets > 0 ? monthlyCostUsd / effectiveResets : Infinity;
   const realAnchorRunwayHours =
@@ -469,7 +517,7 @@ export function findBestResubscribeWindow(
   monthlyCostUsd: number,
   drainCurve: DrainCurve,
   searchDays = 40,
-  opts: { allowTwoMonthBridge?: boolean } = {},
+  opts: { allowTwoMonthBridge?: boolean; fiveHourSharePct?: number | null } = {},
 ): ResubscribeWindow | null {
   const floorDayMs = Date.UTC(
     new Date(availableFromMs).getUTCFullYear(),
@@ -503,8 +551,9 @@ export function findBestResubscribeWindow(
     const resets = resetsInRange(resetScanStartMs, endMs, resetAnchorMs);
     if (resets.length === 0) return;
     const lastReset = resets[resets.length - 1]!;
-    const runwayH = (endMs - lastReset) / HOUR_MS;
-    const usable = drainCurve.usableFraction(runwayH);
+    const runwayMs = endMs - lastReset;
+    const runwayH = runwayMs / HOUR_MS;
+    const usable = Math.min(drainCurve.usableFraction(runwayH), maxBurnableFraction(runwayMs, opts.fiveHourSharePct));
     const effectiveResets = resets.length - 1 + usable;
     const totalCost = months * monthlyCostUsd;
     const costPerReset = effectiveResets > 0 ? totalCost / effectiveResets : Infinity;
@@ -782,7 +831,9 @@ export function planProviderSubscriptions(
     }
 
     if (state === "lapsed") {
-      const nextResub = findBestResubscribeWindow(nowMs, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve);
+      const nextResub = findBestResubscribeWindow(nowMs, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve, undefined, {
+        fiveHourSharePct: acc.fiveHourSharePct,
+      });
       return {
         input: acc,
         state,
@@ -806,21 +857,53 @@ export function planProviderSubscriptions(
     const cycle1 = nextCycleOf(cycle0, acc.billingDay);
     const cycle2 = nextCycleOf(cycle1, acc.billingDay);
 
-    const c0 = evaluateCycle(cycle0, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve, acc.upgradeTimeOfDayMs);
-    const c1 = evaluateCycle(cycle1, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve, acc.upgradeTimeOfDayMs);
-    const c2 = evaluateCycle(cycle2, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve, acc.upgradeTimeOfDayMs);
+    const c0 = evaluateCycle(
+      cycle0,
+      acc.resetAnchorMs,
+      acc.monthlyCostUsd,
+      drainCurve,
+      acc.upgradeTimeOfDayMs,
+      acc.fiveHourSharePct ?? null,
+      { nowMs, account: acc },
+    );
+    const c1 = evaluateCycle(
+      cycle1,
+      acc.resetAnchorMs,
+      acc.monthlyCostUsd,
+      drainCurve,
+      acc.upgradeTimeOfDayMs,
+      acc.fiveHourSharePct ?? null,
+    );
+    const c2 = evaluateCycle(
+      cycle2,
+      acc.resetAnchorMs,
+      acc.monthlyCostUsd,
+      drainCurve,
+      acc.upgradeTimeOfDayMs,
+      acc.fiveHourSharePct ?? null,
+    );
     const m1 = evaluateMarginal(c0, [c1], acc.monthlyCostUsd);
     const m2 = evaluateMarginal(c0, [c1, c2], acc.monthlyCostUsd);
-    const nextResub = findBestResubscribeWindow(cycle0.endMs, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve);
+    const nextResub = findBestResubscribeWindow(
+      cycle0.endMs,
+      acc.resetAnchorMs,
+      acc.monthlyCostUsd,
+      drainCurve,
+      undefined,
+      {
+        fiveHourSharePct: acc.fiveHourSharePct,
+      },
+    );
 
     let cutoffNote: string | null = null;
+    const passiveLastResetUsable = c0.resetCount > 0 ? drainCurve.usableFraction(c0.lastResetRunwayHours) : 0;
     if (
       c0.resetCount >= 5 &&
       c0.realAnchorRunwayHours !== null &&
       c0.realAnchorRunwayHours - c0.lastResetRunwayHours >= 6 &&
-      c0.lastResetUsableFrac < 0.95
+      (c0.lastResetUsableFrac < 0.95 || passiveLastResetUsable < 0.95)
     ) {
-      const realUsable = drainCurve.usableFraction(c0.realAnchorRunwayHours);
+      const realUsable = maxBurnableFraction(c0.realAnchorRunwayHours * HOUR_MS, acc.fiveHourSharePct);
       const realCpr = acc.monthlyCostUsd / (c0.resetCount - 1 + realUsable);
       const hh = String(Math.floor(acc.upgradeTimeOfDayMs! / HOUR_MS)).padStart(2, "0");
       const mm = String(Math.floor((acc.upgradeTimeOfDayMs! % HOUR_MS) / MINUTE_MS)).padStart(2, "0");
@@ -851,10 +934,12 @@ export function planProviderSubscriptions(
         `${c0.resetCount} resets ($${c0.exitCostPerReset.toFixed(2)}), next mo ${c1.resetCount} resets ($${m1.costPerReset.toFixed(2)} marg)` +
         (nextResub ? `; re-anchor ${nextResub.startDate} ($${nextResub.costPerReset.toFixed(2)})` : "");
     } else if (c0.resetCount >= 5 && m1.costPerReset < acctSteady - 0.5) {
-      // Very tight cliff where rescuing the unburned tail + c1 still beats steady-state.
+      // Physically impossible to burn enough under a 5-hour session cap; rescuing the unburnable tail + c1 beats steady-state.
       action = state === "cancelling" ? "uncancel" : "keep";
       plannedEndMs = null;
-      reason = `tight ${c0.lastResetRunwayHours.toFixed(0)}h cliff (${Math.round(c0.lastResetUsableFrac * 100)}% drain); renewing saves ($${m1.costPerReset.toFixed(2)} marg)`;
+      const windows = Math.ceil((c0.lastResetRunwayHours * HOUR_MS) / FIVE_HOUR_MS);
+      const windowDetail = nowMs >= c0.resets[c0.resetCount - 1]! ? "including usage so far" : `${windows} windows`;
+      reason = `5h cap limits ${c0.lastResetRunwayHours.toFixed(0)}h cliff to ${Math.round(c0.lastResetUsableFrac * 100)}% (${windowDetail}); renewing saves ($${m1.costPerReset.toFixed(2)} marg)`;
     } else if (c1.resetCount >= 5 && m1.costPerReset < acctSteady) {
       action = state === "cancelling" ? "uncancel" : "keep";
       plannedEndMs = null;
@@ -1251,6 +1336,7 @@ export function planProviderSubscriptions(
           s.rec.input.monthlyCostUsd,
           drainCurve,
           s.rec.input.upgradeTimeOfDayMs,
+          s.rec.input.fiveHourSharePct ?? null,
         );
         const cNext = evaluateCycle(
           nextCycleOf(curCycle, s.billingDay),
@@ -1258,15 +1344,13 @@ export function planProviderSubscriptions(
           s.rec.input.monthlyCostUsd,
           drainCurve,
           s.rec.input.upgradeTimeOfDayMs,
+          s.rec.input.fiveHourSharePct ?? null,
         );
         const mNext = evaluateMarginal(cNow, [cNext], s.rec.input.monthlyCostUsd);
         const acctSteady = s.rec.input.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
 
         const isCleanFiveExit =
-          cNow.resetCount >= 5 &&
-          cNow.exitCostPerReset < acctSteady &&
-          mNext.costPerReset >= acctSteady - 0.5 &&
-          cNow.lastResetUsableFrac >= 0.75;
+          cNow.resetCount >= 5 && cNow.exitCostPerReset < acctSteady && mNext.costPerReset >= acctSteady - 0.5;
 
         if (isCleanFiveExit && s.cancelEmittedForEndMs !== curCycle.endMs) {
           s.endsAtMs = curCycle.endMs;
@@ -1331,6 +1415,7 @@ export function planProviderSubscriptions(
           lookaheadDays,
           {
             allowTwoMonthBridge: true,
+            fiveHourSharePct: s.rec.input.fiveHourSharePct,
           },
         );
         if (!win) continue;
@@ -1492,7 +1577,6 @@ export function planProviderSubscriptions(
 
 // ------------------------------------------------------------ 5-hour session cap
 
-const FIVE_HOUR_MS = 5 * HOUR_MS;
 const FIVE_HOUR_ROUND_MS = 10 * MINUTE_MS;
 const FIVE_HOUR_MIN_SESSION_USE = 25;
 const FIVE_HOUR_RECENT_WINDOW_MS = 48 * HOUR_MS;

@@ -28,6 +28,8 @@ export interface Config {
   subscriptionSyncSeconds: number;
   /** Optional target active subscription count/range (e.g. "claude:5-6" or "5-6") for board reminders & burn sprints. */
   subscriptionTarget: SubscriptionTargets | null;
+  /** Optional passphrase enabling the /settings admin UI and /api/admin/* endpoints. Null disables admin. */
+  adminPassword: string | null;
   sqlTimeoutMs: number;
   sqlMaxRows: number;
   /** Size budget of one POST /api/sql result. */
@@ -90,6 +92,7 @@ export function loadConfig(env: Env = process.env): Config {
     pricesRefreshHours: int(env, "PRICES_REFRESH_HOURS", 24, 1),
     subscriptionSyncSeconds: int(env, "SUBSCRIPTION_SYNC_SECONDS", 300, 10),
     subscriptionTarget: env.SUBSCRIPTION_TARGET?.trim() ? parseSubscriptionTargets(env.SUBSCRIPTION_TARGET) : null,
+    adminPassword: env.ADMIN_PASSWORD?.trim() || null,
     sqlTimeoutMs: int(env, "SQL_TIMEOUT_MS", 5000, 100),
     sqlMaxRows: int(env, "SQL_MAX_ROWS", 1000, 1),
     sqlMaxBytes: int(env, "SQL_MAX_BYTES", 4_000_000, 1000),

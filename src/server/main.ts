@@ -3,7 +3,7 @@
 import index from "../web/index.html";
 import { Collector } from "./collector.ts";
 import { loadConfig } from "./config.ts";
-import { connect, ensureReadonlyRole, migrate, type Db } from "./db.ts";
+import { connect, type Db, ensureReadonlyRole, migrate } from "./db.ts";
 import { startServer } from "./http.ts";
 import { schedulePriceRefresh } from "./prices.ts";
 import { ProxyClient } from "./proxy.ts";
@@ -46,10 +46,12 @@ if (config.databaseRoUrl) {
 const prices = schedulePriceRefresh(sql, config.pricesUrl, config.pricesRefreshHours);
 
 const proxyClient =
-  config.collectorEnabled && config.proxyUrl && config.proxyManagementKey
-    ? new ProxyClient(config.proxyUrl, config.proxyManagementKey)
-    : null;
-const subscriptions = scheduleSubscriptionSync(sql, proxyClient, config.subscriptionSyncSeconds);
+  config.proxyUrl && config.proxyManagementKey ? new ProxyClient(config.proxyUrl, config.proxyManagementKey) : null;
+const subscriptions = scheduleSubscriptionSync(
+  sql,
+  config.collectorEnabled ? proxyClient : null,
+  config.subscriptionSyncSeconds,
+);
 
 let collector: Collector | null = null;
 if (!config.collectorEnabled) {
@@ -84,9 +86,13 @@ const server = startServer({
   sqlMaxRows: config.sqlMaxRows,
   sqlMaxBytes: config.sqlMaxBytes,
   subscriptionTarget: config.subscriptionTarget,
+  proxy: proxyClient,
+  adminPassword: config.adminPassword,
   development: config.development,
 });
-log(`listening on ${server.url} (board timezone ${config.boardTz})`);
+log(
+  `listening on ${server.url} (board timezone ${config.boardTz}${config.adminPassword ? ", admin enabled" : ", admin disabled"})`,
+);
 
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {

@@ -4,20 +4,9 @@
 //   bun run src/server/cli.ts keys add <name>
 //   docker compose -f deploy/compose.yaml exec app bun run src/server/cli.ts keys list
 
+import { loadEffectiveSubscriptionTargets } from "./admin.ts";
 import { loadConfig } from "./config.ts";
-import { connect, migrate, type Db } from "./db.ts";
-import {
-  addKey,
-  assignKey,
-  dropProxyKey,
-  listKeys,
-  OrphanedKeyError,
-  proxyKeysByHash,
-  renamePerson,
-  revocableKeys,
-  revokeKeys,
-  UsageError,
-} from "./keys.ts";
+import { connect, type Db, migrate } from "./db.ts";
 import {
   addHolder,
   buildHolderMonthReport,
@@ -30,8 +19,27 @@ import {
   todayInTz,
   transferHolderAllocation,
 } from "./holders.ts";
+import {
+  addKey,
+  assignKey,
+  dropProxyKey,
+  listKeys,
+  OrphanedKeyError,
+  proxyKeysByHash,
+  renamePerson,
+  revocableKeys,
+  revokeKeys,
+  UsageError,
+} from "./keys.ts";
 import { refreshPrices } from "./prices.ts";
 import { ProxyClient, ProxyError } from "./proxy.ts";
+import {
+  type AccountRecommendation,
+  buildSubscriptionPlans,
+  type ProviderPlan,
+  parseTargetRange,
+  type TargetRange,
+} from "./subscription-plan.ts";
 import {
   deleteSubscription,
   listSubscriptions,
@@ -43,13 +51,6 @@ import {
   syncSubscriptionEndDatesToProxy,
   upsertSubscription,
 } from "./subscriptions.ts";
-import {
-  buildSubscriptionPlans,
-  parseTargetRange,
-  type AccountRecommendation,
-  type ProviderPlan,
-  type TargetRange,
-} from "./subscription-plan.ts";
 
 const USAGE = `slopboard admin
 
@@ -575,13 +576,16 @@ async function run(argv: string[]): Promise<number> {
       case "subscriptions plan": {
         needArgs(args, 0, "subscriptions plan [--provider <name>] [--target <N|MIN-MAX>] [--horizon <days>] [--json]");
         const targetRaw = options.get("--target");
-        let target: TargetRange | null = null;
+        let target: TargetRange | Record<string, TargetRange> | null = null;
         if (targetRaw !== undefined) {
           try {
             target = parseTargetRange(targetRaw);
           } catch (error) {
             throw new UsageError((error as Error).message);
           }
+        } else {
+          const loaded = await loadEffectiveSubscriptionTargets(sql, config.subscriptionTarget);
+          target = loaded.targets;
         }
         const horizonRaw = options.get("--horizon");
         let horizonDays = 90;

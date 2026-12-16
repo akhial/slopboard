@@ -4,7 +4,7 @@
 // terminal of whoever ran `keys add`, once. Slopboard keeps the SHA-256.
 
 import { randomBytes } from "node:crypto";
-import { num, type Db } from "./db.ts";
+import { type Db, num } from "./db.ts";
 import { slugify } from "./format.ts";
 import { hashApiKey } from "./ingest.ts";
 import type { ProxyClient } from "./proxy.ts";
@@ -83,18 +83,25 @@ export class OrphanedKeyError extends Error {
 export const OPEN_PROXY_WARNING =
   "With no client API keys the proxy accepts every request without a key. The first key turns authentication on for everyone at once: anybody who does not have it is locked out.";
 
+async function keyOwner(sql: Db, owner: string | { personId: string }): Promise<Person & { created: boolean }> {
+  if (typeof owner === "string") return ensurePerson(sql, owner);
+  const [person] = await sql<Person[]>`select id, name from people where id = ${owner.personId}`;
+  if (!person) throw new UsageError(`no such person: ${owner.personId}`);
+  return { ...person, created: false };
+}
+
 /**
- * Creates a key for `name`, registers it with the proxy and records hash -> person.
+ * Creates a key for an existing ID or ensures a person by name, then registers the key with the proxy.
  *
  * Refuses to add the first key of a proxy that has none, unless `allowFirstKey`.
  */
 export async function addKey(
   sql: Db,
   proxy: ProxyClient,
-  name: string,
+  owner: string | { personId: string },
   opts: { label?: string | null; allowFirstKey?: boolean } = {},
 ): Promise<AddedKey> {
-  const person = await ensurePerson(sql, name);
+  const person = await keyOwner(sql, owner);
   const key = generateKey();
   const keyHash = hashApiKey(key);
   await sql`insert into api_keys (key_hash, person_id, label) values (${keyHash}, ${person.id}, ${opts.label ?? null})`;

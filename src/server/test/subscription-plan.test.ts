@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { billingCycleFor } from "../subscriptions.ts";
 import {
   buildDrainCurve,
   computeFiveHourBurnCap,
@@ -7,13 +6,15 @@ import {
   evaluateCycle,
   extractBoardSubscriptionOps,
   findBestResubscribeWindow,
+  maxBurnableFraction,
   measureFiveHourSharePct,
+  type PlanAccountInput,
   parseSubscriptionTargets,
   parseTargetRange,
   planProviderSubscriptions,
   resolveProviderTarget,
-  type PlanAccountInput,
 } from "../subscription-plan.ts";
+import { billingCycleFor } from "../subscriptions.ts";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
@@ -98,17 +99,43 @@ describe("evaluateCycle", () => {
     expect(frank.lastResetRunwayHours).toBe(95);
     expect(frank.exitCostPerReset).toBeCloseTo(50.0, 2);
 
-    // memo: Nov 18 -> Dec 18 (30d), Thu 12:00Z => 5 resets, 12h runway (discounted by burn curve)
+    // memo: Nov 18 -> Dec 18 (30d), Thu 12:00Z => 5 resets, 12h runway.
+    // Without a 5h limit, 100% is physically achievable via backlog burn => $40.00/reset.
     const memoCycle = billingCycleFor(Date.parse("2026-12-15T09:00:00Z"), 18);
     const memo = evaluateCycle(memoCycle, Date.parse("2026-12-17T12:00:00Z"), 200, curve);
     expect(memo.resetCount).toBe(5);
     expect(memo.lastResetRunwayHours).toBe(12);
-    expect(memo.lastResetUsableFrac).toBeLessThan(0.9);
-    expect(memo.exitCostPerReset).toBeLessThan(46.0);
+    expect(memo.lastResetUsableFrac).toBe(1);
+    expect(memo.exitCostPerReset).toBeCloseTo(40.0, 2);
+
+    // With a 5h limit of 24%/window, 12h fits ceil(12/5) = 3 windows => 72% physically burnable.
+    const memoCapped = evaluateCycle(memoCycle, Date.parse("2026-12-17T12:00:00Z"), 200, curve, null, 24);
+    expect(memoCapped.lastResetUsableFrac).toBeCloseTo(0.72, 4);
+    expect(memoCapped.exitCostPerReset).toBeCloseTo(200 / 4.72, 2);
+
+    // With a 5h limit of 35%/window, 3 windows cover 105% => capped at 100% burnable.
+    const memoCappedFull = evaluateCycle(memoCycle, Date.parse("2026-12-17T12:00:00Z"), 200, curve, null, 35);
+    expect(memoCappedFull.lastResetUsableFrac).toBe(1);
+    expect(memoCappedFull.exitCostPerReset).toBeCloseTo(40.0, 2);
   });
 });
 
 describe("findBestResubscribeWindow", () => {
+  test("a fast drain curve cannot overcome a 5h cap on the final reset", () => {
+    const win = findBestResubscribeWindow(
+      Date.parse("2026-11-18T00:00:00Z"),
+      Date.parse("2026-11-19T04:00:00Z"),
+      200,
+      steadyBurnCurve(6),
+      0,
+      { fiveHourSharePct: 10 },
+    )!;
+    expect(win.resetCount).toBe(5);
+    expect(win.lastResetRunwayHours).toBe(20);
+    expect(win.lastResetUsableFrac).toBeCloseTo(0.4, 4);
+    expect(win.costPerReset).toBeCloseTo(200 / 4.4, 2);
+  });
+
   test("re-anchors a lapsed Saturday account onto Dec 25 for 5 full resets with 0 missed resets", () => {
     const curve = variableBurnCurve();
     const availableFrom = Date.parse("2026-12-20T00:00:00Z"); // right after Dec 20 expiry
@@ -550,9 +577,108 @@ describe("planProviderSubscriptions", () => {
     expect(achievable.lostPct).toBe(0);
     expect(achievable.lostUsd).toBe(0);
   });
+
+  test("an exhausted session resetting after expiry leaves only the weekly quota already used", () => {
+    const nowMs = Date.parse("2026-12-17T22:00:00Z");
+    const account: PlanAccountInput = {
+      provider: "claude",
+      source: "exhausted@example.com",
+      plan: "max20",
+      monthlyCostUsd: 200,
+      billingDay: 18,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: Date.parse("2026-12-11T22:00:00Z"),
+      endsAtMs: Date.parse("2026-12-18T00:00:00Z"),
+      resetAnchorMs: Date.parse("2026-12-17T12:00:00Z"),
+      latestUsedPct: 10,
+      latestSampleMs: nowMs,
+      fiveHourSharePct: 35,
+      latestFiveHourUsedPct: 100,
+      latestFiveHourResetAtMs: Date.parse("2026-12-18T01:00:00Z"),
+    };
+    const curve = steadyBurnCurve(4);
+    const plan = planProviderSubscriptions("claude", [account], curve, { nowMs });
+    const rec = plan.accounts[0]!;
+    expect(rec.currentCycle!.lastResetUsableFrac).toBeCloseTo(0.1, 4);
+    expect(rec.currentCycle!.exitCostPerReset).toBeCloseTo(200 / 4.1, 2);
+    expect(rec.action).toBe("uncancel");
+
+    // Where undoing cancellation isn't possible, the expiry sprint must agree with the cycle price.
+    const locked = planProviderSubscriptions("antigravity", [{ ...account, provider: "antigravity" }], curve, {
+      nowMs,
+    });
+    const sprint = locked.burnSprints.find((s) => s.kind === "expiry-cliff" && s.endMs === account.endsAtMs)!;
+    expect(sprint.lostPct).toBe(90);
+    expect(locked.accounts[0]!.currentCycle!.lastResetUsableFrac).toBeCloseTo(1 - sprint.lostPct / 100, 4);
+  });
+
+  test("only recommends uncancel on a tight 5-reset cliff when a 5-hour limit makes burning physically impossible", () => {
+    const baseAccount: PlanAccountInput = {
+      provider: "claude",
+      source: "cliff@example.com",
+      plan: "max20",
+      monthlyCostUsd: 200,
+      billingDay: 18,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: Date.parse("2026-12-11T22:00:00Z"),
+      endsAtMs: Date.parse("2026-12-18T00:00:00Z"),
+      // 12h runway before 00:00Z expiry (Thu 12:00Z -> Fri 00:00Z)
+      resetAnchorMs: Date.parse("2026-12-17T12:00:00Z"),
+      latestUsedPct: 100,
+      latestSampleMs: nowMs,
+    };
+    // Slow passive burn (4%/h => only 48% normal drain in 12h): should still keep-cancelled and emit a burn sprint!
+    const slowCurve = steadyBurnCurve(4.0);
+
+    // 1. No 5h limit => physically achievable => keep-cancelled + burn sprint, NEVER uncancel.
+    const uncappedPlan = planProviderSubscriptions("claude", [baseAccount], slowCurve, {
+      nowMs,
+      target: { min: 1, max: 1 },
+      horizonDays: 30,
+    });
+    expect(uncappedPlan.accounts[0]!.action).toBe("keep-cancelled");
+    const uncappedSprint = uncappedPlan.burnSprints.find(
+      (b) => b.source === "cliff@example.com" && b.kind === "expiry-cliff",
+    );
+    expect(uncappedSprint).toBeDefined();
+    expect(uncappedSprint!.runwayHours).toBe(12);
+    expect(uncappedSprint!.quotaPct).toBe(100);
+    expect(uncappedSprint!.lostPct).toBe(0);
+
+    // 2. 5h limit of 35%/window => 12h fits ceil(12/5) = 3 windows (not 2!) => 100% burnable => keep-cancelled + burn sprint.
+    const threeWindowAchievable = planProviderSubscriptions(
+      "claude",
+      [{ ...baseAccount, fiveHourSharePct: 35 }],
+      slowCurve,
+      { nowMs, target: { min: 1, max: 1 }, horizonDays: 30 },
+    );
+    expect(threeWindowAchievable.accounts[0]!.action).toBe("keep-cancelled");
+    expect(
+      threeWindowAchievable.burnSprints.some((b) => b.source === "cliff@example.com" && b.kind === "expiry-cliff"),
+    ).toBe(true);
+
+    // 3. 5h limit of 15%/window => 3 windows = 45% max burnable (55% physically impossible) => uncancel!
+    const impossiblePlan = planProviderSubscriptions("claude", [{ ...baseAccount, fiveHourSharePct: 15 }], slowCurve, {
+      nowMs,
+      target: { min: 1, max: 1 },
+      horizonDays: 30,
+    });
+    expect(impossiblePlan.accounts[0]!.action).toBe("uncancel");
+    expect(impossiblePlan.accounts[0]!.reason).toContain("5h cap");
+    expect(impossiblePlan.accounts[0]!.reason).toContain("3 windows");
+  });
 });
 
 describe("5-hour session cap helpers", () => {
+  test("maxBurnableFraction uses ceil(runway / 5h) windows when 5h-limited and 1.0 when uncapped", () => {
+    expect(maxBurnableFraction(0, 25)).toBe(0);
+    expect(maxBurnableFraction(12 * HOUR_MS, null)).toBe(1);
+    expect(maxBurnableFraction(10 * HOUR_MS, 25)).toBeCloseTo(0.5, 5); // 2 windows
+    expect(maxBurnableFraction(12 * HOUR_MS, 25)).toBeCloseTo(0.75, 5); // 3 windows
+    expect(maxBurnableFraction(12 * HOUR_MS, 35)).toBe(1); // 3 windows * 35% = 105% -> 100%
+  });
   test("measureFiveHourSharePct measures weekly % per full 5h window from paired samples", () => {
     const now = Date.parse("2026-12-15T16:00:00Z");
     const weekReset = Date.parse("2026-12-22T00:00:00Z");

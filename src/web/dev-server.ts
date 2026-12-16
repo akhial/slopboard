@@ -9,11 +9,11 @@
 // misbehave (the server reads it from the Referer header, so the client code stays unaware),
 // or set SLOP_SCENARIO to force one for every request.
 
-import { BOARD_PATH, PERSON_PATH } from "../shared/api.ts";
 import type { ApiError, RangeKey } from "../shared/api.ts";
+import { BOARD_PATH, PERSON_PATH } from "../shared/api.ts";
 import index from "./index.html";
-import { MOCK_ERROR, mockBoard, mockPersonDetail, parseScenario } from "./mock.ts";
 import type { Scenario } from "./mock.ts";
+import { MOCK_ERROR, mockBoard, mockPersonDetail, parseScenario } from "./mock.ts";
 
 const RANGE_KEYS: readonly RangeKey[] = ["today", "7d", "30d", "all"];
 const port = Number(process.env.PORT ?? 4173);
@@ -44,6 +44,8 @@ const server = Bun.serve({
     "/": index,
     "/people/:id": index,
     "/people/:id/": index,
+    "/settings": index,
+    "/settings/": index,
     [BOARD_PATH]: (req: Request) => {
       const params = new URL(req.url).searchParams;
       const requested = params.get("range") ?? "7d";

@@ -1,5 +1,9 @@
 import "./navigation.css";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { PersonRef } from "../shared/api.ts";
+import type { IconName } from "./art.tsx";
+import { Icon } from "./art.tsx";
+import type { UrlState, View } from "./data.ts";
 import {
   boardHref,
   go,
@@ -13,14 +17,10 @@ import {
   useNow,
   VIEWS,
 } from "./data.ts";
-import type { UrlState, View } from "./data.ts";
 import { ago, clockFor, duration } from "./format.ts";
 import { SCENARIOS } from "./mock.ts";
 import { useTheme } from "./theme.ts";
-import type { PersonRef } from "../shared/api.ts";
 import { Avatar, personStyle } from "./ui.tsx";
-import { Icon } from "./art.tsx";
-import type { IconName } from "./art.tsx";
 
 /** Common snapshot metadata shared by both the main board and per-user pages. */
 export interface PageMeta {
@@ -145,7 +145,7 @@ const themes = [
   { key: "system", icon: "display", text: "System" },
 ] as const;
 
-function Appearance() {
+export function Appearance() {
   const [current, choose] = useTheme();
   const index = themes.findIndex((t) => t.key === current);
   const next = themes[(index + 1) % themes.length]!;
@@ -342,12 +342,14 @@ function QuickFind({ people }: { people: PersonRef[] }) {
 }
 
 export function Masthead({
+  isAdmin,
   quotaUrgent,
   url,
   status,
   refresh,
   people = [],
 }: {
+  isAdmin: boolean;
   quotaUrgent: boolean;
   url: UrlState;
   status: PageStatus;
@@ -384,6 +386,12 @@ export function Masthead({
             {view === "usage" && quotaUrgent && <i className="quota-dot" aria-hidden="true" />}
           </a>
         ))}
+        {isAdmin && (
+          <a href={hrefFor({ settings: true })} onClick={go} aria-label="Settings" title="Settings">
+            <Icon name="filter" />
+            <span>Settings</span>
+          </a>
+        )}
       </nav>
       {roster.length > 0 && (
         <nav className="roster" aria-label="Team">
