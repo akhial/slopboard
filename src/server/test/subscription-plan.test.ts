@@ -409,6 +409,53 @@ describe("planProviderSubscriptions", () => {
     expect(sprint!.severity).toBe("high");
   });
 
+  test("active sprints split normal vs at-risk by the last-hour burn, not the 21-day average", () => {
+    const account: PlanAccountInput = {
+      provider: "claude",
+      source: "live@example.com",
+      plan: "max20",
+      monthlyCostUsd: 200,
+      billingDay: 26,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: null,
+      endsAtMs: null,
+      resetAnchorMs: nowMs + 8 * HOUR_MS,
+      latestUsedPct: 10,
+      latestSampleMs: nowMs,
+    };
+    const sprintAt = (currentBurnPctPerHour: number | null) =>
+      planProviderSubscriptions("claude", [{ ...account, currentBurnPctPerHour }], steadyBurnCurve(5.0), {
+        nowMs,
+        target: { min: 1, max: 1 },
+        horizonDays: 14,
+      }).burnSprints.find((b) => b.kind === "reset-overflow")!;
+
+    // 21-day average 5%/h → 40% normal, 50% at risk.
+    const historical = sprintAt(null);
+    expect(historical.normalPctPerHour).toBe(5);
+    expect(historical.backlogPct).toBe(50);
+
+    // Burning 8%/h right now → 64% normal, only 26% at risk.
+    const live = sprintAt(8);
+    expect(live.normalPctPerHour).toBe(8);
+    expect(live.expectedNormalPct).toBe(64);
+    expect(live.backlogPct).toBe(26);
+    expect(live.paceMultiplier).toBeCloseTo(90 / 8 / 8, 1);
+    expect(live.atRiskUsd).toBeLessThan(historical.atRiskUsd);
+    // Whether the alert exists and how severe it is still follows the stable 21-day curve.
+    expect(live.severity).toBe(historical.severity);
+
+    // Fast enough to finish: nothing left at risk.
+    expect(sprintAt(12).backlogPct).toBe(0);
+    expect(sprintAt(12).atRiskUsd).toBe(0);
+
+    // Idle last hour: all of it is at risk.
+    const idle = sprintAt(0);
+    expect(idle.backlogPct).toBe(90);
+    expect(idle.paceMultiplier).toBe(0);
+  });
+
   test("trims excess ongoing accounts down to targetMax", () => {
     const fleet = makeFleet().map((a) => ({ ...a, cancelledAtMs: null, endsAtMs: null }));
     const plan = planProviderSubscriptions("claude", fleet, variableBurnCurve(), {

@@ -255,9 +255,12 @@ export interface BurnSprintAlert {
   runwayHours: number;
   /** Required average burn rate (% of one weekly quota per hour) to finish 100%. */
   requiredPctPerHour: number;
-  /** Empirical normal burn rate (% per hour) for comparison. */
+  /**
+   * Normal burn rate (% per hour) behind the normal/at-risk split: the pool's last-hour
+   * burn while the sprint is active, else the 21-day average.
+   */
   normalPctPerHour: number;
-  /** Required rate / normal rate (e.g. 1.5 means 1.5x normal pace). */
+  /** Required rate / normal rate (e.g. 1.5 means 1.5x normal pace); 0 when nothing burned last hour. */
   paceMultiplier: number;
   /** Extra quota % above normal burn needed via backlog work. */
   backlogPct: number;

@@ -14,6 +14,7 @@
 
 import type { BurnSprintAlert, SubscriptionReminder } from "../shared/api.ts";
 import { type Db, num, numOrNull } from "./db.ts";
+import { currentPoolBurnRates, type PoolAccountInput } from "./pools.ts";
 import {
   type BillingCycle,
   billingCycleFor,
@@ -33,6 +34,8 @@ const WEEK_MS = 7 * DAY_MS;
 const STEADY_WEEKS_PER_MONTH = 365.2425 / 12 / 7;
 const BURN_LOOKBACK_DAYS = 21;
 const FALLBACK_BURN_PCT_PER_HOUR = 4.0;
+/** Matches the board's pool query window so the live burn equals "Burn · last hour". */
+const POOL_SAMPLE_LOOKBACK_MS = 14 * DAY_MS;
 const MIN_EMPIRICAL_HOURS = 48;
 /** Snap observed `reset_at` jitter (±1s) to nearest 5 minutes for clean phase math. */
 const RESET_SNAP_MS = 5 * MINUTE_MS;
@@ -67,6 +70,11 @@ export interface PlanAccountInput {
   latestFiveHourUsedPct?: number | null;
   /** Latest observed 5-hour window reset timestamp (ms) when currently 5h-limited. */
   latestFiveHourResetAtMs?: number | null;
+  /**
+   * Provider pool's last-hour burn in this account's own weekly-quota %/h (the board's
+   * "Burn · last hour"), or null when unknown. Active burn sprints measure "normal" with it.
+   */
+  currentBurnPctPerHour?: number | null;
 }
 
 export interface DrainCurve {
@@ -174,6 +182,8 @@ export interface BurnSprint {
   quotaPct: number;
   runwayHours: number;
   requiredPctPerHour: number;
+  /** Burn rate behind `expectedNormalPct`: last-hour pool burn for active sprints, else the 21-day average. */
+  normalPctPerHour: number;
   paceMultiplier: number;
   expectedNormalPct: number;
   backlogPct: number;
@@ -1096,6 +1106,24 @@ export function planProviderSubscriptions(
   let plannedCyclesCount = 0;
   let plannedFiveResetCycles = 0;
 
+  // Whether a sprint exists (and how severe it is) follows the stable 21-day curve; the
+  // displayed split of a live sprint follows the last-hour burn so it tracks active sprints.
+  const displayedNormal = (acc: PlanAccountInput, startMs: number, runwayHours: number, quotaPct: number) => {
+    const live = startMs <= nowMs ? (acc.currentBurnPctPerHour ?? null) : null;
+    const pctPerHour = live ?? drainCurve.avgPctPerHour;
+    const expectedPct = Math.min(
+      quotaPct,
+      live !== null ? live * runwayHours : drainCurve.usableFraction(runwayHours) * 100,
+    );
+    const required = quotaPct / runwayHours;
+    return {
+      pctPerHour,
+      expectedPct,
+      backlogPct: Math.max(0, quotaPct - expectedPct),
+      paceMultiplier: pctPerHour > 0 ? required / pctPerHour : live !== null ? 0 : 1,
+    };
+  };
+
   const maybeAddExpirySprint = (
     acc: PlanAccountInput,
     cycleStartMs: number,
@@ -1144,12 +1172,13 @@ export function planProviderSubscriptions(
       realAnchorRunwayHours !== null && realAnchorRunwayHours - runwayHours >= 6
         ? ` (${Math.round(realAnchorRunwayHours)}h if using real Stripe cutoff)`
         : "";
+    const shown = displayedNormal(acc, startMs, runwayHours, quotaPct);
     const tpqw = drainCurve.tokensPerQuotaWeek;
     const requiredTokens = tpqw !== null ? Math.round((quotaPct / 100) * tpqw) : null;
     const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
-    const backlogTokens = tpqw !== null ? Math.round((backlogPct / 100) * tpqw) : null;
+    const backlogTokens = tpqw !== null ? Math.round((shown.backlogPct / 100) * tpqw) : null;
     const lostTokens = tpqw !== null && cap.lostPct > 0 ? Math.round((cap.lostPct / 100) * tpqw) : null;
-    const burnableBacklogPct = Math.max(0, Math.min(quotaPct, cap.maxBurnablePct ?? quotaPct) - expectedNormalPct);
+    const burnableBacklogPct = Math.max(0, Math.min(quotaPct, cap.maxBurnablePct ?? quotaPct) - shown.expectedPct);
     burnSprints.push({
       source: acc.source,
       startIso: new Date(startMs).toISOString(),
@@ -1160,9 +1189,10 @@ export function planProviderSubscriptions(
       quotaPct: Math.round(quotaPct),
       runwayHours: Math.round(runwayHours * 10) / 10,
       requiredPctPerHour: Math.round(requiredPctPerHour * 10) / 10,
-      paceMultiplier: Math.round(paceMultiplier * 10) / 10,
-      expectedNormalPct: Math.round(expectedNormalPct),
-      backlogPct: Math.round(backlogPct),
+      normalPctPerHour: Math.round(shown.pctPerHour * 10) / 10,
+      paceMultiplier: Math.round(shown.paceMultiplier * 10) / 10,
+      expectedNormalPct: Math.round(shown.expectedPct),
+      backlogPct: Math.round(shown.backlogPct),
       requiredTokens,
       requiredTokensPerHour,
       backlogTokens,
@@ -1174,7 +1204,7 @@ export function planProviderSubscriptions(
       lostUsd: Math.round((cap.lostPct / 100) * acctSteady * 100) / 100,
       realAnchorRunwayHours: realAnchorRunwayHours !== null ? Math.round(realAnchorRunwayHours * 10) / 10 : null,
       severity,
-      note: `crank burn before expiry (~${Math.round(backlogPct)}% backlog needed)${realNote}`,
+      note: `crank burn before expiry (~${Math.round(shown.backlogPct)}% backlog needed)${realNote}`,
     });
   };
 
@@ -1202,14 +1232,14 @@ export function planProviderSubscriptions(
     });
     if (backlogPct < 10 && cap.lostPct <= 0) continue;
     const requiredPctPerHour = remPct / runwayHours;
-    const paceMultiplier = drainCurve.avgPctPerHour > 0 ? requiredPctPerHour / drainCurve.avgPctPerHour : 1;
+    const shown = displayedNormal(r.input, nowMs, runwayHours, remPct);
     const acctSteady = r.input.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
     const tpqw = drainCurve.tokensPerQuotaWeek;
     const requiredTokens = tpqw !== null ? Math.round((remPct / 100) * tpqw) : null;
     const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
-    const backlogTokens = tpqw !== null ? Math.round((backlogPct / 100) * tpqw) : null;
+    const backlogTokens = tpqw !== null ? Math.round((shown.backlogPct / 100) * tpqw) : null;
     const lostTokens = tpqw !== null && cap.lostPct > 0 ? Math.round((cap.lostPct / 100) * tpqw) : null;
-    const burnableBacklogPct = Math.max(0, Math.min(remPct, cap.maxBurnablePct ?? remPct) - expectedNormalPct);
+    const burnableBacklogPct = Math.max(0, Math.min(remPct, cap.maxBurnablePct ?? remPct) - shown.expectedPct);
     burnSprints.push({
       source: r.input.source,
       startIso: new Date(nowMs).toISOString(),
@@ -1220,9 +1250,10 @@ export function planProviderSubscriptions(
       quotaPct: Math.round(remPct),
       runwayHours: Math.round(runwayHours * 10) / 10,
       requiredPctPerHour: Math.round(requiredPctPerHour * 10) / 10,
-      paceMultiplier: Math.round(paceMultiplier * 10) / 10,
-      expectedNormalPct: Math.round(expectedNormalPct),
-      backlogPct: Math.round(backlogPct),
+      normalPctPerHour: Math.round(shown.pctPerHour * 10) / 10,
+      paceMultiplier: Math.round(shown.paceMultiplier * 10) / 10,
+      expectedNormalPct: Math.round(shown.expectedPct),
+      backlogPct: Math.round(shown.backlogPct),
       requiredTokens,
       requiredTokensPerHour,
       backlogTokens,
@@ -1234,7 +1265,7 @@ export function planProviderSubscriptions(
       lostUsd: Math.round((cap.lostPct / 100) * acctSteady * 100) / 100,
       realAnchorRunwayHours: null,
       severity: cap.lostPct > 0 || runwayHours <= 12 || backlogPct >= 30 ? "high" : "medium",
-      note: `${Math.round(remPct)}% left before weekly reset (~${Math.round(backlogPct)}% backlog needed)`,
+      note: `${Math.round(remPct)}% left before weekly reset (~${Math.round(shown.backlogPct)}% backlog needed)`,
     });
   }
 
@@ -1873,6 +1904,29 @@ export async function buildSubscriptionPlans(
     });
   }
 
+  // Last-hour pool burn, computed exactly like the board's "Burn · last hour" card (same 14-day sample window).
+  const poolSampleFromMs = nowMs - POOL_SAMPLE_LOOKBACK_MS;
+  const poolInputs: PoolAccountInput[] = [];
+  for (const key of allKeys) {
+    const [provider, source] = key.split("\0") as [string, string];
+    const sub = subsByKey.get(key);
+    poolInputs.push({
+      provider,
+      source,
+      explicitPlan: sub?.plan ? String(sub.plan) : null,
+      ignored: sub?.ignored === true,
+      billingDay: sub && sub.billing_day !== null && sub.billing_day !== undefined ? num(sub.billing_day) : null,
+      cancelledAtMs: sub ? toMsOrNull(sub.cancelled_at) : null,
+      subUpdatedAtMs: sub ? toMsOrNull(sub.updated_at) : null,
+      samples: (samplesByKey.get(key) ?? []).filter((pt) => pt.tsMs >= poolSampleFromMs),
+    });
+  }
+  const liveBurn = currentPoolBurnRates(poolInputs, nowMs);
+  for (const [provider, accounts] of inputsByProvider) {
+    const rates = liveBurn.get(provider);
+    for (const acc of accounts) acc.currentBurnPctPerHour = rates?.get(acc.source) ?? null;
+  }
+
   // Idle 5h-limited accounts borrow the median measured 5h share of sibling accounts on the same (provider, plan) or provider.
   for (const [provider, accounts] of inputsByProvider) {
     const byPlan = new Map<string, number[]>();
@@ -2027,7 +2081,7 @@ export function extractBoardSubscriptionOps(
         quotaPct: b.quotaPct,
         runwayHours: b.runwayHours,
         requiredPctPerHour: b.requiredPctPerHour,
-        normalPctPerHour: Math.round(plan.drainCurve.avgPctPerHour * 10) / 10,
+        normalPctPerHour: b.normalPctPerHour,
         paceMultiplier: b.paceMultiplier,
         backlogPct: b.backlogPct,
         requiredTokens: b.requiredTokens,

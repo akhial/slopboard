@@ -195,7 +195,9 @@ function Sprint({ sprint: s, clock }: { sprint: BurnSprintAlert; clock: Clock })
         <span className="u-burn-rate">
           <span className="sr-only">Target pace</span>
           <b>{s.requiredPctPerHour}%/h</b>
-          <span className="u-caption">{s.paceMultiplier}× normal</span>
+          <span className="u-caption">
+            {s.normalPctPerHour > 0 ? `${s.paceMultiplier}× normal` : "No burn last hour"}
+          </span>
           {s.sessionCapPctPerHour !== null && (
             <span className={s.lostPct > 0 ? "u-caption u-burn-lost" : "u-caption"}>
               5h cap {s.sessionCapPctPerHour}%/h

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildPoolStatuses } from "../pools.ts";
+import { buildPoolStatuses, currentPoolBurnRates } from "../pools.ts";
 import {
   analyzeBillingCycles,
   attributeAccountEvents,
@@ -124,20 +124,18 @@ describe("buildPoolStatuses", () => {
       ],
     });
 
-    const pools = buildPoolStatuses(
-      [
-        mk("m1", "max20", 100, 100, 100, resetSat),
-        mk("m2", "max20", 100, 100, 100, resetMon),
-        mk("m3", "max20", 100, 100, 100, resetMon),
-        mk("m4", "max20", 100, 100, 100, resetMon),
-        // Burned 15% over the earlier 5h (3%/h), then 6% in the last ~55m (~6.5%/h).
-        mk("m5", "max20", 70, 85, 91, resetMon),
-        mk("mid", "max5", 0, 0, 0, resetSat), // 50% pool remaining
-        mk("pro", "pro", 100, 100, 100, resetMon), // 0% pool remaining
-        { ...mk("ignored", "max20", 0, 0, 0, resetMon), ignored: true },
-      ],
-      now,
-    );
+    const inputs = [
+      mk("m1", "max20", 100, 100, 100, resetSat),
+      mk("m2", "max20", 100, 100, 100, resetMon),
+      mk("m3", "max20", 100, 100, 100, resetMon),
+      mk("m4", "max20", 100, 100, 100, resetMon),
+      // Burned 15% over the earlier 5h (3%/h), then 6% in the last ~55m (~6.5%/h).
+      mk("m5", "max20", 70, 85, 91, resetMon),
+      mk("mid", "max5", 0, 0, 0, resetSat), // 50% pool remaining
+      mk("pro", "pro", 100, 100, 100, resetMon), // 0% pool remaining
+      { ...mk("ignored", "max20", 0, 0, 0, resetMon), ignored: true },
+    ];
+    const pools = buildPoolStatuses(inputs, now);
 
     expect(pools).toHaveLength(1);
     const claude = pools[0]!;
@@ -153,6 +151,13 @@ describe("buildPoolStatuses", () => {
     // Should reflect the 1h rate (~6 / (55/60) ≈ 6.55%/h), not the 6h average (~3.5%/h).
     expect(claude.burnPerHour).toBeGreaterThan(6.3);
     expect(claude.burnPerHour).toBeLessThan(6.8);
+
+    // The planner's live burn is the same pool rate, rescaled into each account's own quota units.
+    const live = currentPoolBurnRates(inputs, now).get("claude")!;
+    expect(live.get("m1")).toBeCloseTo(claude.burnPerHour!, 2);
+    expect(live.get("mid")).toBeCloseTo(claude.burnPerHour! * 2, 1);
+    expect(live.get("pro")).toBeCloseTo(claude.burnPerHour! * 10, 0);
+    expect(live.has("ignored")).toBe(false);
     expect(claude.nextResetAt).toBe(new Date(resetSat).toISOString());
     expect(claude.recorded.length).toBeGreaterThanOrEqual(2);
     expect(claude.recorded.length).toBeLessThanOrEqual(48);

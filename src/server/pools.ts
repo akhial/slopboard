@@ -474,20 +474,34 @@ function resolvePlans(
   return { currentPlan, planChanges };
 }
 
-/**
- * Computes compact weekly quota pool summaries (available %, 1h burn %/h,
- * next refill, projected empty time, and recorded + projected sparklines)
- * grouped by provider.
- */
-export function buildPoolStatuses(
+/** Start of the recorded series; shared so every caller derives the same last-hour burn. */
+const historyStart = (nowMs: number): number =>
+  Math.min(nowMs - RECORDED_WINDOW_DAYS * DAY_MS, nowMs - BURN_WINDOW_HOURS * HOUR_MS);
+
+interface PreparedPoolAccount {
+  source: string;
+  weight: number;
+  pooled: SeriesPoint[];
+  remaining: number;
+  /** Last-hour burn in this account's own weekly-quota %/h, or null with too little data. */
+  burnRate: number | null;
+  nextReset: number | null;
+  endsAt: number | null;
+  fiveHour?: QuotaPoint;
+}
+
+/** Groups active accounts by provider with tier weights, recorded series and last-hour burn. */
+function preparePools(
   inputs: readonly PoolAccountInput[],
   nowMs: number,
-  providersFilter: readonly string[] | null = null,
-): PoolStatus[] {
+  historyFrom: number,
+  providersFilter: readonly string[] | null,
+): Map<string, PreparedPoolAccount[]> {
   const filterSet = providersFilter ? new Set(providersFilter.map((p) => p.toLowerCase())) : null;
   const byProvider = new Map<
     string,
     {
+      source: string;
       clean: QuotaPoint[];
       fiveHour?: QuotaPoint;
       currentPlan: string;
@@ -515,14 +529,95 @@ export function buildPoolStatuses(
     const { currentPlan, planChanges } = resolvePlans(clean, acc.explicitPlan);
     let list = byProvider.get(provider);
     if (!list) byProvider.set(provider, (list = []));
-    list.push({ clean, fiveHour: acc.fiveHour, currentPlan, planChanges, endsAtMs });
+    list.push({ source: acc.source, clean, fiveHour: acc.fiveHour, currentPlan, planChanges, endsAtMs });
   }
 
+  const out = new Map<string, PreparedPoolAccount[]>();
+  for (const [provider, accounts] of byProvider) {
+    const weights = defaultPlanWeights(
+      provider,
+      accounts.map((a) => a.currentPlan),
+      accounts.flatMap((a) => a.planChanges.map((c) => c.plan)),
+    );
+    const weightOf = (plan: string) => weights.get(plan) ?? 1;
+
+    out.set(
+      provider,
+      accounts.map((acc) => {
+        const weight = weightOf(acc.currentPlan);
+        const earlierWeights = acc.planChanges.slice(1).map((next, idx) => ({
+          until: next.t,
+          weight: weightOf(acc.planChanges[idx]!.plan),
+        }));
+        const series = buildRecordedSeries(acc.clean, historyFrom, nowMs);
+        const pooled = weighSeries(series, weight, earlierWeights);
+        const remaining = series.length > 0 ? valueAt(series, nowMs, "post") : 0;
+
+        const latest = acc.clean[acc.clean.length - 1]!;
+        const burnEnd = Math.min(nowMs, latest.tsMs);
+        const burnStart = Math.max(nowMs - BURN_WINDOW_HOURS * HOUR_MS, acc.clean[0]!.tsMs);
+        const pooledBurn =
+          burnEnd - burnStart >= MIN_BURN_SPAN_MS
+            ? consumedBetween(pooled, burnStart, burnEnd) / ((burnEnd - burnStart) / HOUR_MS)
+            : null;
+        const burnRate = pooledBurn === null ? null : pooledBurn / weight;
+        const rawReset = upcomingReset(latest.resetAtMs, nowMs);
+        const nextReset = rawReset !== null && (acc.endsAtMs === null || rawReset < acc.endsAtMs) ? rawReset : null;
+        return {
+          source: acc.source,
+          weight,
+          pooled,
+          remaining,
+          burnRate,
+          nextReset,
+          endsAt: acc.endsAtMs,
+          fiveHour: acc.fiveHour,
+        };
+      }),
+    );
+  }
+  return out;
+}
+
+/** Sums per-account last-hour burn into pool units (% of the largest tier), or null with no rated account. */
+function poolBurnRate(prepared: readonly PreparedPoolAccount[]): number | null {
+  const rated = prepared.filter((a) => a.burnRate !== null);
+  return rated.length > 0 ? rated.reduce((s, a) => s + a.weight * (a.burnRate as number), 0) : null;
+}
+
+/**
+ * Returns each provider's pool-wide last-hour burn (the "Burn · last hour" figure)
+ * expressed in every active account's own weekly-quota %/h, keyed by provider then source.
+ */
+export function currentPoolBurnRates(
+  inputs: readonly PoolAccountInput[],
+  nowMs: number,
+): Map<string, Map<string, number>> {
+  const out = new Map<string, Map<string, number>>();
+  for (const [provider, prepared] of preparePools(inputs, nowMs, historyStart(nowMs), null)) {
+    const rate = poolBurnRate(prepared);
+    if (rate === null) continue;
+    out.set(provider, new Map(prepared.map((a) => [a.source, Math.max(0, rate) / a.weight])));
+  }
+  return out;
+}
+
+/**
+ * Computes compact weekly quota pool summaries (available %, 1h burn %/h,
+ * next refill, projected empty time, and recorded + projected sparklines)
+ * grouped by provider.
+ */
+export function buildPoolStatuses(
+  inputs: readonly PoolAccountInput[],
+  nowMs: number,
+  providersFilter: readonly string[] | null = null,
+): PoolStatus[] {
   const recordedFrom = nowMs - RECORDED_WINDOW_DAYS * DAY_MS;
-  const historyFrom = Math.min(recordedFrom, nowMs - BURN_WINDOW_HOURS * HOUR_MS);
+  const historyFrom = historyStart(nowMs);
   const projectedTo = nowMs + PROJECTED_WINDOW_DAYS * DAY_MS;
   const horizonEnd = nowMs + HORIZON_DAYS * DAY_MS;
 
+  const byProvider = preparePools(inputs, nowMs, historyFrom, providersFilter);
   const out: PoolStatus[] = [];
   const providers = [...byProvider.keys()].sort((a, b) => {
     const ia = PROVIDER_ORDER.indexOf(a);
@@ -532,41 +627,10 @@ export function buildPoolStatuses(
   });
 
   for (const provider of providers) {
-    const accounts = byProvider.get(provider)!;
-    const weights = defaultPlanWeights(
-      provider,
-      accounts.map((a) => a.currentPlan),
-      accounts.flatMap((a) => a.planChanges.map((c) => c.plan)),
-    );
-    const weightOf = (plan: string) => weights.get(plan) ?? 1;
-
-    const prepared = accounts.map((acc) => {
-      const weight = weightOf(acc.currentPlan);
-      const earlierWeights = acc.planChanges.slice(1).map((next, idx) => ({
-        until: next.t,
-        weight: weightOf(acc.planChanges[idx]!.plan),
-      }));
-      const series = buildRecordedSeries(acc.clean, historyFrom, nowMs);
-      const pooled = weighSeries(series, weight, earlierWeights);
-      const remaining = series.length > 0 ? valueAt(series, nowMs, "post") : 0;
-
-      const latest = acc.clean[acc.clean.length - 1]!;
-      const burnEnd = Math.min(nowMs, latest.tsMs);
-      const burnStart = Math.max(nowMs - BURN_WINDOW_HOURS * HOUR_MS, acc.clean[0]!.tsMs);
-      const pooledBurn =
-        burnEnd - burnStart >= MIN_BURN_SPAN_MS
-          ? consumedBetween(pooled, burnStart, burnEnd) / ((burnEnd - burnStart) / HOUR_MS)
-          : null;
-      const burnRate = pooledBurn === null ? null : pooledBurn / weight;
-      const rawReset = upcomingReset(latest.resetAtMs, nowMs);
-      const nextReset = rawReset !== null && (acc.endsAtMs === null || rawReset < acc.endsAtMs) ? rawReset : null;
-      return { weight, pooled, remaining, burnRate, nextReset, endsAt: acc.endsAtMs };
-    });
-
+    const prepared = byProvider.get(provider)!;
     const capacity = prepared.reduce((s, a) => s + a.weight * 100, 0);
     const remaining = prepared.reduce((s, a) => s + a.weight * a.remaining, 0);
-    const rated = prepared.filter((a) => a.burnRate !== null);
-    const burnRate = rated.length > 0 ? rated.reduce((s, a) => s + a.weight * (a.burnRate as number), 0) : null;
+    const burnRate = poolBurnRate(prepared);
 
     const recordedRaw = sumSeries(prepared.map((a) => clipSeries(a.pooled, recordedFrom, nowMs)));
     const proj = projectPool(
@@ -590,7 +654,7 @@ export function buildPoolStatuses(
       accountResetAt: prepared.map((a) => (a.nextReset === null ? null : new Date(a.nextReset).toISOString())),
       accountFiveHour:
         provider === "antigravity"
-          ? accounts.map(({ fiveHour, endsAtMs }) => fiveHourQuota(fiveHour, endsAtMs, nowMs))
+          ? prepared.map(({ fiveHour, endsAt }) => fiveHourQuota(fiveHour, endsAt, nowMs))
           : [],
       remaining: round2(Math.max(0, remaining)),
       capacity: round2(capacity),
