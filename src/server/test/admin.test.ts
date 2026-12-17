@@ -251,6 +251,27 @@ describe("admin HTTP API", () => {
     expect(delRes.status).toBe(200);
   });
 
+  test("a pending Antigravity cancellation cannot be undone or reset, but a lapsed one can be cleared", async () => {
+    const path = "/api/admin/subscriptions/cancel";
+    const pending = { provider: "antigravity", source: "pending@example.com" };
+    expect((await api(path, { method: "POST", body: { ...pending, cancelled: true } })).status).toBe(200);
+
+    const undo = await api(path, { method: "POST", body: { ...pending, cancelled: false } });
+    expect(undo.status).toBe(400);
+    expect(((await undo.json()) as { error: string }).error).toContain("Antigravity does not allow undoing");
+    const reset = await api("/api/admin/subscriptions", { method: "DELETE", body: pending });
+    expect(reset.status).toBe(400);
+    const state = (await (await api("/api/admin/state")).json()) as AdminState;
+    expect(state.subscriptions.find((s) => s.source === pending.source)?.cancelledAt).toBeTruthy();
+
+    const lapsed = { provider: "antigravity", source: "lapsed@example.com" };
+    const cancelledAt = "2020-01-01T00:00:00Z";
+    expect((await api(path, { method: "POST", body: { ...lapsed, cancelled: true, cancelledAt } })).status).toBe(200);
+    const resubscribed = await api(path, { method: "POST", body: { ...lapsed, cancelled: false } });
+    expect(resubscribed.status).toBe(200);
+    expect(((await resubscribed.json()) as AdminCancelSubscriptionResult).cancelledAt).toBeNull();
+  });
+
   test("subscription edits sync only the affected credential and reject a stale reminder before writing", async () => {
     const path = "/api/admin/subscriptions";
     const account = { provider: "claude", source: "target@example.com" };

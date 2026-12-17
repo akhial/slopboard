@@ -14,7 +14,9 @@
 //   3. Persistence: `quota_weeks` and `sub_cost_usd` are written back onto
 //      `events` so board queries and POST /api/sql stay fast and consistent.
 
+import { canUncancel } from "../shared/api.ts";
 import { getMeta, num, numOrNull, setMeta, type Db } from "./db.ts";
+import { UsageError } from "./keys.ts";
 import type { ProxyClient, QuotaHistoryAccount, QuotaHistoryResponse } from "./proxy.ts";
 
 const DAY_MS = 86_400_000;
@@ -2355,6 +2357,23 @@ export async function setSubscriptionIgnored(
   return await upsertSubscription(sql, { provider: p, source: s, monthlyCostUsd: null, ignored });
 }
 
+/**
+ * Throws a `UsageError` when removing the account's cancellation would undo a
+ * pending cancellation the provider does not let you undo (Antigravity). A
+ * lapsed account's cancellation can still be cleared to record a resubscription.
+ */
+async function assertCancellationRemovable(sql: Db, provider: string, source: string): Promise<void> {
+  if (canUncancel(provider)) return;
+  const nowMs = Date.now();
+  const account = (await listSubscriptions(sql, nowMs)).find(
+    (a) => a.provider.toLowerCase() === provider && a.source === source,
+  );
+  if (!account?.endsAt || Date.parse(account.endsAt) <= nowMs) return;
+  throw new UsageError(
+    `${provider[0]!.toUpperCase()}${provider.slice(1)} does not allow undoing a cancellation. ${source} stays cancelled and ends ${account.endsAt.slice(0, 10)}.`,
+  );
+}
+
 export async function setSubscriptionCancelled(
   sql: Db,
   provider: string,
@@ -2367,6 +2386,7 @@ export async function setSubscriptionCancelled(
   if (cancelledAt !== null && Number.isNaN(cancelledAt.getTime())) {
     throw new Error("invalid cancellation timestamp");
   }
+  if (cancelledAt === null) await assertCancellationRemovable(sql, p, s);
   const existing = await sql<Record<string, unknown>[]>`
     select provider from subscriptions where provider = ${p} and source = ${s}`;
   if (existing.length > 0) {
@@ -2410,6 +2430,8 @@ export async function setSubscriptionCancelled(
 export async function deleteSubscription(sql: Db, provider: string, source: string): Promise<boolean> {
   const p = provider.trim().toLowerCase();
   const s = source.trim();
+  // Deleting the entry also drops its cancellation record.
+  await assertCancellationRemovable(sql, p, s);
   const res = await sql`delete from subscriptions where provider = ${p} and source = ${s} returning source`;
   return res.length > 0;
 }
