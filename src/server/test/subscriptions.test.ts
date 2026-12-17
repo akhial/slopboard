@@ -1160,6 +1160,19 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(Number(agRows[1]!.sub_cost_usd)).toBeCloseTo(0.1 * (200 / cycle.scheduledWeeks), 5);
   });
 
+  test("the CLI refuses to uncancel or delete a pending Antigravity cancellation", async () => {
+    const account = ["antigravity", "cli-pending@example.com"];
+    expect((await cli(["subscriptions", "cancel", ...account])).code).toBe(0);
+    for (const action of ["uncancel", "delete"]) {
+      const res = await cli(["subscriptions", action, ...account]);
+      expect(res.code).toBe(2);
+      expect(res.stderr).toContain("Antigravity does not allow undoing a cancellation");
+    }
+    const [row] = await db.sql<{ cancelled_at: Date | null }[]>`
+      select cancelled_at from subscriptions where provider = 'antigravity' and source = ${account[1]!}`;
+    expect(row?.cancelled_at).not.toBeNull();
+  });
+
   test("mid-cycle Pro -> Max5 -> Max20 upgrade ladder prorates pre-upgrade tiers, infers billing day, and credits short first-week bonus", async () => {
     const now = Date.now();
     // 2 days on Pro -> 2 days on Max5 -> upgraded to Max20 with 12h remaining before weekly reset.

@@ -83,7 +83,8 @@ const USAGE = `slopboard admin
   subscriptions cancel <provider> <account> [--at <iso-timestamp>]
                              Record cancellation time (default: now); expires at cycle end.
   subscriptions uncancel <provider> <account>
-                             Clear cancellation time for an account.
+                             Clear cancellation time for an account. Antigravity cannot undo a
+                             pending cancellation; this only records a resubscription after it lapses.
   subscriptions delete <provider> <account>
                              Remove an explicit subscription entry (falls back to plan defaults).
   subscriptions sync         Pull quota history from the proxy and recompute real spend now.

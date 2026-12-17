@@ -626,6 +626,15 @@ export interface ApiError {
 
 export const ADMIN_PATH = "/api/admin";
 
+/**
+ * Whether a provider lets a pending cancellation be undone. Google One
+ * (Antigravity) does not: once cancelled, the account runs to the end of its
+ * paid cycle. A lapsed account can still be resubscribed.
+ */
+export function canUncancel(provider: string): boolean {
+  return provider.trim().toLowerCase() !== "antigravity";
+}
+
 export interface AdminTargetRange {
   min: number;
   max: number;

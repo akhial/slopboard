@@ -1,5 +1,10 @@
 import { useState } from "react";
-import type { AdminCancelSubscriptionResult, AdminSubscription, AdminSyncSubscriptionsResult } from "../shared/api.ts";
+import {
+  type AdminCancelSubscriptionResult,
+  type AdminSubscription,
+  type AdminSyncSubscriptionsResult,
+  canUncancel,
+} from "../shared/api.ts";
 import { adminRequest } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
@@ -116,6 +121,8 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
   const account = { provider, source };
   const lapsed = isLapsed(endsAt);
   const status = statusOf(sub);
+  // Antigravity cannot undo a pending cancellation, so it has no undo action.
+  const locked = cancelledAt !== null && !lapsed && !canUncancel(provider);
   const billing = billingDay
     ? `Bills on day ${billingDay}${sub.billingDayInferred ? " (inferred)" : ""}`
     : "Billing day unknown";
@@ -128,7 +135,11 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
         cancelledAt: timestamp ? new Date(timestamp).toISOString() : undefined,
       });
       setEditing(false);
-      const message = cancelled ? `Marked ${source} cancelled.` : `Undid cancellation for ${source}.`;
+      const message = cancelled
+        ? `Marked ${source} cancelled.`
+        : lapsed
+          ? `Marked ${source} resubscribed.`
+          : `Undid cancellation for ${source}.`;
       return result.proxyError ? `${message} Proxy sync failed. ${result.proxyError}` : message;
     });
 
@@ -201,9 +212,11 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
         {sub.note && <p>{sub.note}</p>}
       </div>
       <div className="settings-actions">
-        <button type="button" onClick={() => cancel(!cancelledAt)}>
-          {cancelledAt ? "Undo cancellation" : "Mark cancelled"}
-        </button>
+        {!locked && (
+          <button type="button" onClick={() => cancel(!cancelledAt)}>
+            {!cancelledAt ? "Mark cancelled" : lapsed ? "Mark resubscribed" : "Undo cancellation"}
+          </button>
+        )}
         <button
           type="button"
           onClick={() =>
@@ -259,7 +272,7 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
               <button type="submit" className="btn">
                 Save changes
               </button>
-              {sub.configured && (
+              {sub.configured && !locked && (
                 <button
                   type="button"
                   className="danger"

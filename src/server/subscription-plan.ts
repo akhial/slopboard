@@ -12,7 +12,7 @@
 //     resubscribe lapsed slots to re-anchor onto fresh 5-reset cycles while
 //     avoiding 28-day February traps and keeping weekly resets well-staggered.
 
-import type { BurnSprintAlert, SubscriptionReminder } from "../shared/api.ts";
+import { type BurnSprintAlert, canUncancel as providerCanUncancel, type SubscriptionReminder } from "../shared/api.ts";
 import { type Db, num, numOrNull } from "./db.ts";
 import { currentPoolBurnRates, type PoolAccountInput } from "./pools.ts";
 import {
@@ -791,7 +791,7 @@ export function planProviderSubscriptions(
   const steadyCostPerReset = refCost / STEADY_WEEKS_PER_MONTH;
   // Google One (Antigravity) does not allow undoing a pending cancellation: once
   // cancelled, the slot runs to cycle end and re-enters the rotation pool.
-  const canUncancel = provider.trim().toLowerCase() !== "antigravity";
+  const canUncancel = providerCanUncancel(provider);
 
   const defaultMin = Math.max(
     1,
