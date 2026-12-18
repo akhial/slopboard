@@ -401,23 +401,25 @@ test("account search and status filters combine without requesting new data", as
   expect(page.calls).toHaveLength(2);
 });
 
-test("adding a subscription sends billing day and cost, blocks duplicates, and supports optional fields", async () => {
+test("adding a subscription opens a modal, blocks duplicates, and supports optional fields", async () => {
   await using page = await settings();
   await page.click("Subscriptions");
-  expect(document.querySelector('form[aria-label="Add subscription"]')).toBeNull();
+  expect(document.querySelector("dialog.settings-dialog")).toBeNull();
 
   await page.click("Add subscription");
-  const form = document.querySelector<HTMLFormElement>('form[aria-label="Add subscription"]')!;
-  expect(form).not.toBeNull();
+  const dialog = document.querySelector<HTMLDialogElement>("dialog.settings-dialog")!;
+  expect(dialog).not.toBeNull();
+  expect(dialog.open).toBeTrue();
+  const form = dialog.querySelector<HTMLFormElement>('form[aria-label="Add subscription"]')!;
 
-  // Duplicate provider + source is rejected client-side without calling PUT.
+  // Duplicate provider + source shows an inline alert inside the dialog without calling PUT.
   page.input("provider", "claude");
   page.input("source", "alice@example.org");
   await page.click("Add subscription", form);
   expect(page.calls).toHaveLength(2);
-  expect(document.querySelector("[role=alert]")?.textContent).toContain("already exists");
+  expect(dialog.querySelector("[role=alert]")?.textContent).toContain("already exists");
 
-  // Adding a new slot with full details sends PUT /api/admin/subscriptions, refreshes state, and closes the form.
+  // Adding a new slot with full details sends PUT /api/admin/subscriptions, refreshes state, and closes the modal.
   page.input("provider", "codex");
   page.input("source", "slot-2@example.org");
   page.input("monthlyCostUsd", "200");
@@ -438,10 +440,14 @@ test("adding a subscription sends billing day and cost, blocks duplicates, and s
     },
   });
   expect(page.calls.at(-1)?.path).toBe("/api/admin/state");
-  expect(document.querySelector('form[aria-label="Add subscription"]')).toBeNull();
+  expect(document.querySelector("dialog.settings-dialog")).toBeNull();
   expect(document.body.textContent).toContain("Added slot-2@example.org (Codex).");
 
-  // Optional fields can be omitted (e.g. only provider, account, and billing day).
+  // Optional fields can be omitted (e.g. only provider, account, and billing day), and Cancel dismisses cleanly.
+  await page.click("Add subscription");
+  await page.click("Cancel", document.querySelector("dialog.settings-dialog")!);
+  expect(document.querySelector("dialog.settings-dialog")).toBeNull();
+
   await page.click("Add subscription");
   const secondForm = document.querySelector<HTMLFormElement>('form[aria-label="Add subscription"]')!;
   page.input("provider", "claude");
@@ -457,4 +463,5 @@ test("adding a subscription sends billing day and cost, blocks duplicates, and s
       billingDay: 5,
     },
   });
+  expect(document.querySelector("dialog.settings-dialog")).toBeNull();
 });

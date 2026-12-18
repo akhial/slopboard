@@ -81,6 +81,38 @@
   padding-top: 1rem;
   border-top: 1px solid var(--line-2);
 }
+.settings-dialog {
+  width: min(38rem, 92vw);
+  max-height: min(90dvh, 46rem);
+  overflow: auto;
+  padding: 0;
+  margin: auto;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-l);
+  box-shadow: 0 10px 65px #0005;
+}
+.settings-dialog::backdrop {
+  background: #05070bc2;
+  backdrop-filter: blur(5px);
+}
+body:has(.settings-dialog[open]) {
+  overflow: hidden;
+}
+.settings-body .settings-dialog-close {
+  min-width: 2.35rem;
+  min-height: 2.35rem;
+  padding: 0;
+  color: var(--muted);
+}
+.settings-dialog-error {
+  margin: 0;
+  font-size: 0.86rem;
+}
+.subscription-add {
+  padding: var(--inset);
+}
 .subscription-add .settings-fields {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
@@ -332,6 +364,9 @@
   }
   .settings-editor {
     padding: 0.8rem;
+  }
+  .settings-dialog {
+    width: min(38rem, calc(100vw - 1.5rem));
   }
   .subscription-add .settings-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
