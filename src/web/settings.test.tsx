@@ -400,3 +400,61 @@ test("account search and status filters combine without requesting new data", as
   expect(document.body.textContent).not.toContain("bob@example.org");
   expect(page.calls).toHaveLength(2);
 });
+
+test("adding a subscription sends billing day and cost, blocks duplicates, and supports optional fields", async () => {
+  await using page = await settings();
+  await page.click("Subscriptions");
+  expect(document.querySelector('form[aria-label="Add subscription"]')).toBeNull();
+
+  await page.click("Add subscription");
+  const form = document.querySelector<HTMLFormElement>('form[aria-label="Add subscription"]')!;
+  expect(form).not.toBeNull();
+
+  // Duplicate provider + source is rejected client-side without calling PUT.
+  page.input("provider", "claude");
+  page.input("source", "alice@example.org");
+  await page.click("Add subscription", form);
+  expect(page.calls).toHaveLength(2);
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("already exists");
+
+  // Adding a new slot with full details sends PUT /api/admin/subscriptions, refreshes state, and closes the form.
+  page.input("provider", "codex");
+  page.input("source", "slot-2@example.org");
+  page.input("monthlyCostUsd", "200");
+  page.input("billingDay", "18");
+  page.input("plan", "pro");
+  page.input("note", "Backup slot");
+  await page.click("Add subscription", form);
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/subscriptions",
+    method: "PUT",
+    body: {
+      provider: "codex",
+      source: "slot-2@example.org",
+      monthlyCostUsd: 200,
+      billingDay: 18,
+      plan: "pro",
+      note: "Backup slot",
+    },
+  });
+  expect(page.calls.at(-1)?.path).toBe("/api/admin/state");
+  expect(document.querySelector('form[aria-label="Add subscription"]')).toBeNull();
+  expect(document.body.textContent).toContain("Added slot-2@example.org (Codex).");
+
+  // Optional fields can be omitted (e.g. only provider, account, and billing day).
+  await page.click("Add subscription");
+  const secondForm = document.querySelector<HTMLFormElement>('form[aria-label="Add subscription"]')!;
+  page.input("provider", "claude");
+  page.input("source", "slot-9@example.org");
+  page.input("billingDay", "5");
+  await page.click("Add subscription", secondForm);
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/subscriptions",
+    method: "PUT",
+    body: {
+      provider: "claude",
+      source: "slot-9@example.org",
+      billingDay: 5,
+    },
+  });
+});

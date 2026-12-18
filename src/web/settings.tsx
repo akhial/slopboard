@@ -279,7 +279,9 @@ function Dashboard({ auth }: { auth: AdminAuth }) {
         {state && (
           <fieldset className="settings-body" disabled={!!pending} aria-label={section}>
             {section === "Planner targets" && <Targets key={updated} state={state} save={save} />}
-            {section === "Subscriptions" && <Subscriptions subscriptions={state.subscriptions} save={save} />}
+            {section === "Subscriptions" && (
+              <Subscriptions subscriptions={state.subscriptions} providers={state.targets.providers} save={save} />
+            )}
             {section === "Holders & seats" && <HolderSettings holders={state.holders} save={save} />}
             {section === "People & API keys" && <PeopleSettings state={state} save={save} />}
           </fieldset>

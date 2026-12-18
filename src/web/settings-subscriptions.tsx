@@ -23,9 +23,18 @@ function statusOf({ ignored, endsAt, cancelledAt }: AdminSubscription) {
   return cancelledAt ? "Cancelling" : "Active";
 }
 
-export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSubscription[]; save: Save }) {
+export function Subscriptions({
+  subscriptions,
+  providers,
+  save,
+}: {
+  subscriptions: AdminSubscription[];
+  providers: string[];
+  save: Save;
+}) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [adding, setAdding] = useState(false);
   const search = query.trim().toLowerCase();
   const matches = subscriptions.filter(
     (sub) =>
@@ -53,12 +62,17 @@ export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSub
           <h2>
             Subscriptions <span className="settings-count">{subscriptions.length}</span>
           </h2>
-          <button type="button" className="btn" onClick={sync} aria-label="Sync quota & recompute">
-            <Icon name="refresh" />{" "}
-            <span>
-              Sync quota<span className="sync-label"> &amp; recompute</span>
-            </span>
-          </button>
+          <div className="settings-actions">
+            <button type="button" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+              <Icon name={adding ? "close" : "plus"} /> {adding ? "Close" : "Add subscription"}
+            </button>
+            <button type="button" className="btn" onClick={sync} aria-label="Sync quota & recompute">
+              <Icon name="refresh" />{" "}
+              <span>
+                Sync quota<span className="sync-label"> &amp; recompute</span>
+              </span>
+            </button>
+          </div>
         </div>
         <p>Change renewals with your provider first.</p>
         {subscriptions.length > 0 && (
@@ -88,6 +102,19 @@ export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSub
           </div>
         )}
       </div>
+      {adding && (
+        <AddSubscription
+          providers={providers}
+          subscriptions={subscriptions}
+          save={save}
+          onClose={() => setAdding(false)}
+          onAdded={() => {
+            setQuery("");
+            setStatus("");
+            setAdding(false);
+          }}
+        />
+      )}
       {!groups.size && (
         <p className="panel" role="status">
           {subscriptions.length ? "No accounts match these filters." : "No subscription accounts found."}
@@ -107,6 +134,114 @@ export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSub
         </section>
       ))}
     </>
+  );
+}
+
+function AddSubscription({
+  providers,
+  subscriptions,
+  save,
+  onClose,
+  onAdded,
+}: {
+  providers: string[];
+  subscriptions: AdminSubscription[];
+  save: Save;
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const providerOptions = providers.length ? providers : ["claude", "codex", "antigravity"];
+  const add = submit((data, form) =>
+    save(async () => {
+      const provider = field(data, "provider").toLowerCase();
+      const source = field(data, "source");
+      if (!provider || !source) throw new Error("Choose a provider and enter an account identifier.");
+      if (subscriptions.some((sub) => sub.provider.toLowerCase() === provider && sub.source === source)) {
+        throw new Error(`${source} already exists for ${providerLabel(provider)}. Edit it in the list below.`);
+      }
+      const payload: Record<string, string | number> = { provider, source };
+      const costRaw = field(data, "monthlyCostUsd");
+      if (costRaw) {
+        const cost = Number(costRaw);
+        if (!Number.isFinite(cost) || cost < 0) throw new Error("Monthly cost must be a non-negative number.");
+        payload.monthlyCostUsd = cost;
+      }
+      const dayRaw = field(data, "billingDay");
+      if (dayRaw) {
+        const day = Number(dayRaw);
+        if (!Number.isInteger(day) || day < 1 || day > 31) {
+          throw new Error("Billing day must be a whole number between 1 and 31.");
+        }
+        payload.billingDay = day;
+      }
+      const plan = field(data, "plan");
+      if (plan) payload.plan = plan;
+      const note = field(data, "note");
+      if (note) payload.note = note;
+      const result = await adminRequest<{ proxyError?: string | null }>("/subscriptions", "PUT", payload);
+      form.reset();
+      onAdded();
+      const message = `Added ${source} (${providerLabel(provider)}).`;
+      return result.proxyError ? `${message} Proxy sync failed. ${result.proxyError}` : message;
+    }),
+  );
+
+  return (
+    <form className="panel subscription-add" onSubmit={add} aria-label="Add subscription">
+      <h2>
+        <Icon name="plus" /> Add subscription
+      </h2>
+      <div className="settings-fields">
+        <label className="subscription-provider" htmlFor="sub-provider">
+          Provider
+          <SettingsSelect id="sub-provider" name="provider" required>
+            {providerOptions.map((id) => (
+              <option key={id} value={id}>
+                {providerLabel(id)}
+              </option>
+            ))}
+          </SettingsSelect>
+        </label>
+        <label className="subscription-account">
+          Account
+          <input
+            name="source"
+            required
+            pattern=".*\S.*"
+            placeholder="account@example.com"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+        </label>
+        <label>
+          Monthly cost (USD)
+          <input type="number" name="monthlyCostUsd" min="0" step="any" inputMode="decimal" placeholder="200" />
+        </label>
+        <label>
+          Billing day
+          <input type="number" name="billingDay" min="1" max="31" inputMode="numeric" placeholder="1–31" />
+        </label>
+        <label className="subscription-plan">
+          Plan (optional)
+          <input name="plan" placeholder="max20, ultra, pro" />
+        </label>
+        <label className="subscription-note">
+          Note (optional)
+          <input name="note" placeholder="Optional note" />
+        </label>
+      </div>
+      <div className="settings-actions">
+        <button type="submit" className="btn">
+          <Icon name="plus" /> Add subscription
+        </button>
+        <button type="button" onClick={onClose}>
+          Cancel
+        </button>
+        <small>
+          Leave cost blank to use the plan default price. Planner scheduling starts after the first quota sync.
+        </small>
+      </div>
+    </form>
   );
 }
 
