@@ -22,9 +22,9 @@
 }
 
 .settings-body button.payment-card-filter-pill {
-  min-height: 1.85rem;
-  padding: 0.25rem 0.65rem;
-  border-radius: 1rem;
+  min-height: 1.9rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 0.48rem;
   font-size: 0.78rem;
   font-weight: 620;
   border: 1px solid var(--line-2);
@@ -34,8 +34,13 @@
 
 .settings-body button.payment-card-filter-pill[data-tone="warn"] {
   color: var(--hot);
-  background: color-mix(in srgb, var(--gold) 12%, var(--card));
-  border-color: color-mix(in srgb, var(--gold) 36%, var(--line));
+  background: color-mix(in srgb, var(--gold) 10%, var(--card));
+  border-color: color-mix(in srgb, var(--gold) 28%, var(--line));
+}
+
+.settings-body button.payment-card-filter-pill[data-tone="warn"]:hover:enabled {
+  background: color-mix(in srgb, var(--gold) 16%, var(--card));
+  border-color: color-mix(in srgb, var(--gold) 45%, var(--line));
 }
 
 .settings-body button.payment-card-filter-pill[aria-pressed="true"] {
