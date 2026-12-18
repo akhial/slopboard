@@ -559,3 +559,58 @@ test("payment cards can be added, filtered, assigned per account, and bulk-assig
     body: { brand: "wise", last4: "9900", label: "Backup" },
   });
 });
+
+test("holders alert backdate button prefills provider and effective date in Seat allocations", async () => {
+  const overview = state.holders.overview!;
+  await using page = await settings({
+    ...state,
+    holders: {
+      ...state.holders,
+      today: "2026-12-22",
+      overview: {
+        ...overview,
+        allocatedMonthlyCostUsd: 1600,
+        pools: [
+          {
+            ...overview.pools[0]!,
+            provider: "claude",
+            activeSeats: 6,
+            allocatedSeats: 7,
+            remainderSeats: 0,
+            overAllocatedSeats: 1,
+            overAllocatedSince: "2026-12-20",
+            unitMonthlyCostUsd: 200,
+            activeMonthlyCostUsd: 1200,
+          },
+          overview.pools[1]!,
+        ],
+      },
+    },
+  });
+
+  await page.click("Holders & seats");
+  expect(document.body.textContent).toContain("since 20 Dec");
+  // Switch to Transfer seats first to ensure Backdate flips back to Set seats cleanly.
+  await page.click("Transfer seats");
+  await page.click("Backdate Claude to 20 Dec");
+
+  const providerSelect = document.querySelector<HTMLSelectElement>('select[name="provider"]')!;
+  const dateInput = document.querySelector<HTMLInputElement>('input[name="effectiveFrom"]')!;
+  expect(providerSelect.value).toBe("claude");
+  expect(dateInput.value).toBe("2026-12-20");
+
+  page.input("holderId", "memo");
+  page.input("seats", "3");
+  await page.click("Set seats", document.querySelector(".settings-allocation form")!);
+  expect(page.calls.at(-2)).toMatchObject({
+    method: "POST",
+    path: "/api/admin/holders/allocations",
+    body: {
+      holderId: "memo",
+      provider: "claude",
+      seats: 3,
+      effectiveFrom: "2026-12-20",
+      note: null,
+    },
+  });
+});

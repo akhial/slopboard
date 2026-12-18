@@ -354,6 +354,8 @@ export interface HolderPoolBalance {
   remainderSeats: number;
   /** Positive deficit when allocatedSeats > activeSeats. */
   overAllocatedSeats: number;
+  /** Earliest contiguous ISO date ("YYYY-MM-DD") this over-allocation started (up to `asOf`), or null when balanced. */
+  overAllocatedSince: string | null;
   /** Positive deficit when allocatedSeats > continuingSeats (shrinking pool warning). */
   continuingDeficitSeats: number;
   /** Monthly USD per 1.0 account-equivalent seat in this pool. */

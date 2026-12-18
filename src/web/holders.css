@@ -146,11 +146,18 @@
   height: 1.05rem;
   flex: none;
 }
+.holder-alert-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
 .holder-alert-link {
   color: var(--fg);
   font-size: 0.82rem;
   font-weight: 650;
   padding: 0.3rem 0.7rem;
+  min-height: 0;
   border-radius: var(--r-s);
   background: var(--card-2);
   border: 1px solid var(--line-2);

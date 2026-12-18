@@ -263,5 +263,27 @@ describe("holders engine", () => {
     expect(wizuit.providers[0]!.segments).toEqual([
       { startDate: "2026-12-01", endDate: "2026-12-19", days: 19, seats: 1 },
     ]);
+
+    // Checking overview on Dec 22 identifies Dec 20 as the first contiguous over-allocated day.
+    const dec22Overview = computeHolderOverview({
+      holders: HOLDERS,
+      allocations,
+      supplyByProvider: summarizePoolSupply(subs, Date.parse("2026-12-22T12:00:00Z")),
+      supplyForDay: (_dayStr, dayMs) => summarizePoolSupply(subs, dayMs),
+      asOf: "2026-12-22",
+    });
+    const claudePool = dec22Overview.pools.find((p) => p.provider === "claude")!;
+    expect(claudePool.overAllocatedSeats).toBe(1);
+    expect(claudePool.overAllocatedSince).toBe("2026-12-20");
+
+    // On Dec 19 (balanced: 7 active vs 6 fixed), overAllocatedSince is null.
+    const dec19Overview = computeHolderOverview({
+      holders: HOLDERS,
+      allocations,
+      supplyByProvider: summarizePoolSupply(subs, Date.parse("2026-12-19T12:00:00Z")),
+      supplyForDay: (_dayStr, dayMs) => summarizePoolSupply(subs, dayMs),
+      asOf: "2026-12-19",
+    });
+    expect(dec19Overview.pools.find((p) => p.provider === "claude")!.overAllocatedSince).toBeNull();
   });
 });

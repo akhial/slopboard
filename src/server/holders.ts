@@ -277,14 +277,51 @@ export function buildChangeEvents(
   return opts.limit !== undefined ? events.slice(0, opts.limit) : events;
 }
 
+const OVER_ALLOCATION_LOOKBACK_DAYS = 62;
+
+/** Walks backward from `asOf` to find the earliest contiguous date where `provider` was over-allocated. */
+function findOverAllocatedSince(input: {
+  provider: string;
+  asOf: string;
+  holders: readonly HolderRow[];
+  allocations: readonly AllocationRow[];
+  supplyByProvider: ReadonlyMap<string, ProviderSupply>;
+  supplyForDay?: (dayStr: string, dayMs: number) => ReadonlyMap<string, ProviderSupply>;
+}): string {
+  const { provider, asOf, holders, allocations, supplyByProvider, supplyForDay } = input;
+  const fixedHolderIds = holders.filter((h) => !h.isRemainder).map((h) => h.id);
+  const baseMs = Date.parse(`${asOf}T00:00:00Z`);
+  let since = asOf;
+
+  for (let offset = 1; offset <= OVER_ALLOCATION_LOOKBACK_DAYS; offset++) {
+    const dayMs = baseMs - offset * 86_400_000;
+    const dayStr = new Date(dayMs).toISOString().slice(0, 10);
+    const daySupply = supplyForDay ? supplyForDay(dayStr, dayMs) : supplyByProvider;
+    const activeSeats = daySupply.get(provider)?.activeSeats ?? 0;
+    const explicit = resolveExplicitAllocationsAsOf(allocations, dayStr);
+    let allocated = 0;
+    for (const id of fixedHolderIds) {
+      allocated += explicit.get(`${id}\0${provider}`)?.seats ?? 0;
+    }
+    if (round4(allocated) > round4(activeSeats) + EPSILON) {
+      since = dayStr;
+    } else {
+      break;
+    }
+  }
+  return since;
+}
+
 /** Pure computation of the full `HolderOverview` snapshot for `asOf`. */
 export function computeHolderOverview(input: {
   holders: readonly HolderRow[];
   allocations: readonly AllocationRow[];
   supplyByProvider: ReadonlyMap<string, ProviderSupply>;
+  supplyForDay?: (dayStr: string, dayMs: number) => ReadonlyMap<string, ProviderSupply>;
   asOf: string;
   providersFilter?: readonly string[] | null;
   recentLimit?: number;
+  skipOverAllocatedSince?: boolean;
 }): HolderOverview {
   const { holders, allocations, supplyByProvider, asOf } = input;
   const filterSet = input.providersFilter ? new Set(input.providersFilter.map((p) => p.toLowerCase())) : null;
@@ -336,6 +373,17 @@ export function computeHolderOverview(input: {
     allocatedSeats = round4(allocatedSeats);
     const remainderSeats = round4(Math.max(0, activeSeats - allocatedSeats));
     const overAllocatedSeats = round4(Math.max(0, allocatedSeats - activeSeats));
+    const overAllocatedSince =
+      overAllocatedSeats > EPSILON && !input.skipOverAllocatedSince
+        ? findOverAllocatedSince({
+            provider,
+            asOf,
+            holders,
+            allocations,
+            supplyByProvider,
+            supplyForDay: input.supplyForDay,
+          })
+        : null;
     const continuingDeficitSeats = round4(Math.max(0, allocatedSeats - continuingSeats));
 
     if (remainderHolder && remainderSeats > EPSILON) {
@@ -358,6 +406,7 @@ export function computeHolderOverview(input: {
         allocatedSeats,
         remainderSeats,
         overAllocatedSeats,
+        overAllocatedSince,
         continuingDeficitSeats,
         unitMonthlyCostUsd,
         activeMonthlyCostUsd,
@@ -459,6 +508,7 @@ export function computeHolderMonthlyBilling(input: {
       asOf: dayStr,
       providersFilter: input.providersFilter,
       recentLimit: 0,
+      skipOverAllocatedSince: true,
     });
     if (snap.pools.some((p) => p.overAllocatedSeats > EPSILON)) {
       overAllocatedDays += 1;
@@ -900,14 +950,15 @@ export async function buildHolderOverview(
   const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
   const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
   const overview = computeHolderOverview({
     holders,
     allocations,
     supplyByProvider,
+    supplyForDay,
     asOf,
     providersFilter: opts.providers ?? null,
   });
-  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
   const monthlyBilling = recentBillingMonths(asOf, allocations).map((month) =>
     computeHolderMonthlyBilling({
       holders,

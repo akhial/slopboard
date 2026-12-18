@@ -140,6 +140,7 @@ test("over-allocation shows a billing alert, tab indicator, and prorated monthly
           allocatedSeats: 7,
           remainderSeats: 0,
           overAllocatedSeats: 1,
+          overAllocatedSince: "2026-12-20",
           unitMonthlyCostUsd: 200,
           activeMonthlyCostUsd: 1200,
         },
@@ -184,6 +185,7 @@ test("over-allocation shows a billing alert, tab indicator, and prorated monthly
   const adminHtml = renderToStaticMarkup(<Spending isAdmin board={overBoard} section="holders" />);
   expect(adminHtml).toContain("billing-dot");
   expect(adminHtml).toContain("Billing over-allocated · +$200/mo");
+  expect(adminHtml).toContain("since 20 Dec");
   expect(adminHtml).toContain("$6.45/day");
   expect(adminHtml).toContain("Adjust seats");
   expect(adminHtml).toContain("Monthly billing");

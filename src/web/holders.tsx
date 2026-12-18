@@ -139,7 +139,15 @@ function PoolSummary({ pool, remainder }: { pool: HolderPoolBalance; remainder: 
   );
 }
 
-function BillingAlert({ overview, settingsHref }: { overview: HolderOverview; settingsHref?: string }) {
+function BillingAlert({
+  overview,
+  settingsHref,
+  onBackdate,
+}: {
+  overview: HolderOverview;
+  settingsHref?: string;
+  onBackdate?: (provider: string, date: string) => void;
+}) {
   const over = overview.pools.filter((p) => p.overAllocatedSeats > 0);
   if (!over.length) return null;
   const excessUsd = round2(over.reduce((sum, p) => sum + p.overAllocatedSeats * p.unitMonthlyCostUsd, 0));
@@ -153,20 +161,38 @@ function BillingAlert({ overview, settingsHref }: { overview: HolderOverview; se
           <Icon name="alert" />
           Billing over-allocated · +{dollars(excessUsd)}/mo
         </b>
-        {settingsHref && (
-          <a className="holder-alert-link" href={settingsHref} onClick={go}>
-            Adjust seats
-          </a>
+        {onBackdate ? (
+          <span className="holder-alert-actions">
+            {over.map((p) => {
+              const date = p.overAllocatedSince ?? overview.asOf;
+              return (
+                <button
+                  key={p.provider}
+                  type="button"
+                  className="holder-alert-link"
+                  onClick={() => onBackdate(p.provider, date)}
+                >
+                  Backdate {providerLabel(p.provider)} to {dayLabel(date, false)}
+                </button>
+              );
+            })}
+          </span>
+        ) : (
+          settingsHref && (
+            <a className="holder-alert-link" href={settingsHref} onClick={go}>
+              Adjust seats
+            </a>
+          )
         )}
       </div>
       <p>
         Fixed holder bills ({dollars(overview.allocatedMonthlyCostUsd)}/mo) exceed active pool cost (
         {dollars(overview.totalMonthlyCostUsd)}/mo) by {dollars(excessUsd)}/mo ({dollars(excessPerDay)}/day):{" "}
         {over
-          .map(
-            (p) =>
-              `${providerLabel(p.provider)} ${seats(p.allocatedSeats)} fixed vs ${seatLabel(p.activeSeats)} active (over by ${seats(p.overAllocatedSeats)})`,
-          )
+          .map((p) => {
+            const since = p.overAllocatedSince ? ` · since ${dayLabel(p.overAllocatedSince, false)}` : "";
+            return `${providerLabel(p.provider)} ${seats(p.allocatedSeats)} fixed vs ${seatLabel(p.activeSeats)} active (over by ${seats(p.overAllocatedSeats)}${since})`;
+          })
           .join(" · ")}
         . Lower a holder’s seats with an effective date to prorate their monthly bill.
       </p>
@@ -340,7 +366,15 @@ function HolderRow({
   );
 }
 
-export function PoolOverview({ overview, settingsHref }: { overview: HolderOverview; settingsHref?: string }) {
+export function PoolOverview({
+  overview,
+  settingsHref,
+  onBackdate,
+}: {
+  overview: HolderOverview;
+  settingsHref?: string;
+  onBackdate?: (provider: string, date: string) => void;
+}) {
   const { pools, holders } = overview;
   const unbalanced = pools.some(
     (p) => p.overAllocatedSeats > 0 || (!overview.remainderHolderName && p.remainderSeats > 0),
@@ -370,7 +404,7 @@ export function PoolOverview({ overview, settingsHref }: { overview: HolderOverv
           </div>
         )}
       </div>
-      <BillingAlert overview={overview} settingsHref={settingsHref} />
+      <BillingAlert overview={overview} settingsHref={settingsHref} onBackdate={onBackdate} />
       <Cancellations pools={pools} />
     </>
   );
