@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   type AdminCancelSubscriptionResult,
+  type AdminPaymentCard,
   type AdminSubscription,
   type AdminSyncSubscriptionsResult,
   canUncancel,
@@ -9,6 +10,8 @@ import { adminRequest, errorText } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
 import { dayLabel } from "./format.ts";
+import { PaymentCard, paymentCardBrandLabel, paymentCardChipLabel, paymentCardOptionLabel } from "./payment-cards.tsx";
+import { compareProviders, PaymentCardsPanel } from "./settings-cards.tsx";
 import { field, Provider, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
 
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
@@ -26,23 +29,40 @@ function statusOf({ ignored, endsAt, cancelledAt }: AdminSubscription) {
 export function Subscriptions({
   subscriptions,
   providers,
+  paymentCards,
   save,
 }: {
   subscriptions: AdminSubscription[];
   providers: string[];
+  paymentCards: AdminPaymentCard[];
   save: Save;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [adding, setAdding] = useState(false);
+  const [cardFilter, setCardFilter] = useState("");
+  const cardsById = new Map(paymentCards.map((c) => [c.id, c]));
+  const effectiveCardFilter = cardFilter === "none" || cardsById.has(cardFilter) ? cardFilter : "";
   const search = query.trim().toLowerCase();
-  const matches = subscriptions.filter(
-    (sub) =>
-      (!status || statusOf(sub) === status) &&
-      (!search ||
-        [sub.source, providerLabel(sub.provider), sub.plan].some((value) => value?.toLowerCase().includes(search))),
-  );
-  const groups = Map.groupBy(matches, (sub) => sub.provider);
+
+  const matches = subscriptions.filter((sub) => {
+    const card = sub.paymentCardId ? (cardsById.get(sub.paymentCardId) ?? null) : null;
+    if (status && statusOf(sub) !== status) return false;
+    if (effectiveCardFilter === "none" && card !== null) return false;
+    if (effectiveCardFilter && effectiveCardFilter !== "none" && card?.id !== effectiveCardFilter) return false;
+    if (!search) return true;
+    return [
+      sub.source,
+      providerLabel(sub.provider),
+      sub.plan,
+      card ? paymentCardBrandLabel(card.brand) : null,
+      card?.label ?? null,
+      card?.last4 ?? null,
+    ].some((value) => value?.toLowerCase().includes(search));
+  });
+
+  const groups = [...Map.groupBy(matches, (sub) => sub.provider).entries()].sort(([a], [b]) => compareProviders(a, b));
+
   const sync = () =>
     save(async () => {
       const result = await adminRequest<AdminSyncSubscriptionsResult>("/subscriptions/sync", "POST");
@@ -55,6 +75,7 @@ export function Subscriptions({
         ...result.errors,
       ].join(" · ");
     });
+
   return (
     <>
       <div className="settings-section">
@@ -75,32 +96,6 @@ export function Subscriptions({
           </div>
         </div>
         <p>Change renewals with your provider first.</p>
-        {subscriptions.length > 0 && (
-          <div className="subscription-filter">
-            <label>
-              <Icon name="search" />
-              <input
-                type="search"
-                name="search"
-                placeholder="Search"
-                aria-label="Find an account"
-                value={query}
-                onChange={(event) => setQuery(event.currentTarget.value)}
-              />
-            </label>
-            <SettingsSelect
-              name="status"
-              aria-label="Subscription status"
-              value={status}
-              onChange={(event) => setStatus(event.currentTarget.value)}
-            >
-              <option value="">All statuses</option>
-              {["Active", "Cancelling", "Lapsed", "Ignored"].map((name) => (
-                <option key={name}>{name}</option>
-              ))}
-            </SettingsSelect>
-          </div>
-        )}
       </div>
       {adding && (
         <AddSubscriptionDialog
@@ -111,16 +106,66 @@ export function Subscriptions({
           onAdded={() => {
             setQuery("");
             setStatus("");
+            setCardFilter("");
             setAdding(false);
           }}
         />
       )}
-      {!groups.size && (
+      <PaymentCardsPanel
+        cards={paymentCards}
+        subscriptions={subscriptions}
+        selectedCard={effectiveCardFilter}
+        onSelectCard={setCardFilter}
+        save={save}
+      />
+      {subscriptions.length > 0 && (
+        <div className="subscription-filter" data-has-cards={paymentCards.length > 0 || undefined}>
+          <label>
+            <Icon name="search" />
+            <input
+              type="search"
+              name="search"
+              placeholder="Search"
+              aria-label="Find an account"
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+          </label>
+          <SettingsSelect
+            name="status"
+            aria-label="Subscription status"
+            value={status}
+            onChange={(event) => setStatus(event.currentTarget.value)}
+          >
+            <option value="">All statuses</option>
+            {["Active", "Cancelling", "Lapsed", "Ignored"].map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </SettingsSelect>
+          {paymentCards.length > 0 && (
+            <SettingsSelect
+              name="cardFilter"
+              aria-label="Payment card filter"
+              value={effectiveCardFilter}
+              onChange={(event) => setCardFilter(event.currentTarget.value)}
+            >
+              <option value="">All cards</option>
+              {paymentCards.map((card) => (
+                <option key={card.id} value={card.id}>
+                  {paymentCardOptionLabel(card)}
+                </option>
+              ))}
+              <option value="none">No card</option>
+            </SettingsSelect>
+          )}
+        </div>
+      )}
+      {!groups.length && (
         <p className="panel" role="status">
           {subscriptions.length ? "No accounts match these filters." : "No subscription accounts found."}
         </p>
       )}
-      {Array.from(groups, ([provider, accounts]) => (
+      {groups.map(([provider, accounts]) => (
         <section className="panel settings-list" key={provider}>
           <h3>
             <Provider id={provider} />
@@ -128,7 +173,13 @@ export function Subscriptions({
           </h3>
           <ul>
             {accounts.map((sub) => (
-              <Account key={sub.source} sub={sub} save={save} />
+              <Account
+                key={sub.source}
+                sub={sub}
+                card={sub.paymentCardId ? (cardsById.get(sub.paymentCardId) ?? null) : null}
+                paymentCards={paymentCards}
+                save={save}
+              />
             ))}
           </ul>
         </section>
@@ -317,7 +368,17 @@ function localTime(iso: string) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
+function Account({
+  sub,
+  card,
+  paymentCards,
+  save,
+}: {
+  sub: AdminSubscription;
+  card: AdminPaymentCard | null;
+  paymentCards: AdminPaymentCard[];
+  save: Save;
+}) {
   const [editing, setEditing] = useState(false);
   const { provider, source, currentCycle, cancelledAt, endsAt, ignored, billingDay, monthlyCostUsd } = sub;
   const account = { provider, source };
@@ -345,6 +406,14 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
       return result.proxyError ? `${message} Proxy sync failed. ${result.proxyError}` : message;
     });
 
+  const assignCard = (nextCardId: string) =>
+    save(async () => {
+      const paymentCardId = nextCardId || null;
+      await adminRequest("/subscriptions/card", "POST", { ...account, paymentCardId });
+      const chosen = paymentCardId ? paymentCards.find((c) => c.id === paymentCardId) : null;
+      return chosen ? `Set ${source} to ${paymentCardOptionLabel(chosen)}.` : `Cleared payment card for ${source}.`;
+    });
+
   const edit = submit((data) =>
     save(async () => {
       // The API exposes effective values, including inferred prices and days.
@@ -367,15 +436,31 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
       summary={
         <span className="subscription-overview">
           <bdi>{source}</bdi>
-          <span className="subscription-cost">
-            {monthlyCostUsd === null ? (
-              "Unpriced"
+          <span className="subscription-aside">
+            {card ? (
+              <span className="subscription-card-chip" title={paymentCardOptionLabel(card)}>
+                <span className="payment-card-thumb">
+                  <PaymentCard brand={card.brand} compact />
+                </span>
+                <span>{paymentCardChipLabel(card)}</span>
+              </span>
             ) : (
-              <>
-                {dollars(monthlyCostUsd)}
-                <small>/mo</small>
-              </>
+              paymentCards.length > 0 && (
+                <span className="subscription-card-chip" data-empty="">
+                  No card
+                </span>
+              )
             )}
+            <span className="subscription-cost">
+              {monthlyCostUsd === null ? (
+                "Unpriced"
+              ) : (
+                <>
+                  {dollars(monthlyCostUsd)}
+                  <small>/mo</small>
+                </>
+              )}
+            </span>
           </span>
           <span className="subscription-meta">
             <span className="settings-pill" data-status={status.toLowerCase()}>
@@ -413,6 +498,33 @@ function Account({ sub, save }: { sub: AdminSubscription; save: Save }) {
         )}
         {sub.note && <p>{sub.note}</p>}
       </div>
+      {paymentCards.length > 0 && (
+        <div className="subscription-card-picker">
+          <span className="subscription-card-picker-label">
+            {card ? (
+              <span className="payment-card-thumb">
+                <PaymentCard brand={card.brand} compact />
+              </span>
+            ) : (
+              <Icon name="card" />
+            )}
+            Payment card
+          </span>
+          <SettingsSelect
+            name="paymentCardId"
+            aria-label={`Payment card for ${source}`}
+            value={card?.id ?? ""}
+            onChange={(event) => void assignCard(event.currentTarget.value)}
+          >
+            <option value="">No card</option>
+            {paymentCards.map((option) => (
+              <option key={option.id} value={option.id}>
+                {paymentCardOptionLabel(option)}
+              </option>
+            ))}
+          </SettingsSelect>
+        </div>
+      )}
       <div className="settings-actions">
         {!locked && (
           <button type="button" onClick={() => cancel(!cancelledAt)}>

@@ -133,6 +133,9 @@ body:has(.settings-dialog[open]) {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 0.65rem;
 }
+.subscription-filter[data-has-cards] {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
 .subscription-filter label {
   position: relative;
 }
@@ -159,11 +162,18 @@ body:has(.settings-dialog[open]) {
   gap: 0.4rem 1rem;
   align-items: center;
 }
-.subscription-cost {
+.subscription-aside {
   grid-column: 2;
   grid-row: 1 / 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+.subscription-cost {
   font-weight: 650;
   font-size: 1rem;
+  white-space: nowrap;
 }
 .subscription-cost small {
   font-weight: 480;
@@ -389,14 +399,24 @@ body:has(.settings-dialog[open]) {
     gap: 0.5rem;
     grid-template-columns: minmax(0, 1fr) minmax(7.6rem, auto);
   }
+  .subscription-filter[data-has-cards] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .subscription-filter[data-has-cards] > label {
+    grid-column: 1 / -1;
+  }
   .subscription-overview {
     gap: 0.45rem;
   }
   .subscription-overview bdi {
     grid-column: 1 / -1;
   }
-  .subscription-cost {
+  .subscription-aside {
     grid-row: 2;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.55rem;
+  }
+  .subscription-cost {
     font-size: 0.9rem;
   }
   .subscription-meta {

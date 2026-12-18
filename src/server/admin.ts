@@ -16,6 +16,7 @@ import { sortAvailableProviders } from "./board.ts";
 import { type Db, num } from "./db.ts";
 import { buildHolderOverview, listHolderHistory, todayInTz } from "./holders.ts";
 import { listKeys, UsageError } from "./keys.ts";
+import { listPaymentCards } from "./payment-cards.ts";
 import type { ProxyClient } from "./proxy.ts";
 import type { SubscriptionTargets, TargetRange } from "./subscription-plan.ts";
 import { listSubscriptions } from "./subscriptions.ts";
@@ -293,7 +294,8 @@ export async function buildAdminState(
   const [
     targetInfo,
     subs,
-    noteRows,
+    subMetaRows,
+    paymentCards,
     holderOverview,
     holderHistory,
     keyListing,
@@ -303,8 +305,9 @@ export async function buildAdminState(
   ] = await Promise.all([
     loadEffectiveSubscriptionTargets(sql, envFallbackTargets),
     listSubscriptions(sql),
-    sql<{ provider: string; source: string; note: string | null }[]>`
-      select provider, source, note from subscriptions`,
+    sql<{ provider: string; source: string; note: string | null; payment_card_id: string | null }[]>`
+      select provider, source, note, payment_card_id from subscriptions`,
+    listPaymentCards(sql),
     buildHolderOverview(sql, { tz: boardTz, asOf: today }),
     listHolderHistory(sql, { limit: 100 }),
     listKeys(sql, proxy),
@@ -317,36 +320,43 @@ export async function buildAdminState(
     sql<{ provider: string }[]>`select distinct lower(provider) as provider from models`,
   ]);
 
-  const notesByAccount = new Map<string, string | null>();
-  for (const r of noteRows) {
-    notesByAccount.set(`${r.provider.toLowerCase()}\0${r.source}`, r.note ?? null);
+  const metaByAccount = new Map<string, { note: string | null; paymentCardId: string | null }>();
+  for (const r of subMetaRows) {
+    metaByAccount.set(`${r.provider.toLowerCase()}\0${r.source}`, {
+      note: r.note ?? null,
+      paymentCardId: r.payment_card_id ?? null,
+    });
   }
 
-  const subscriptions: AdminSubscription[] = subs.map((s) => ({
-    provider: s.provider,
-    source: s.source,
-    plan: s.plan,
-    configured: s.configured,
-    ignored: s.ignored,
-    cancelledAt: s.cancelledAt,
-    endsAt: s.endsAt,
-    monthlyCostUsd: s.monthlyCostUsd,
-    billingDay: s.billingDay,
-    billingDayInferred: Boolean(s.billingDayInferred),
-    note: notesByAccount.get(`${s.provider.toLowerCase()}\0${s.source}`) ?? null,
-    currentCycle: s.currentCycle
-      ? {
-          startDate: new Date(s.currentCycle.cycle.startMs).toISOString().slice(0, 10),
-          endDate: new Date(s.currentCycle.cycle.endMs).toISOString().slice(0, 10),
-          resets: s.currentCycle.resets.length,
-          costPerReset: s.currentCycle.costPerWeek,
-        }
-      : null,
-    events: s.events,
-    quotaWeeks: s.quotaWeeks,
-    subCostUsd: s.subCostUsd,
-    apiCostUsd: s.apiCostUsd,
-  }));
+  const subscriptions: AdminSubscription[] = subs.map((s) => {
+    const meta = metaByAccount.get(`${s.provider.toLowerCase()}\0${s.source}`);
+    return {
+      provider: s.provider,
+      source: s.source,
+      plan: s.plan,
+      configured: s.configured,
+      ignored: s.ignored,
+      cancelledAt: s.cancelledAt,
+      endsAt: s.endsAt,
+      monthlyCostUsd: s.monthlyCostUsd,
+      billingDay: s.billingDay,
+      billingDayInferred: Boolean(s.billingDayInferred),
+      note: meta?.note ?? null,
+      paymentCardId: meta?.paymentCardId ?? null,
+      currentCycle: s.currentCycle
+        ? {
+            startDate: new Date(s.currentCycle.cycle.startMs).toISOString().slice(0, 10),
+            endDate: new Date(s.currentCycle.cycle.endMs).toISOString().slice(0, 10),
+            resets: s.currentCycle.resets.length,
+            costPerReset: s.currentCycle.costPerWeek,
+          }
+        : null,
+      events: s.events,
+      quotaWeeks: s.quotaWeeks,
+      subCostUsd: s.subCostUsd,
+      apiCostUsd: s.apiCostUsd,
+    };
+  });
 
   const providerSet = new Set<string>(["claude", "codex", "antigravity"]);
   for (const s of subscriptions) providerSet.add(s.provider.toLowerCase());
@@ -415,6 +425,7 @@ export async function buildAdminState(
     proxyError: keyListing.proxyError,
     targets,
     subscriptions,
+    paymentCards,
     holders,
     people,
     keys,

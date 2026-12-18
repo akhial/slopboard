@@ -3,6 +3,7 @@ import type { Server } from "bun";
 import type {
   AdminAddKeyResult,
   AdminCancelSubscriptionResult,
+  AdminPaymentCard,
   AdminSession,
   AdminState,
   AdminSyncSubscriptionsResult,
@@ -15,6 +16,7 @@ import {
   verifySessionToken,
 } from "../admin.ts";
 import { startServer } from "../http.ts";
+import { normalizePaymentCardBrand, normalizePaymentCardLabel, normalizePaymentCardLast4 } from "../payment-cards.ts";
 import { ProxyClient } from "../proxy.ts";
 import { FakeProxy } from "./fake-proxy.ts";
 import index from "./fixtures/index.html";
@@ -62,6 +64,22 @@ describe("admin auth & validation unit tests", () => {
     expect(() => validateSubscriptionTargets({ claude: { min: 6, max: 5 } })).toThrow();
     expect(() => validateSubscriptionTargets({ claude: { min: 0, max: 5 } })).toThrow();
     expect(() => validateSubscriptionTargets({ "bad provider!": { min: 1, max: 2 } })).toThrow();
+  });
+
+  test("payment card validators normalize brands, last4, and labels", () => {
+    expect(normalizePaymentCardBrand(" Grey ")).toBe("grey");
+    expect(normalizePaymentCardBrand("WISE")).toBe("wise");
+    expect(() => normalizePaymentCardBrand("amex")).toThrow();
+
+    expect(normalizePaymentCardLast4(" 4242 ")).toBe("4242");
+    expect(normalizePaymentCardLast4("")).toBeNull();
+    expect(normalizePaymentCardLast4(null)).toBeNull();
+    expect(() => normalizePaymentCardLast4("42")).toThrow();
+    expect(() => normalizePaymentCardLast4("abcd")).toThrow();
+
+    expect(normalizePaymentCardLabel(" Personal ")).toBe("Personal");
+    expect(normalizePaymentCardLabel("   ")).toBeNull();
+    expect(() => normalizePaymentCardLabel("x".repeat(65))).toThrow();
   });
 });
 
@@ -427,5 +445,104 @@ describe("admin HTTP API", () => {
     });
     expect(dropped.status).toBe(200);
     expect(proxy.apiKeys).not.toContain(keyRes.key);
+  });
+
+  test("payment cards CRUD, single and bulk account assignment, and cascade-null delete", async () => {
+    // Reject invalid card inputs.
+    expect((await api("/api/admin/payment-cards", { method: "POST", body: { brand: "other" } })).status).toBe(400);
+    expect(
+      (await api("/api/admin/payment-cards", { method: "POST", body: { brand: "grey", last4: "12" } })).status,
+    ).toBe(400);
+
+    const greyRes = await api("/api/admin/payment-cards", {
+      method: "POST",
+      body: { brand: "grey", last4: "4242", label: "Team Grey" },
+    });
+    expect(greyRes.status).toBe(200);
+    const { card: grey } = (await greyRes.json()) as { ok: true; card: AdminPaymentCard };
+    expect(grey).toMatchObject({ brand: "grey", last4: "4242", label: "Team Grey" });
+
+    const wiseRes = await api("/api/admin/payment-cards", {
+      method: "POST",
+      body: { brand: "wise" },
+    });
+    expect(wiseRes.status).toBe(200);
+    const { card: wise } = (await wiseRes.json()) as { ok: true; card: AdminPaymentCard };
+    expect(wise).toMatchObject({ brand: "wise", last4: null, label: null });
+
+    // Seed an existing subscription with a historical updated_at so we verify card assignment preserves it.
+    await db.sql`
+      insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, updated_at)
+      values ('claude', 'c1@example.com', 'max20', 200, 10, '2026-01-01T00:00:00Z')`;
+
+    const assignOne = await api("/api/admin/subscriptions/card", {
+      method: "POST",
+      body: { provider: "claude", source: "c1@example.com", paymentCardId: grey.id },
+    });
+    expect(assignOne.status).toBe(200);
+
+    // Assigning a card must not advance updated_at on an existing subscription row.
+    const [afterAssignRow] = await db.sql<{ updated_at: Date; payment_card_id: string | null }[]>`
+      select updated_at, payment_card_id from subscriptions where provider = 'claude' and source = 'c1@example.com'`;
+    expect(afterAssignRow!.payment_card_id).toBe(grey.id);
+    expect(new Date(afterAssignRow!.updated_at).toISOString()).toBe("2026-01-01T00:00:00.000Z");
+
+    // Editing another field on the subscription preserves paymentCardId.
+    const editNote = await api("/api/admin/subscriptions", {
+      method: "PUT",
+      body: { provider: "claude", source: "c1@example.com", note: "kept card" },
+    });
+    expect(editNote.status).toBe(200);
+
+    // Bulk-assign accounts across providers (including moving c1 to Wise and adding codex + antigravity).
+    const bulkRes = await api(`/api/admin/payment-cards/${encodeURIComponent(wise.id)}/accounts`, {
+      method: "PUT",
+      body: {
+        accounts: [
+          { provider: "claude", source: "c1@example.com" },
+          { provider: "codex", source: "chatgpt@example.com" },
+          { provider: "antigravity", source: "ag1@example.com" },
+        ],
+      },
+    });
+    expect(bulkRes.status).toBe(200);
+    expect(await bulkRes.json()).toEqual({ ok: true, assigned: 3, unassigned: 0 });
+
+    const stateAfterBulk = (await (await api("/api/admin/state")).json()) as AdminState;
+    expect(stateAfterBulk.paymentCards.map((c) => c.id)).toEqual([grey.id, wise.id]);
+    expect(stateAfterBulk.subscriptions.find((s) => s.source === "c1@example.com")?.paymentCardId).toBe(wise.id);
+    expect(stateAfterBulk.subscriptions.find((s) => s.source === "chatgpt@example.com")?.paymentCardId).toBe(wise.id);
+    expect(stateAfterBulk.subscriptions.find((s) => s.source === "ag1@example.com")?.paymentCardId).toBe(wise.id);
+
+    // Updating bulk assignment unassigns removed accounts.
+    const bulkTrim = await api(`/api/admin/payment-cards/${encodeURIComponent(wise.id)}/accounts`, {
+      method: "PUT",
+      body: { accounts: [{ provider: "codex", source: "chatgpt@example.com" }] },
+    });
+    expect(bulkTrim.status).toBe(200);
+    expect(await bulkTrim.json()).toEqual({ ok: true, assigned: 1, unassigned: 2 });
+
+    // Edit card metadata.
+    const patchRes = await api(`/api/admin/payment-cards/${encodeURIComponent(wise.id)}`, {
+      method: "PATCH",
+      body: { last4: "8814", label: "Wise Ops" },
+    });
+    expect(patchRes.status).toBe(200);
+    expect(((await patchRes.json()) as { card: AdminPaymentCard }).card).toMatchObject({
+      id: wise.id,
+      brand: "wise",
+      last4: "8814",
+      label: "Wise Ops",
+    });
+
+    // Deleting a card unassigns linked subscriptions without deleting the subscription row.
+    const delRes = await api(`/api/admin/payment-cards/${encodeURIComponent(wise.id)}`, { method: "DELETE" });
+    expect(delRes.status).toBe(200);
+
+    const stateAfterDel = (await (await api("/api/admin/state")).json()) as AdminState;
+    expect(stateAfterDel.paymentCards.map((c) => c.id)).toEqual([grey.id]);
+    const chatgpt = stateAfterDel.subscriptions.find((s) => s.source === "chatgpt@example.com");
+    expect(chatgpt).toBeDefined();
+    expect(chatgpt?.paymentCardId).toBeNull();
   });
 });
