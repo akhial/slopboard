@@ -177,6 +177,12 @@ function Dashboard({ auth }: { auth: AdminAuth }) {
     return () => controller.abort();
   }, [refresh]);
 
+  useEffect(() => {
+    if (pending || error || !message || /fail/i.test(message)) return;
+    const timer = setTimeout(() => setMessage(null), 4500);
+    return () => clearTimeout(timer);
+  }, [pending, error, message]);
+
   const save: Save = async (action) => {
     setPending("Saving…");
     setMessage(null);
@@ -257,11 +263,14 @@ function Dashboard({ auth }: { auth: AdminAuth }) {
           ))}
         </nav>
         {(pending || message || error) && (
-          <div className="settings-feedback">
-            <div role="status">
-              {message} {pending}
+          <div className="settings-feedback" data-tone={error ? "error" : pending ? "pending" : "ok"}>
+            <span className="settings-feedback-icon" aria-hidden="true">
+              <Icon name={error ? "close" : pending ? "refresh" : "check"} />
+            </span>
+            <div className="settings-feedback-copy">
+              {(message || pending) && <div role="status">{[message, pending].filter(Boolean).join(" · ")}</div>}
+              {error && <p role="alert">{error}</p>}
             </div>
-            {error && <p role="alert">{error}</p>}
             {!pending && state && (
               <button
                 type="button"

@@ -319,6 +319,9 @@ test("sync feedback preserves partial proxy errors and recompute counts", async 
   expect(page.calls.at(-2)).toMatchObject({ path: "/api/admin/subscriptions/sync", method: "POST" });
   expect(document.body.textContent).toContain("42 events updated");
   expect(document.body.textContent).toContain("End date sync failed");
+  expect(document.querySelector(".settings-feedback")?.getAttribute("data-tone")).toBe("ok");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Dismiss message"]')!.click());
+  expect(document.querySelector(".settings-feedback")).toBeNull();
 });
 
 test("the planner counts paid-through cancellations and excludes ignored and expired accounts", async () => {
