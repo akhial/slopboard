@@ -28,6 +28,7 @@ const state: AdminState = {
       billingDay: 12,
       billingDayInferred: true,
       note: "Team account",
+      paymentCardId: null,
       currentCycle: { startDate: "2026-12-12", endDate: "2027-01-12", resets: 4, costPerReset: 50 },
       events: 2,
       quotaWeeks: 1,
@@ -35,6 +36,7 @@ const state: AdminState = {
       apiCostUsd: 1,
     },
   ],
+  paymentCards: [],
   holders: { overview: board.holders, history: board.holders?.recentChanges ?? [], today: "2026-12-16", providers },
   people: [{ id: "alice", name: "Alice", keyCount: 1, activeKeyCount: 1, events: 123, lastSeenAt: null }],
   keys: [
@@ -184,7 +186,7 @@ test("a note edit preserves inferred subscription values and direct cancellation
   await page.click("Subscriptions");
   expect(document.body.textContent).toContain("12 (inferred)");
   expect(document.body.textContent).toContain("$50.00/reset");
-  const details = document.querySelector("details")!;
+  const details = document.querySelector<HTMLDetailsElement>(".settings-row details")!;
   expect(details.open).toBeFalse();
   await act(async () => details.querySelector("summary")!.click());
   expect(details.open).toBeTrue();
@@ -464,4 +466,93 @@ test("adding a subscription opens a modal, blocks duplicates, and supports optio
     },
   });
   expect(document.querySelector("dialog.settings-dialog")).toBeNull();
+});
+
+test("payment cards can be added, filtered, assigned per account, and bulk-assigned", async () => {
+  const sub = state.subscriptions[0]!;
+  const grey = {
+    id: "grey-4242",
+    brand: "grey" as const,
+    last4: "4242",
+    label: null,
+    createdAt: "2026-12-01T00:00:00Z",
+  };
+  const wise = {
+    id: "wise-8814",
+    brand: "wise" as const,
+    last4: "8814",
+    label: "Ops",
+    createdAt: "2026-12-02T00:00:00Z",
+  };
+  await using page = await settings({
+    ...state,
+    paymentCards: [grey, wise],
+    subscriptions: [
+      { ...sub, provider: "claude", source: "claude-1@example.org", monthlyCostUsd: 200, paymentCardId: grey.id },
+      { ...sub, provider: "codex", source: "chatgpt@example.org", monthlyCostUsd: 200, paymentCardId: wise.id },
+      { ...sub, provider: "antigravity", source: "ag-1@example.org", monthlyCostUsd: 200, paymentCardId: null },
+    ],
+  });
+
+  await page.click("Subscriptions");
+  expect(document.body.textContent).toContain("Payment cards");
+  expect(document.body.textContent).toContain("1 without a card");
+  expect(document.body.textContent).toContain("Grey · 4242");
+  expect(document.body.textContent).toContain("Ops · 8814");
+
+  // Click the Grey card face to filter to Grey accounts only.
+  await act(async () =>
+    document.querySelector<HTMLButtonElement>('[aria-label="Filter by Grey · •••• 4242"]')!.click(),
+  );
+  expect(document.body.textContent).toContain("claude-1@example.org");
+  expect(document.body.textContent).not.toContain("chatgpt@example.org");
+  expect(document.body.textContent).not.toContain("ag-1@example.org");
+
+  // Clear filter and reassign ag-1 directly from its expanded row.
+  await page.click("Show all");
+  const rows = [...document.querySelectorAll<HTMLDetailsElement>(".settings-row details")];
+  const agRow = rows.find((row) => row.textContent?.includes("ag-1@example.org"))!;
+  await act(async () => agRow.querySelector("summary")!.click());
+  await act(async () => {
+    const select = agRow.querySelector<HTMLSelectElement>('select[name="paymentCardId"]')!;
+    select.value = grey.id;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/subscriptions/card",
+    method: "POST",
+    body: { provider: "antigravity", source: "ag-1@example.org", paymentCardId: grey.id },
+  });
+
+  // Bulk-assign accounts to the Grey card.
+  const greyTile = document.querySelectorAll(".payment-card-tile")[0]!;
+  await page.click("Assign accounts", greyTile);
+  const chatgptCheckbox = [...document.querySelectorAll<HTMLLabelElement>(".card-assign-item")]
+    .find((label) => label.textContent?.includes("chatgpt@example.org"))!
+    .querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => chatgptCheckbox.click());
+  await page.click("Save assignments");
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/payment-cards/grey-4242/accounts",
+    method: "PUT",
+    body: {
+      accounts: [
+        { provider: "claude", source: "claude-1@example.org" },
+        { provider: "codex", source: "chatgpt@example.org" },
+      ],
+    },
+  });
+
+  // Add a new Wise card via the Add card drawer.
+  const addDrawer = document.querySelector<HTMLDetailsElement>(".settings-add")!;
+  await act(async () => addDrawer.querySelector("summary")!.click());
+  await page.click("Wise", addDrawer);
+  page.input("last4", "9900");
+  page.input("label", "Backup");
+  await page.click("Add card", addDrawer);
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/payment-cards",
+    method: "POST",
+    body: { brand: "wise", last4: "9900", label: "Backup" },
+  });
 });

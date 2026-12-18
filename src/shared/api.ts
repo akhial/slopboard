@@ -684,6 +684,17 @@ export interface AdminTargetsState {
   providers: string[];
 }
 
+export const PAYMENT_CARD_BRANDS = ["grey", "wise"] as const;
+export type PaymentCardBrand = (typeof PAYMENT_CARD_BRANDS)[number];
+
+export interface AdminPaymentCard {
+  id: string;
+  brand: PaymentCardBrand;
+  last4: string | null;
+  label: string | null;
+  createdAt: string;
+}
+
 export interface AdminSubscription {
   provider: string;
   source: string;
@@ -696,6 +707,7 @@ export interface AdminSubscription {
   billingDay: number | null;
   billingDayInferred: boolean;
   note: string | null;
+  paymentCardId: string | null;
   currentCycle: {
     startDate: string;
     endDate: string;
@@ -741,6 +753,7 @@ export interface AdminState {
   proxyError: string | null;
   targets: AdminTargetsState;
   subscriptions: AdminSubscription[];
+  paymentCards: AdminPaymentCard[];
   holders: AdminHoldersState;
   people: AdminPerson[];
   keys: AdminKey[];

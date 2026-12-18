@@ -43,6 +43,13 @@ import {
   transferHolderAllocation,
 } from "./holders.ts";
 import { addKey, dropProxyKey, OrphanedKeyError, renamePerson, revokeKeys, UsageError } from "./keys.ts";
+import {
+  assignPaymentCardAccounts,
+  createPaymentCard,
+  deletePaymentCard,
+  setSubscriptionPaymentCard,
+  updatePaymentCard,
+} from "./payment-cards.ts";
 import { buildPersonDetail, isPersonId, PersonCache, parseMonthParam } from "./person.ts";
 import { type ProxyClient, ProxyError } from "./proxy.ts";
 import { ensureRollupsFresh } from "./rollups.ts";
@@ -502,6 +509,95 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     }
   }
 
+  async function adminSubscriptionCard(req: Request): Promise<Response> {
+    const denied = requireAdmin(req);
+    if (denied) return denied;
+    const body = await readJsonBody(req);
+    if (!body) return fail("JSON body is required", 400);
+    const provider = typeof body.provider === "string" ? body.provider.trim().toLowerCase() : "";
+    const source = typeof body.source === "string" ? body.source.trim() : "";
+    if (!provider || !source) return fail("provider and source are required", 400);
+    if (body.paymentCardId !== null && typeof body.paymentCardId !== "string") {
+      return fail("paymentCardId must be a string or null", 400);
+    }
+    try {
+      await setSubscriptionPaymentCard(deps.sql, provider, source, body.paymentCardId);
+      return json({ ok: true });
+    } catch (error) {
+      return adminErrorResponse(error, "admin subscription card");
+    }
+  }
+
+  async function adminPaymentCardCreate(req: Request): Promise<Response> {
+    const denied = requireAdmin(req);
+    if (denied) return denied;
+    const body = await readJsonBody(req);
+    if (!body) return fail("JSON body is required", 400);
+    try {
+      const card = await createPaymentCard(deps.sql, {
+        brand: body.brand,
+        last4: body.last4,
+        label: body.label,
+      });
+      return json({ ok: true, card });
+    } catch (error) {
+      return adminErrorResponse(error, "admin payment card create");
+    }
+  }
+
+  async function adminPaymentCardPatch(req: Request & { params: { id: string } }): Promise<Response> {
+    const denied = requireAdmin(req);
+    if (denied) return denied;
+    const id = decodeURIComponent(req.params.id ?? "").trim();
+    const body = await readJsonBody(req);
+    if (!id || !body) return fail("payment card id and JSON body are required", 400);
+    try {
+      const card = await updatePaymentCard(deps.sql, id, body);
+      return json({ ok: true, card });
+    } catch (error) {
+      return adminErrorResponse(error, "admin payment card update");
+    }
+  }
+
+  async function adminPaymentCardDelete(req: Request & { params: { id: string } }): Promise<Response> {
+    const denied = requireAdmin(req);
+    if (denied) return denied;
+    const id = decodeURIComponent(req.params.id ?? "").trim();
+    if (!id) return fail("payment card id is required", 400);
+    try {
+      const card = await deletePaymentCard(deps.sql, id);
+      return json({ ok: true, card });
+    } catch (error) {
+      return adminErrorResponse(error, "admin payment card delete");
+    }
+  }
+
+  async function adminPaymentCardAccountsPut(req: Request & { params: { id: string } }): Promise<Response> {
+    const denied = requireAdmin(req);
+    if (denied) return denied;
+    const id = decodeURIComponent(req.params.id ?? "").trim();
+    const body = await readJsonBody(req);
+    if (!id || !body || !Array.isArray(body.accounts)) {
+      return fail("payment card id and accounts array are required", 400);
+    }
+    try {
+      const accounts = body.accounts.map((entry) => {
+        if (!entry || typeof entry !== "object") {
+          throw new UsageError("each account must be an object with provider and source");
+        }
+        const { provider, source } = entry as { provider?: unknown; source?: unknown };
+        if (typeof provider !== "string" || typeof source !== "string") {
+          throw new UsageError("each account must have string provider and source");
+        }
+        return { provider, source };
+      });
+      const result = await assignPaymentCardAccounts(deps.sql, id, accounts);
+      return json({ ok: true, ...result });
+    } catch (error) {
+      return adminErrorResponse(error, "admin payment card accounts");
+    }
+  }
+
   async function adminHolderCreate(req: Request): Promise<Response> {
     const denied = requireAdmin(req);
     if (denied) return denied;
@@ -748,7 +844,11 @@ export function startServer(deps: ServerDeps): Server<undefined> {
       [`${ADMIN_PATH}/subscriptions`]: { PUT: adminSubscriptionUpsert, DELETE: adminSubscriptionDelete },
       [`${ADMIN_PATH}/subscriptions/cancel`]: { POST: adminSubscriptionCancel },
       [`${ADMIN_PATH}/subscriptions/ignore`]: { POST: adminSubscriptionIgnore },
+      [`${ADMIN_PATH}/subscriptions/card`]: { POST: adminSubscriptionCard },
       [`${ADMIN_PATH}/subscriptions/sync`]: { POST: adminSubscriptionSync },
+      [`${ADMIN_PATH}/payment-cards`]: { POST: adminPaymentCardCreate },
+      [`${ADMIN_PATH}/payment-cards/:id`]: { PATCH: adminPaymentCardPatch, DELETE: adminPaymentCardDelete },
+      [`${ADMIN_PATH}/payment-cards/:id/accounts`]: { PUT: adminPaymentCardAccountsPut },
       [`${ADMIN_PATH}/holders`]: { POST: adminHolderCreate },
       [`${ADMIN_PATH}/holders/remainder`]: { POST: adminHolderRemainder },
       [`${ADMIN_PATH}/holders/allocations`]: { POST: adminHolderSetAllocation },

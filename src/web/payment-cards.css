@@ -1,0 +1,103 @@
+.pay-card {
+  position: relative;
+  width: 100%;
+  max-width: 350px;
+  aspect-ratio: 85.6 / 53.98;
+  container-type: inline-size;
+  /* ISO/IEC 7810 ID-1: 3.18mm corner radius on 85.60mm x 53.98mm. */
+  border-radius: 3.715% / 5.891%;
+  overflow: hidden;
+  isolation: isolate;
+  user-select: none;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+}
+
+.pay-card-grey {
+  background: #101522;
+}
+
+.pay-card-wise {
+  background: #00b9ff;
+}
+
+.pay-card-compact {
+  max-width: none;
+  border-radius: 3.715% / 5.891%;
+}
+
+.pay-card-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+
+.pay-card-content {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 7.2cqw 6.5cqw 6.2cqw;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #fff;
+}
+
+.pay-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4cqw;
+}
+
+.pay-card-grey-logo {
+  width: 28.9cqw;
+  height: auto;
+  display: block;
+}
+
+.pay-card-visa-platinum {
+  width: 23.7cqw;
+  height: auto;
+  display: block;
+}
+
+.pay-card .pay-card-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.4cqw;
+  margin: auto 0 0;
+  font-size: 5.4cqw;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.pay-card-wise .pay-card-number {
+  text-shadow: 0 1px 6px rgb(0 18 46 / 0.55);
+}
+
+.pay-card-wise .pay-card-dots i {
+  box-shadow: 0 1px 4px rgb(0 18 46 / 0.45);
+}
+
+.pay-card-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.25cqw;
+}
+
+.pay-card-dots i {
+  width: 1.6cqw;
+  height: 1.6cqw;
+  border-radius: 50%;
+  background: currentColor;
+  display: block;
+}
