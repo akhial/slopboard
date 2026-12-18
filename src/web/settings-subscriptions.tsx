@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type AdminCancelSubscriptionResult,
   type AdminSubscription,
   type AdminSyncSubscriptionsResult,
   canUncancel,
 } from "../shared/api.ts";
-import { adminRequest } from "./admin.ts";
+import { adminRequest, errorText } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
 import { dayLabel } from "./format.ts";
@@ -23,9 +23,18 @@ function statusOf({ ignored, endsAt, cancelledAt }: AdminSubscription) {
   return cancelledAt ? "Cancelling" : "Active";
 }
 
-export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSubscription[]; save: Save }) {
+export function Subscriptions({
+  subscriptions,
+  providers,
+  save,
+}: {
+  subscriptions: AdminSubscription[];
+  providers: string[];
+  save: Save;
+}) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [adding, setAdding] = useState(false);
   const search = query.trim().toLowerCase();
   const matches = subscriptions.filter(
     (sub) =>
@@ -53,12 +62,17 @@ export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSub
           <h2>
             Subscriptions <span className="settings-count">{subscriptions.length}</span>
           </h2>
-          <button type="button" className="btn" onClick={sync} aria-label="Sync quota & recompute">
-            <Icon name="refresh" />{" "}
-            <span>
-              Sync quota<span className="sync-label"> &amp; recompute</span>
-            </span>
-          </button>
+          <div className="settings-actions">
+            <button type="button" aria-haspopup="dialog" onClick={() => setAdding(true)}>
+              <Icon name="plus" /> Add subscription
+            </button>
+            <button type="button" className="btn" onClick={sync} aria-label="Sync quota & recompute">
+              <Icon name="refresh" />{" "}
+              <span>
+                Sync quota<span className="sync-label"> &amp; recompute</span>
+              </span>
+            </button>
+          </div>
         </div>
         <p>Change renewals with your provider first.</p>
         {subscriptions.length > 0 && (
@@ -88,6 +102,19 @@ export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSub
           </div>
         )}
       </div>
+      {adding && (
+        <AddSubscriptionDialog
+          providers={providers}
+          subscriptions={subscriptions}
+          save={save}
+          onClose={() => setAdding(false)}
+          onAdded={() => {
+            setQuery("");
+            setStatus("");
+            setAdding(false);
+          }}
+        />
+      )}
       {!groups.size && (
         <p className="panel" role="status">
           {subscriptions.length ? "No accounts match these filters." : "No subscription accounts found."}
@@ -107,6 +134,181 @@ export function Subscriptions({ subscriptions, save }: { subscriptions: AdminSub
         </section>
       ))}
     </>
+  );
+}
+
+function AddSubscriptionDialog({
+  providers,
+  subscriptions,
+  save,
+  onClose,
+  onAdded,
+}: {
+  providers: string[];
+  subscriptions: AdminSubscription[];
+  save: Save;
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const providerOptions = providers.length ? providers : ["claude", "codex", "antigravity"];
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    }
+    dialog.querySelector<HTMLInputElement>('input[name="source"]')?.focus();
+  }, []);
+
+  const close = () => {
+    if (submitting) return;
+    if (dialogRef.current?.open) dialogRef.current.close();
+    onClose();
+  };
+
+  const add = submit(async (data) => {
+    const provider = field(data, "provider").toLowerCase();
+    const source = field(data, "source");
+    if (!provider || !source) {
+      setError("Choose a provider and enter an account identifier.");
+      return;
+    }
+    if (subscriptions.some((sub) => sub.provider.toLowerCase() === provider && sub.source === source)) {
+      setError(`${source} already exists for ${providerLabel(provider)}. Edit it in the list below.`);
+      return;
+    }
+    const payload: Record<string, string | number> = { provider, source };
+    const costRaw = field(data, "monthlyCostUsd");
+    if (costRaw) {
+      const cost = Number(costRaw);
+      if (!Number.isFinite(cost) || cost < 0) {
+        setError("Monthly cost must be a non-negative number.");
+        return;
+      }
+      payload.monthlyCostUsd = cost;
+    }
+    const dayRaw = field(data, "billingDay");
+    if (dayRaw) {
+      const day = Number(dayRaw);
+      if (!Number.isInteger(day) || day < 1 || day > 31) {
+        setError("Billing day must be a whole number between 1 and 31.");
+        return;
+      }
+      payload.billingDay = day;
+    }
+    const plan = field(data, "plan");
+    if (plan) payload.plan = plan;
+    const note = field(data, "note");
+    if (note) payload.note = note;
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const result = await adminRequest<{ proxyError?: string | null }>("/subscriptions", "PUT", payload);
+      await save(async () => {
+        const message = `Added ${source} (${providerLabel(provider)}).`;
+        return result.proxyError ? `${message} Proxy sync failed. ${result.proxyError}` : message;
+      });
+      if (dialogRef.current?.open) dialogRef.current.close();
+      onAdded();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSubmitting(false);
+    }
+  });
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="settings-dialog"
+      aria-labelledby="add-subscription-title"
+      onCancel={(event) => {
+        if (submitting) event.preventDefault();
+      }}
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) close();
+      }}
+    >
+      <form className="subscription-add" onSubmit={add} aria-label="Add subscription">
+        <div className="settings-line">
+          <h2 id="add-subscription-title">
+            <Icon name="plus" /> Add subscription
+          </h2>
+          <button
+            type="button"
+            className="settings-dialog-close"
+            aria-label="Close dialog"
+            disabled={submitting}
+            onClick={close}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+        <fieldset className="settings-fields" disabled={submitting}>
+          <label className="subscription-provider" htmlFor="sub-provider">
+            Provider
+            <SettingsSelect id="sub-provider" name="provider" required>
+              {providerOptions.map((id) => (
+                <option key={id} value={id}>
+                  {providerLabel(id)}
+                </option>
+              ))}
+            </SettingsSelect>
+          </label>
+          <label className="subscription-account">
+            Account
+            <input
+              name="source"
+              required
+              pattern=".*\S.*"
+              placeholder="account@example.com"
+              autoCapitalize="none"
+              spellCheck={false}
+              onInput={() => setError(null)}
+            />
+          </label>
+          <label>
+            Monthly cost (USD)
+            <input type="number" name="monthlyCostUsd" min="0" step="any" inputMode="decimal" placeholder="200" />
+          </label>
+          <label>
+            Billing day
+            <input type="number" name="billingDay" min="1" max="31" inputMode="numeric" placeholder="1–31" />
+          </label>
+          <label className="subscription-plan">
+            Plan (optional)
+            <input name="plan" placeholder="max20, ultra, pro" />
+          </label>
+          <label className="subscription-note">
+            Note (optional)
+            <input name="note" placeholder="Optional note" />
+          </label>
+        </fieldset>
+        {error && (
+          <p className="settings-dialog-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="settings-actions">
+          <button type="submit" className="btn" disabled={submitting}>
+            <Icon name="plus" /> {submitting ? "Adding…" : "Add subscription"}
+          </button>
+          <button type="button" disabled={submitting} onClick={close}>
+            Cancel
+          </button>
+          <small>
+            Leave cost blank to use the plan default price. Planner scheduling starts after the first quota sync.
+          </small>
+        </div>
+      </form>
+    </dialog>
   );
 }
 
