@@ -124,3 +124,75 @@ test("a holder without pools still has a readable row and note", () => {
   expect(html).not.toContain("NaN");
   expect(html).not.toContain("Recent swaps");
 });
+
+test("over-allocation shows a billing alert, tab indicator, and prorated monthly billing with discounts", () => {
+  const board = mockBoard("7d");
+  const holders = board.holders!;
+  const overBoard = {
+    ...board,
+    holders: {
+      ...holders,
+      allocatedMonthlyCostUsd: 1600,
+      pools: [
+        {
+          ...holders.pools[0]!,
+          activeSeats: 6,
+          allocatedSeats: 7,
+          remainderSeats: 0,
+          overAllocatedSeats: 1,
+          unitMonthlyCostUsd: 200,
+          activeMonthlyCostUsd: 1200,
+        },
+        holders.pools[1]!,
+      ],
+      monthlyBilling: [
+        {
+          month: "2026-12",
+          days: 31,
+          overAllocatedDays: 2,
+          totalProratedCostUsd: 1387.1,
+          holders: [
+            {
+              holderId: "memo",
+              holderName: "Memo",
+              isRemainder: false,
+              avgTotalSeats: 3.9355,
+              proratedCostUsd: 787.1,
+              endCostUsd: 800,
+              deltaUsd: -12.9,
+              providers: [
+                {
+                  provider: "claude",
+                  avgSeats: 3.9355,
+                  endSeats: 4,
+                  proratedCostUsd: 787.1,
+                  endCostUsd: 800,
+                  segments: [
+                    { startDate: "2026-12-01", endDate: "2026-12-17", days: 17, seats: 4 },
+                    { startDate: "2026-12-18", endDate: "2026-12-19", days: 2, seats: 3 },
+                    { startDate: "2026-12-20", endDate: "2026-12-31", days: 12, seats: 4 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const adminHtml = renderToStaticMarkup(<Spending isAdmin board={overBoard} section="holders" />);
+  expect(adminHtml).toContain("billing-dot");
+  expect(adminHtml).toContain("Billing over-allocated · +$200/mo");
+  expect(adminHtml).toContain("$6.45/day");
+  expect(adminHtml).toContain("Adjust seats");
+  expect(adminHtml).toContain("Monthly billing");
+  expect(adminHtml).toContain("2 days over-allocated");
+  expect(adminHtml).toContain("$787.10");
+  expect(adminHtml).toContain("−$12.90");
+  expect(adminHtml).toContain("1–17 Dec (4) · 18–19 Dec (3) · 20–31 Dec (4)");
+
+  const publicHtml = renderToStaticMarkup(<Spending isAdmin={false} board={overBoard} section="holders" />);
+  expect(publicHtml).toContain("Billing over-allocated · +$200/mo");
+  expect(publicHtml).not.toContain("Adjust seats");
+});

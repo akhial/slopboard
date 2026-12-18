@@ -1684,6 +1684,40 @@ export function mockBoard(
       note: "Split 4 ways",
     },
   ].filter((c) => !activeProviders || activeProviders.includes(c.provider));
+  const currentMonth = isoDay(0).slice(0, 7);
+  const currentYear = Number(currentMonth.slice(0, 4));
+  const currentMonthNum = Number(currentMonth.slice(5, 7));
+  const monthDays = new Date(Date.UTC(currentYear, currentMonthNum, 0)).getUTCDate();
+  const mPad = (n: number) => String(n).padStart(2, "0");
+  const monthStart = `${currentMonth}-01`;
+  const monthEnd = `${currentMonth}-${mPad(monthDays)}`;
+  const mockMonthlyBilling = [
+    {
+      month: currentMonth,
+      days: monthDays,
+      overAllocatedDays: 0,
+      totalProratedCostUsd: mockHoldersList.reduce((s, h) => s + h.monthlyCostUsd, 0),
+      holders: mockHoldersList
+        .filter((h) => h.monthlyCostUsd > 0)
+        .map((h) => ({
+          holderId: h.id,
+          holderName: h.name,
+          isRemainder: h.isRemainder,
+          avgTotalSeats: h.totalSeats,
+          proratedCostUsd: h.monthlyCostUsd,
+          endCostUsd: h.monthlyCostUsd,
+          deltaUsd: 0,
+          providers: h.providers.map((p) => ({
+            provider: p.provider,
+            avgSeats: p.seats,
+            endSeats: p.seats,
+            proratedCostUsd: p.monthlyCostUsd,
+            endCostUsd: p.monthlyCostUsd,
+            segments: [{ startDate: monthStart, endDate: monthEnd, days: monthDays, seats: p.seats }],
+          })),
+        })),
+    },
+  ];
   const holders =
     mockHolderPools.length > 0
       ? {
@@ -1694,6 +1728,7 @@ export function mockBoard(
           pools: mockHolderPools,
           holders: mockHoldersList,
           recentChanges: mockChanges,
+          monthlyBilling: mockMonthlyBilling,
         }
       : null;
 

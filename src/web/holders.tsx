@@ -1,9 +1,15 @@
 import type { CSSProperties } from "react";
 import { useState } from "react";
-import type { HolderOverview, HolderPoolBalance, HolderSummary } from "../shared/api.ts";
+import type {
+  HolderMonthlyBilling,
+  HolderOverview,
+  HolderPoolBalance,
+  HolderSeatSegment,
+  HolderSummary,
+} from "../shared/api.ts";
 import { Icon } from "./art.tsx";
-import { providerLabel } from "./data.ts";
-import { dayLabel, pct } from "./format.ts";
+import { go, hrefFor, providerLabel } from "./data.ts";
+import { dayLabel, monthLabel, pct } from "./format.ts";
 import memo from "./holder-icons/memo.svg";
 import speedTransfer from "./holder-icons/speed-transfer.svg";
 import taalimup from "./holder-icons/taalimup.webp";
@@ -18,6 +24,19 @@ const dollars = new Intl.NumberFormat("en-US", {
 
 function seatLabel(value: number) {
   return `${seats(value)} ${value === 1 ? "seat" : "seats"}`;
+}
+
+function round2(value: number) {
+  return Math.round(value * 100) / 100;
+}
+
+function segmentRange(segment: HolderSeatSegment) {
+  const startDay = Number(segment.startDate.slice(8, 10));
+  const endDay = Number(segment.endDate.slice(8, 10));
+  const endLabel = dayLabel(segment.endDate, false);
+  if (startDay === endDay) return endLabel;
+  const monthShort = endLabel.replace(/^\d+\s+/, "");
+  return `${startDay}–${endDay} ${monthShort}`;
 }
 
 const CLAUDE_RAY_ANGLES = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
@@ -115,6 +134,41 @@ function PoolSummary({ pool, remainder }: { pool: HolderPoolBalance; remainder: 
         {pool.remainderSeats > 0 && !remainder && (
           <b className="holder-warning"> · {seats(pool.remainderSeats)} unassigned</b>
         )}
+      </p>
+    </div>
+  );
+}
+
+function BillingAlert({ overview, settingsHref }: { overview: HolderOverview; settingsHref?: string }) {
+  const over = overview.pools.filter((p) => p.overAllocatedSeats > 0);
+  if (!over.length) return null;
+  const excessUsd = round2(over.reduce((sum, p) => sum + p.overAllocatedSeats * p.unitMonthlyCostUsd, 0));
+  const daysInMonth = overview.monthlyBilling?.[0]?.days ?? 30;
+  const excessPerDay = round2(excessUsd / daysInMonth);
+
+  return (
+    <div className="holder-alert" role="alert">
+      <div className="holder-alert-head">
+        <b>
+          <Icon name="alert" />
+          Billing over-allocated · +{dollars(excessUsd)}/mo
+        </b>
+        {settingsHref && (
+          <a className="holder-alert-link" href={settingsHref} onClick={go}>
+            Adjust seats
+          </a>
+        )}
+      </div>
+      <p>
+        Fixed holder bills ({dollars(overview.allocatedMonthlyCostUsd)}/mo) exceed active pool cost (
+        {dollars(overview.totalMonthlyCostUsd)}/mo) by {dollars(excessUsd)}/mo ({dollars(excessPerDay)}/day):{" "}
+        {over
+          .map(
+            (p) =>
+              `${providerLabel(p.provider)} ${seats(p.allocatedSeats)} fixed vs ${seatLabel(p.activeSeats)} active (over by ${seats(p.overAllocatedSeats)})`,
+          )
+          .join(" · ")}
+        . Lower a holder’s seats with an effective date to prorate their monthly bill.
       </p>
     </div>
   );
@@ -286,7 +340,7 @@ function HolderRow({
   );
 }
 
-export function PoolOverview({ overview }: { overview: HolderOverview }) {
+export function PoolOverview({ overview, settingsHref }: { overview: HolderOverview; settingsHref?: string }) {
   const { pools, holders } = overview;
   const unbalanced = pools.some(
     (p) => p.overAllocatedSeats > 0 || (!overview.remainderHolderName && p.remainderSeats > 0),
@@ -316,24 +370,126 @@ export function PoolOverview({ overview }: { overview: HolderOverview }) {
           </div>
         )}
       </div>
+      <BillingAlert overview={overview} settingsHref={settingsHref} />
       <Cancellations pools={pools} />
     </>
   );
 }
 
-export function HoldersLedger({ overview }: { overview: HolderOverview }) {
+function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
+  const [selectedMonth, setSelectedMonth] = useState(months[0]?.month ?? "");
+  const billing = months.find((m) => m.month === selectedMonth) ?? months[0];
+  if (!billing?.holders.length) return null;
+
+  return (
+    <section className="holder-billing" aria-label="Monthly prorated billing">
+      <div className="holder-billing-head">
+        <div>
+          <h3>
+            <Icon name="wallet" />
+            Monthly billing
+          </h3>
+          <small>
+            Prorated across {billing.days} days
+            {billing.overAllocatedDays > 0 && (
+              <span className="holder-over-pill">
+                {billing.overAllocatedDays} {billing.overAllocatedDays === 1 ? "day" : "days"} over-allocated
+              </span>
+            )}
+          </small>
+        </div>
+        <div className="holder-billing-controls">
+          {months.length > 1 ? (
+            <label className="sp-select holder-month-select">
+              <span className="sr-only">Billing month</span>
+              <select
+                aria-label="Billing month"
+                value={billing.month}
+                onChange={(e) => setSelectedMonth(e.currentTarget.value)}
+              >
+                {months.map((m) => (
+                  <option key={m.month} value={m.month}>
+                    {monthLabel(m.month)}
+                  </option>
+                ))}
+              </select>
+              <Icon name="chevron" />
+            </label>
+          ) : (
+            <span className="holder-month-label">{monthLabel(billing.month)}</span>
+          )}
+          <strong title="Total prorated monthly billing">{dollars(billing.totalProratedCostUsd)}</strong>
+        </div>
+      </div>
+      <ul className="holder-billing-rows">
+        {billing.holders.map((entry) => {
+          const hasDelta = Math.abs(entry.deltaUsd) >= 0.01;
+          const sign = entry.deltaUsd < 0 ? "down" : "up";
+          const deltaLabel =
+            entry.deltaUsd < 0 ? `−${dollars(Math.abs(entry.deltaUsd))}` : `+${dollars(entry.deltaUsd)}`;
+          return (
+            <li key={entry.holderId} className="holder-billing-row">
+              <span className="holder-billing-name">
+                <b>{entry.holderName}</b>
+                <small>
+                  {seatLabel(round2(entry.avgTotalSeats))} avg
+                  {entry.isRemainder && " · Remainder"}
+                </small>
+              </span>
+              <div className="holder-billing-periods">
+                {entry.providers.map((p) => {
+                  const fullMonth = p.segments.length === 1 && p.segments[0]!.days === billing.days;
+                  return (
+                    <span
+                      key={p.provider}
+                      className="holder-period"
+                      data-provider={p.provider}
+                      title={`${providerLabel(p.provider)}: ${dollars(p.proratedCostUsd)} prorated (${seatLabel(round2(p.avgSeats))} avg)`}
+                    >
+                      <span className="holder-key">{providerLabel(p.provider)}</span>
+                      {fullMonth ? (
+                        <span>{seatLabel(p.endSeats)}</span>
+                      ) : (
+                        <span>{p.segments.map((seg) => `${segmentRange(seg)} (${seats(seg.seats)})`).join(" · ")}</span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+              <span className="holder-billing-amount">
+                <strong>{dollars(entry.proratedCostUsd)}</strong>
+                {hasDelta && (
+                  <small
+                    className="holder-delta"
+                    data-sign={sign}
+                    title={`Prorated adjustment vs ${dollars(entry.endCostUsd)}/mo end-of-month rate`}
+                  >
+                    {deltaLabel}
+                  </small>
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export function HoldersLedger({ overview, isAdmin }: { overview: HolderOverview; isAdmin?: boolean }) {
   const [unit, setUnit] = useState<Unit>("Seats");
-  const { pools, holders, recentChanges } = overview;
+  const { pools, holders, recentChanges, monthlyBilling } = overview;
   const hasColumns = pools.length === 2 || pools.length === 3;
   // Leave unassigned spend visible in the track and cap combined shares at 100% when over-allocated.
   const denominator = Math.max(overview.totalMonthlyCostUsd, overview.allocatedMonthlyCostUsd);
+  const settingsHref = isAdmin ? hrefFor({ settings: true }) : undefined;
   return (
     <div
       className="sp-holders"
       data-columns={hasColumns || undefined}
       style={{ "--pools": pools.length } as CSSProperties}
     >
-      <PoolOverview overview={overview} />
+      <PoolOverview overview={overview} settingsHref={settingsHref} />
 
       <div className="holder-grid holder-head">
         <div>
@@ -363,6 +519,7 @@ export function HoldersLedger({ overview }: { overview: HolderOverview }) {
           <HolderRow key={holder.id} holder={holder} pools={pools} total={denominator} unit={unit} />
         ))}
       </ul>
+      {monthlyBilling && monthlyBilling.length > 0 && <MonthlyBilling months={monthlyBilling} />}
       {recentChanges.length > 0 && (
         <details className="holder-changes">
           <summary>

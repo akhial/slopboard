@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   accountEquivalentUnits,
   buildChangeEvents,
+  computeHolderMonthlyBilling,
   computeHolderMonthSummary,
   computeHolderOverview,
   parseIsoDate,
@@ -208,5 +209,59 @@ describe("holders engine", () => {
     const memoChange = history.find((e) => e.holderId === "memo" && e.date === "2026-12-04")!;
     expect(memoChange.previousSeats).toBe(0.5);
     expect(memoChange.seats).toBe(0.25);
+  });
+
+  test("computeHolderMonthlyBilling prorates temporary seat dips and tracks per-day pool expiries", () => {
+    const subs = [
+      makeSub("claude", "c1", "max20", 200),
+      makeSub("claude", "c2", "max20", 200),
+      makeSub("claude", "c3", "max20", 200),
+      makeSub("claude", "c4", "max20", 200),
+      makeSub("claude", "c5", "max20", 200),
+      makeSub("claude", "c6", "max20", 200),
+      makeSub("claude", "c7", "max20", 200, "2026-12-20T00:00:00Z"), // expires Dec 20 -> 6 active
+      makeSub("claude", "c8", "max20", 200, "2026-12-18T00:00:00Z"), // expires Dec 18 -> 7 active
+    ];
+    // Memo drops 4 -> 3 for 2 days (Dec 18-19) then returns to 4 on Dec 20.
+    // Speed Transfer holds 2 and TaalimUP holds 1 all month.
+    const allocations: AllocationRow[] = [
+      { holderId: "memo", provider: "claude", effectiveFrom: "2026-11-01", seats: 4, note: null },
+      { holderId: "speed-transfer", provider: "claude", effectiveFrom: "2026-11-01", seats: 2, note: null },
+      { holderId: "taalimup", provider: "claude", effectiveFrom: "2026-11-01", seats: 1, note: null },
+      { holderId: "memo", provider: "claude", effectiveFrom: "2026-12-18", seats: 3, note: "2-day dip" },
+      { holderId: "memo", provider: "claude", effectiveFrom: "2026-12-20", seats: 4, note: "Back to 4" },
+    ];
+
+    const billing = computeHolderMonthlyBilling({
+      holders: HOLDERS,
+      allocations,
+      supplyForDay: (_dayStr, dayMs) => summarizePoolSupply(subs, dayMs),
+      month: "2026-12",
+    });
+
+    expect(billing.days).toBe(31);
+    // Dec 20-31: active=6, fixed=7 -> 12 over-allocated days.
+    expect(billing.overAllocatedDays).toBe(12);
+
+    const memo = billing.holders.find((h) => h.holderId === "memo")!;
+    // 29 days @ 4 + 2 days @ 3 = 122 / 31 -> $787.10 (-$12.90 vs $800/mo)
+    expect(memo.avgTotalSeats).toBeCloseTo(122 / 31, 4);
+    expect(memo.proratedCostUsd).toBe(787.1);
+    expect(memo.endCostUsd).toBe(800);
+    expect(memo.deltaUsd).toBe(-12.9);
+    expect(memo.providers[0]!.segments).toEqual([
+      { startDate: "2026-12-01", endDate: "2026-12-17", days: 17, seats: 4 },
+      { startDate: "2026-12-18", endDate: "2026-12-19", days: 2, seats: 3 },
+      { startDate: "2026-12-20", endDate: "2026-12-31", days: 12, seats: 4 },
+    ]);
+
+    // Wizuit (remainder): 1 seat Dec 1-17 (8-7) + 1 seat Dec 18-19 (7-6) = 19 days @ 1, then 0 Dec 20-31.
+    const wizuit = billing.holders.find((h) => h.holderId === "wizuit")!;
+    expect(wizuit.avgTotalSeats).toBeCloseTo(19 / 31, 4);
+    expect(wizuit.proratedCostUsd).toBe(122.58);
+    expect(wizuit.endCostUsd).toBe(0);
+    expect(wizuit.providers[0]!.segments).toEqual([
+      { startDate: "2026-12-01", endDate: "2026-12-19", days: 19, seats: 1 },
+    ]);
   });
 });

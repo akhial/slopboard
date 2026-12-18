@@ -60,7 +60,7 @@ function Reports({
   if (url.view === "awards") return <Cabinet board={board} section={url.awards} />;
   if (url.view === "usage")
     return <Usage isAdmin={isAdmin} onRefresh={onRefresh} plan={plan} board={board} section={url.usage} />;
-  if (url.view === "spending") return <Spending board={board} section={url.spending} />;
+  if (url.view === "spending") return <Spending isAdmin={isAdmin} board={board} section={url.spending} />;
   if (!board.totals.requests) {
     return (
       <>
@@ -119,6 +119,7 @@ function BoardPage({ url, isAdmin }: { url: UrlState; isAdmin: boolean }) {
 
   const { board } = boardState;
   const plan = useQuotaPlan(board);
+  const billingUrgent = board?.holders?.pools.some((p) => p.overAllocatedSeats > 0) ?? false;
   const { detail } = personState;
 
   const leader = board ? contenders(board)[0]?.name : undefined;
@@ -164,6 +165,7 @@ function BoardPage({ url, isAdmin }: { url: UrlState; isAdmin: boolean }) {
       <Masthead
         isAdmin={isAdmin}
         quotaUrgent={plan.urgent}
+        billingUrgent={billingUrgent}
         url={url}
         status={status}
         refresh={state.refresh}

@@ -133,6 +133,42 @@ const BOARD: Spec = {
         note: "string?",
       },
     ],
+    monthlyBilling: [
+      {
+        month: "month",
+        days: "int",
+        overAllocatedDays: "int",
+        totalProratedCostUsd: "number",
+        holders: [
+          {
+            holderId: "slug",
+            holderName: "string",
+            isRemainder: "boolean",
+            avgTotalSeats: "number",
+            proratedCostUsd: "number",
+            endCostUsd: "number",
+            deltaUsd: "number",
+            providers: [
+              {
+                provider: "string",
+                avgSeats: "number",
+                endSeats: "number",
+                proratedCostUsd: "number",
+                endCostUsd: "number",
+                segments: [
+                  {
+                    startDate: "day",
+                    endDate: "day",
+                    days: "int",
+                    seats: "number",
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
   },
   lastEventAt: "iso?",
   collectorLagSeconds: "number?",

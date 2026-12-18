@@ -374,6 +374,64 @@ export interface HolderChangeEvent {
   note: string | null;
 }
 
+/** One continuous seat-count period within a calendar month for a holder & provider. */
+export interface HolderSeatSegment {
+  /** Inclusive start ISO date ("YYYY-MM-DD") within the month. */
+  startDate: string;
+  /** Inclusive end ISO date ("YYYY-MM-DD") within the month. */
+  endDate: string;
+  /** Number of calendar days in this segment. */
+  days: number;
+  /** Account-equivalent seats held during this segment. */
+  seats: number;
+}
+
+/** Prorated monthly billing breakdown for one holder on one provider. */
+export interface HolderProviderBilling {
+  provider: string;
+  /** Day-weighted average seats across the calendar month. */
+  avgSeats: number;
+  /** Seats at the end of the month. */
+  endSeats: number;
+  /** Prorated monthly USD bill for the calendar month. */
+  proratedCostUsd: number;
+  /** Full-month run-rate USD at end-of-month seats. */
+  endCostUsd: number;
+  /** Continuous positive-seat periods within the month. */
+  segments: HolderSeatSegment[];
+}
+
+/** Prorated monthly billing total for one holder across included providers. */
+export interface HolderMonthlyBillingEntry {
+  holderId: string;
+  holderName: string;
+  isRemainder: boolean;
+  /** Sum of day-weighted average seats across included providers. */
+  avgTotalSeats: number;
+  /** Total prorated USD bill for the calendar month. */
+  proratedCostUsd: number;
+  /** Full-month run-rate USD at end-of-month seats. */
+  endCostUsd: number;
+  /** Adjustment vs end-of-month run-rate (`proratedCostUsd - endCostUsd`; negative = discount). */
+  deltaUsd: number;
+  /** Per-provider prorated breakdown (canonical provider order). */
+  providers: HolderProviderBilling[];
+}
+
+/** Day-by-day prorated billing summary for one calendar month ("YYYY-MM"). */
+export interface HolderMonthlyBilling {
+  /** Calendar month ("YYYY-MM"). */
+  month: string;
+  /** Calendar days in this month (28..31). */
+  days: number;
+  /** Calendar days in this month where any provider pool was over-allocated (fixed > active). */
+  overAllocatedDays: number;
+  /** Total prorated monthly USD across all holders. */
+  totalProratedCostUsd: number;
+  /** Per-holder prorated bills, sorted by proratedCostUsd desc. */
+  holders: HolderMonthlyBillingEntry[];
+}
+
 /** Quota holder allocations, pool balance, and recent swaps (filtered by `Board.providers`). */
 export interface HolderOverview {
   /** ISO date ("YYYY-MM-DD") in the board timezone that this snapshot reflects. */
@@ -390,6 +448,8 @@ export interface HolderOverview {
   holders: HolderSummary[];
   /** Recent allocation changes and swaps (newest first, at most 20). */
   recentChanges: HolderChangeEvent[];
+  /** Day-by-day prorated billing for the current and recent calendar months (newest first). */
+  monthlyBilling?: HolderMonthlyBilling[];
 }
 
 export interface MonthlyPersonSpend {
