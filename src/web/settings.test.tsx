@@ -331,9 +331,50 @@ test("the planner counts paid-through cancellations and excludes ignored and exp
     ],
   });
   expect(document.querySelector('[data-provider="claude"]')?.textContent).toContain("2 active now");
+  expect(document.querySelector('[data-provider="claude"]')?.textContent).toContain("3 slots");
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Increase Claude min"]')!.click());
   await page.click("Save targets");
   expect(page.calls.at(-2)?.body).toEqual({ targets: { claude: { min: 3, max: 4 } } });
+});
+
+test("planner targets show live slot provisioning advice as active ranges change", async () => {
+  const sub = state.subscriptions[0]!;
+  const eightSlots = Array.from({ length: 8 }, (_, i) => ({
+    ...sub,
+    source: `acct-${i + 1}@example.org`,
+    endsAt: i === 7 ? "2020-01-01T00:00:00Z" : null,
+  }));
+  await using _page = await settings({
+    ...state,
+    targets: { effective: { claude: { min: 5, max: 6 } }, source: "db", envFallback: null, providers: ["claude"] },
+    subscriptions: eightSlots,
+  });
+  expect(document.querySelector('[data-provider="claude"]')?.textContent).toContain("7 active now · 8 slots");
+  expect(document.body.textContent).toContain("8 slots covers 5-reset rotation (9 ideal)");
+
+  const typeValue = (name: string, value: string) => {
+    const input = document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+    set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  await act(async () => {
+    typeValue("claude.min", "7");
+    typeValue("claude.max", "8");
+  });
+  expect(document.body.textContent).toContain("Provision 10–11 slots (+2 to +3) for 5-reset rotation");
+
+  await act(async () => {
+    typeValue("claude.min", "8");
+    typeValue("claude.max", "8");
+  });
+  expect(document.body.textContent).toContain("Provision 11–13 slots (+3 to +5) for 5-reset rotation");
+  expect(document.body.textContent).toContain("raise max to 9 for overlap");
+
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Increase Claude max"]')!.click());
+  expect(document.body.textContent).not.toContain("raise max to 9 for overlap");
+  expect(document.body.textContent).toContain("Provision 11–13 slots (+3 to +5) for 5-reset rotation");
 });
 
 test("account search and status filters combine without requesting new data", async () => {

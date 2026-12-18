@@ -642,6 +642,32 @@ export interface AdminTargetRange {
 
 export type AdminTargetMap = Record<string, AdminTargetRange>;
 
+export interface SlotProvisioningAdvice {
+  /** Minimum total slots (active + lapsed) to avoid forced $50 4-reset renewals. */
+  minSlots: number;
+  /** Knee of the 1-year simulation curve (~$40.70–$41.10/reset); diminishing returns beyond this. */
+  idealSlots: number;
+  /** True when min === max, which prevents pre-activating a replacement before expiry. */
+  needsOverlapBand: boolean;
+}
+
+/**
+ * Empirically derived total slot counts (active + lapsed) needed to sustain
+ * 5-reset rotation for a target active range across a full year (including
+ * 28-day February months and weekday-phase alignment):
+ *   - 35-day active/pause loop (~85–87% duty cycle) + weekday-phase spares.
+ *   - Single-value targets (min === max) need a +1 overlap band so a lapsed slot
+ *     can pre-activate on its 5-reset anchor day before an expiring slot drops off.
+ */
+export function recommendedSlotsForTarget(min: number, max: number): SlotProvisioningAdvice | null {
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max < min) return null;
+  const needsOverlapBand = min === max;
+  const bandMax = needsOverlapBand ? min + 1 : max;
+  const minSlots = bandMax <= 3 ? bandMax : Math.ceil(bandMax * 1.2);
+  const idealSlots = bandMax <= 3 ? bandMax + 1 : Math.max(minSlots, Math.ceil(bandMax * 1.36));
+  return { minSlots, idealSlots, needsOverlapBand };
+}
+
 export interface AdminSession {
   /** False when ADMIN_PASSWORD is not configured on the server. */
   configured: boolean;

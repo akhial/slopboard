@@ -312,6 +312,18 @@
 .target-columns > span:not(:first-child) {
   text-align: center;
 }
+.target-advice {
+  grid-column: 1 / -1;
+  margin-top: -0.35rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.target-advice[data-tone="warn"] {
+  color: var(--hot);
+}
+.target-advice[data-tone="ok"] {
+  color: var(--green);
+}
 .settings-limit {
   padding: 0;
   display: flex;

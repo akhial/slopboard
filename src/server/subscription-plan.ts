@@ -12,7 +12,12 @@
 //     resubscribe lapsed slots to re-anchor onto fresh 5-reset cycles while
 //     avoiding 28-day February traps and keeping weekly resets well-staggered.
 
-import { type BurnSprintAlert, canUncancel as providerCanUncancel, type SubscriptionReminder } from "../shared/api.ts";
+import {
+  type BurnSprintAlert,
+  canUncancel as providerCanUncancel,
+  recommendedSlotsForTarget,
+  type SubscriptionReminder,
+} from "../shared/api.ts";
 import { type Db, num, numOrNull } from "./db.ts";
 import { currentPoolBurnRates, type PoolAccountInput } from "./pools.ts";
 import {
@@ -541,6 +546,7 @@ export function findBestResubscribeWindow(
 
   interface Candidate extends ResubscribeWindow {
     isFullDay: boolean;
+    passiveUsable: number;
   }
 
   const candidates: Candidate[] = [];
@@ -563,8 +569,11 @@ export function findBestResubscribeWindow(
     const lastReset = resets[resets.length - 1]!;
     const runwayMs = endMs - lastReset;
     const runwayH = runwayMs / HOUR_MS;
-    const usable = Math.min(drainCurve.usableFraction(runwayH), maxBurnableFraction(runwayMs, opts.fiveHourSharePct));
-    const effectiveResets = resets.length - 1 + usable;
+    // Match `evaluateCycle`: cost-per-reset reflects physical 5h-cap achievability,
+    // while `passiveUsable` (21d idle burn curve) still ranks comfortable runways first.
+    const burnable = maxBurnableFraction(runwayMs, opts.fiveHourSharePct);
+    const passiveUsable = Math.min(drainCurve.usableFraction(runwayH), burnable);
+    const effectiveResets = resets.length - 1 + burnable;
     const totalCost = months * monthlyCostUsd;
     const costPerReset = effectiveResets > 0 ? totalCost / effectiveResets : Infinity;
     const missed = resetsInRange(availableFromMs, resetScanStartMs, resetAnchorMs).length;
@@ -579,11 +588,12 @@ export function findBestResubscribeWindow(
       resets,
       resetCount: resets.length,
       lastResetRunwayHours: runwayH,
-      lastResetUsableFrac: usable,
+      lastResetUsableFrac: burnable,
       effectiveResets,
       costPerReset,
       missedWeeklyResets: missed,
       isFullDay,
+      passiveUsable,
     });
   };
 
@@ -614,7 +624,7 @@ export function findBestResubscribeWindow(
 
   if (candidates.length === 0) return null;
 
-  // Prefer the earliest clean 1-month 5-reset window (>= 98% drain on the 5th reset).
+  // Prefer the earliest clean 1-month 5-reset window (>= 98% physically burnable on the 5th reset).
   const cleanFive = candidates.filter(
     (c) => c.months === 1 && c.resetCount >= 5 && c.lastResetUsableFrac >= CLEAN_FULL_DAY_USABLE,
   );
@@ -626,10 +636,13 @@ export function findBestResubscribeWindow(
       fullDayBest.sort((a, b) => a.startMs - b.startMs || b.lastResetRunwayHours - a.lastResetRunwayHours);
       const earliestStart = fullDayBest[0]!.startMs;
       const within1d = fullDayBest.filter((c) => c.startMs - earliestStart <= DAY_MS);
-      within1d.sort((a, b) => b.effectiveResets - a.effectiveResets || b.lastResetRunwayHours - a.lastResetRunwayHours);
+      within1d.sort((a, b) => b.passiveUsable - a.passiveUsable || b.lastResetRunwayHours - a.lastResetRunwayHours);
       return stripCandidate(within1d[0]!);
     }
-    bestMissed.sort((a, b) => a.startMs - b.startMs || b.lastResetRunwayHours - a.lastResetRunwayHours);
+    bestMissed.sort(
+      (a, b) =>
+        a.startMs - b.startMs || b.passiveUsable - a.passiveUsable || b.lastResetRunwayHours - a.lastResetRunwayHours,
+    );
     return stripCandidate(bestMissed[0]!);
   }
 
@@ -649,7 +662,7 @@ export function findBestResubscribeWindow(
     return stripCandidate(pool[0]!);
   }
 
-  // Otherwise pick any 5-reset candidate with best costPerReset (tie-break: fewest missed resets, earliest).
+  // Otherwise pick any 5-reset candidate with best costPerReset (tie-break: fewest missed resets, full-day, comfortable runway).
   const anyFive = candidates.filter(
     (c) => c.months === 1 && c.resetCount >= 5 && c.lastResetUsableFrac >= MIN_FIVE_RESET_USABLE,
   );
@@ -659,13 +672,15 @@ export function findBestResubscribeWindow(
       a.costPerReset - b.costPerReset ||
       a.missedWeeklyResets - b.missedWeeklyResets ||
       Number(b.isFullDay) - Number(a.isFullDay) ||
+      b.passiveUsable - a.passiveUsable ||
+      b.lastResetRunwayHours - a.lastResetRunwayHours ||
       a.startMs - b.startMs,
   );
   return stripCandidate(pool[0]!);
 }
 
-function stripCandidate(c: ResubscribeWindow & { isFullDay?: boolean }): ResubscribeWindow {
-  const { isFullDay: _ignored, ...rest } = c;
+function stripCandidate(c: ResubscribeWindow & { isFullDay?: boolean; passiveUsable?: number }): ResubscribeWindow {
+  const { isFullDay: _ignored, passiveUsable: _passive, ...rest } = c;
   return rest;
 }
 
@@ -1534,6 +1549,28 @@ export function planProviderSubscriptions(
   for (const r of recs) {
     if (r.cutoffNote && (r.action === "cancel" || r.action === "keep-cancelled")) {
       warnings.push(r.cutoffNote);
+    }
+  }
+  if (opts.target) {
+    const slotAdvice = recommendedSlotsForTarget(opts.target.min, opts.target.max);
+    if (slotAdvice) {
+      if (sortedInputs.length < slotAdvice.minSlots) {
+        const range =
+          slotAdvice.minSlots === slotAdvice.idealSlots
+            ? `${slotAdvice.minSlots}`
+            : `${slotAdvice.minSlots}–${slotAdvice.idealSlots}`;
+        const addMin = slotAdvice.minSlots - sortedInputs.length;
+        const addMax = slotAdvice.idealSlots - sortedInputs.length;
+        const addLabel = addMin === addMax ? `+${addMin}` : `+${addMin} to +${addMax}`;
+        warnings.push(
+          `Target ${opts.target.min}-${opts.target.max} active needs ${range} total slots (${addLabel} over your ${sortedInputs.length}) for 5-reset rotation.`,
+        );
+      }
+      if (slotAdvice.needsOverlapBand) {
+        warnings.push(
+          `Target ${opts.target.min}-${opts.target.max} leaves no overlap room; raise max to ${opts.target.min + 1} so replacements can pre-activate on 5-reset dates before expiry.`,
+        );
+      }
     }
   }
   if (drainCurve.avgWeeklyDemand !== null && drainCurve.avgWeeklyDemand > targetMax * 1.15) {

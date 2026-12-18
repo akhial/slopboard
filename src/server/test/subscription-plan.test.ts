@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { recommendedSlotsForTarget } from "../../shared/api.ts";
 import {
   buildDrainCurve,
   computeFiveHourBurnCap,
@@ -716,6 +717,16 @@ describe("planProviderSubscriptions", () => {
     expect(impossiblePlan.accounts[0]!.reason).toContain("5h cap");
     expect(impossiblePlan.accounts[0]!.reason).toContain("3 windows");
   });
+
+  test("warns when provisioned slots are below the 5-reset rotation recommendation or min equals max", () => {
+    const plan = planProviderSubscriptions("claude", makeFleet(), variableBurnCurve(), {
+      nowMs,
+      target: { min: 8, max: 8 },
+      horizonDays: 60,
+    });
+    expect(plan.warnings.some((w) => w.includes("11–13 total slots (+3 to +5 over your 8)"))).toBe(true);
+    expect(plan.warnings.some((w) => w.includes("raise max to 9"))).toBe(true);
+  });
 });
 
 describe("5-hour session cap helpers", () => {
@@ -757,6 +768,39 @@ describe("5-hour session cap helpers", () => {
     expect(cap.sessionCapPctPerHour).toBe(5);
     expect(cap.maxBurnablePct).toBe(5);
     expect(cap.lostPct).toBe(35);
+  });
+});
+
+describe("recommendedSlotsForTarget", () => {
+  test("returns empirically calibrated slot counts and overlap guidance", () => {
+    expect(recommendedSlotsForTarget(0, 1)).toBeNull();
+    expect(recommendedSlotsForTarget(5, 4)).toBeNull();
+    expect(recommendedSlotsForTarget(1, 2)).toEqual({ minSlots: 2, idealSlots: 3, needsOverlapBand: false });
+    expect(recommendedSlotsForTarget(2, 3)).toEqual({ minSlots: 3, idealSlots: 4, needsOverlapBand: false });
+    expect(recommendedSlotsForTarget(5, 6)).toEqual({ minSlots: 8, idealSlots: 9, needsOverlapBand: false });
+    expect(recommendedSlotsForTarget(7, 8)).toEqual({ minSlots: 10, idealSlots: 11, needsOverlapBand: false });
+    expect(recommendedSlotsForTarget(8, 9)).toEqual({ minSlots: 11, idealSlots: 13, needsOverlapBand: false });
+    expect(recommendedSlotsForTarget(8, 8)).toEqual({ minSlots: 11, idealSlots: 13, needsOverlapBand: true });
+  });
+});
+
+describe("resubscribe cost consistency", () => {
+  test("slow idle burn does not inflate costPerReset or skip 5-reset Antigravity resubscribes when 5h-burnable", () => {
+    const slowCurve = steadyBurnCurve(0.9);
+    const win = findBestResubscribeWindow(
+      Date.parse("2026-12-22T00:00:00Z"),
+      Date.parse("2026-12-22T15:30:00Z"),
+      200,
+      slowCurve,
+      40,
+      { allowTwoMonthBridge: true, fiveHourSharePct: 24.5 },
+    )!;
+    expect(win.months).toBe(1);
+    expect(win.startDate).toBe("2026-12-22");
+    expect(win.endDate).toBe("2027-01-22");
+    expect(win.resetCount).toBe(5);
+    expect(win.lastResetUsableFrac).toBe(1);
+    expect(win.costPerReset).toBeCloseTo(40.0, 2);
   });
 });
 
