@@ -3,6 +3,7 @@
 // Record shape: `queuedUsageDetail` in CLIProxyAPI internal/redisqueue/plugin.go.
 // The semantics relied on here are written up in README.md ("The data model").
 
+import { codexSpeed } from "../shared/codex.ts";
 import type { Db } from "./db.ts";
 
 /** One row of the `events` table. Keys are column names, so rows go straight into `sql(rows)`. */
@@ -30,6 +31,9 @@ export interface EventRow {
   source: string | null;
   reasoning_effort: string | null;
   service_tier: string | null;
+  effective_service_tier: string | null;
+  response_service_tier: string | null;
+  upstream_service_tier: string | null;
   speed: string | null;
   stream: boolean;
   generate: boolean;
@@ -331,6 +335,15 @@ export function normalizeRecord(input: unknown): EventRow | null {
 
   const provider = text(record.provider) || "unknown";
   const quota = extractQuotaHeader(provider, raw.response_headers);
+  // Each execution (even within one WebSocket trace) can use a different tier.
+  // Keep the proxy's inputs separately so a downgrade doesn't erase what was requested.
+  const tier = (v: unknown) => textOrNull(v)?.toLowerCase() ?? null;
+  const requested = tier(raw.service_tier) ?? tier(raw.request_service_tier);
+  const effective = tier(raw.effective_service_tier);
+  const response = tier(raw.response_service_tier);
+  const upstream = tier(raw.upstream_service_tier);
+  const nativeSpeed = tier(raw.speed);
+  const bestTier = response ?? upstream ?? nativeSpeed ?? effective ?? requested;
 
   return {
     event_id: eventId,
@@ -357,8 +370,11 @@ export function normalizeRecord(input: unknown): EventRow | null {
     auth_index: textOrNull(record.auth_index),
     source,
     reasoning_effort: textOrNull(record.reasoning_effort),
-    service_tier: textOrNull(record.service_tier),
-    speed: textOrNull(record.speed)?.toLowerCase() ?? null,
+    service_tier: requested,
+    effective_service_tier: effective,
+    response_service_tier: response,
+    upstream_service_tier: upstream,
+    speed: provider.toLowerCase() === "codex" && bestTier ? codexSpeed(bestTier) : nativeSpeed,
     stream: record.stream === true,
     generate: record.generate !== false,
     failed,

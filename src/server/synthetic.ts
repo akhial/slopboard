@@ -41,6 +41,10 @@ export interface SyntheticRecord {
   isFork?: boolean;
   isCompaction?: boolean;
   speed?: string;
+  serviceTier?: string;
+  effectiveServiceTier?: string;
+  responseServiceTier?: string;
+  upstreamServiceTier?: string;
   userAgent?: string;
   clientIp?: string;
   /** Account the upstream credential belongs to. */
@@ -173,7 +177,10 @@ export function usageRecord(o: SyntheticRecord): Record<string, unknown> {
     ...(o.isFork ? { is_fork: true, node_kind: "fork" } : {}),
     ...(o.isCompaction ? { is_compaction: true, node_kind: "compaction" } : {}),
     reasoning_effort: u.reasoning > 0 ? "high" : "",
-    service_tier: "default",
+    service_tier: o.serviceTier ?? "default",
+    ...(o.effectiveServiceTier ? { effective_service_tier: o.effectiveServiceTier } : {}),
+    ...(o.responseServiceTier ? { response_service_tier: o.responseServiceTier } : {}),
+    ...(o.upstreamServiceTier ? { upstream_service_tier: o.upstreamServiceTier } : {}),
     ...(o.speed ? { speed: o.speed } : {}),
     ...(o.responseHeaders ? { response_headers: o.responseHeaders } : {}),
   };

@@ -732,6 +732,29 @@
 .pf-request > b {
   font-weight: 690;
 }
+.pf-requests {
+  container-type: inline-size;
+}
+.pf-request:has(.request-speed) {
+  grid-template-columns: 4rem minmax(0, 1fr) 7rem auto 5rem;
+}
+.pf-request .request-speed {
+  grid-column: 3;
+  grid-row: 1;
+}
+@container (max-width: 31rem) {
+  .pf-request:has(.request-speed) {
+    grid-template-columns: 3.5rem minmax(0, 1fr) auto 4rem;
+    row-gap: 0.38rem;
+  }
+  .pf-request .request-speed {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+  .pf-request .speed-trail {
+    grid-row: 3;
+  }
+}
 @container profile (max-width: 56rem) {
   .pf-activity {
     grid-template-columns: minmax(0, 1fr);

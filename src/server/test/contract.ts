@@ -15,6 +15,25 @@ const TOKENS = {
   total: "int",
 } as const;
 
+const CODEX_SPEEDS = [
+  {
+    speed: "speed",
+    requests: "int",
+    tokens: "int",
+    confirmed: "int",
+    firstTokenMs: "number",
+    timedRequests: "int",
+  },
+] as const;
+
+const CODEX = {
+  _nullable: true,
+  speed: "speed",
+  requested: "string?",
+  effective: "string?",
+  reported: "string?",
+} as const;
+
 const BOARD: Spec = {
   generatedAt: "iso",
   range: "range",
@@ -177,6 +196,7 @@ const BOARD: Spec = {
     {
       model: "string",
       displayName: "string",
+      codexSpeeds: CODEX_SPEEDS,
       provider: "string",
       requests: "int",
       tokens: TOKENS,
@@ -256,6 +276,7 @@ const BOARD: Spec = {
       personId: "string",
       model: "string",
       modelName: "string",
+      codex: CODEX,
       totalTokens: "int",
       costUsd: "number?",
       subagent: "boolean",
@@ -336,6 +357,7 @@ const PERSON_DETAIL: Spec = {
     {
       model: "string",
       displayName: "string",
+      codexSpeeds: CODEX_SPEEDS,
       provider: "string",
       requests: "int",
       failedRequests: "int",
@@ -368,6 +390,7 @@ const PERSON_DETAIL: Spec = {
       personId: "string",
       model: "string",
       modelName: "string",
+      codex: CODEX,
       totalTokens: "int",
       costUsd: "number?",
       subagent: "boolean",
@@ -398,6 +421,7 @@ const SCALARS: Record<string, (v: unknown) => boolean> = {
   costMode: (v) => v === "subscription" || v === "list",
   providerList: (v) =>
     Array.isArray(v) && v.every((s) => typeof s === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(s)),
+  speed: (v) => ["standard", "fast", "ultrafast", "auto", "flex", "unknown", "other"].includes(v as string),
   unit: (v) => v === "hour" || v === "day",
   series: (v) =>
     typeof v === "object" && v !== null && Object.values(v).every((s) => Array.isArray(s) && s.every(isInt)),

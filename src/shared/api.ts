@@ -72,6 +72,18 @@ export interface PersonRow {
   costSpark: number[];
 }
 
+export type CodexSpeed = "standard" | "fast" | "ultrafast" | "flex" | "auto" | "other" | "unknown";
+
+/** Successful Codex turns only. Sum timings and sample counts before computing a mean. */
+export interface SpeedUsage {
+  speed: CodexSpeed;
+  requests: number;
+  tokens: number;
+  confirmed: number;
+  firstTokenMs: number;
+  timedRequests: number;
+}
+
 export interface ModelRow {
   /** Model id as requested by clients. */
   model: string;
@@ -89,6 +101,7 @@ export interface ModelRow {
   priced: boolean;
   /** Person id with the most tokens on this model, or null. */
   topPersonId: string | null;
+  codexSpeeds: SpeedUsage[];
 }
 
 export interface ProviderEconomics {
@@ -179,6 +192,13 @@ export interface LiveEvent {
   model: string;
   /** Display name of that model. */
   modelName: string;
+  /** Null outside Codex. The response can differ from the client or proxy request. */
+  codex: {
+    speed: CodexSpeed;
+    requested: string | null;
+    effective: string | null;
+    reported: string | null;
+  } | null;
   totalTokens: number;
   costUsd: number | null;
   subagent: boolean;
@@ -540,6 +560,7 @@ export interface PersonDayPoint {
 
 export interface PersonModelRow {
   model: string;
+  codexSpeeds: SpeedUsage[];
   displayName: string;
   provider: string;
   requests: number;

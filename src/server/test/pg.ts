@@ -122,7 +122,7 @@ export interface TestDb {
 }
 
 /** A new, migrated database. */
-export async function createTestDb(label: string): Promise<TestDb> {
+export async function createTestDb(label: string, setup: (sql: Db) => Promise<unknown> = migrate): Promise<TestDb> {
   const container = await testContainer();
   const name = `t_${label.replace(/[^a-z0-9]+/g, "_")}_${randomBytes(3).toString("hex")}`;
   const admin = new SQL(adminUrl(container), { max: 1 });
@@ -133,7 +133,7 @@ export async function createTestDb(label: string): Promise<TestDb> {
   }
   const url = adminUrl(container, name);
   const sql = connect(url, 5);
-  await migrate(sql);
+  await setup(sql);
   return {
     container,
     name,

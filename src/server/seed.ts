@@ -88,8 +88,8 @@ const M = {
   opus: { kind: "claude", id: "claude-opus-5-5", thinks: 1800 },
   sonnet: { kind: "claude", id: "claude-sonnet-5-5", thinks: 900 },
   haiku: { kind: "claude", id: "claude-haiku-5-5", thinks: 0 },
-  sol: { kind: "codex", id: "gpt-5.6-sol", thinks: 2200 },
-  codex: { kind: "codex", id: "gpt-5.3-codex", thinks: 1400 },
+  sol: { kind: "codex", id: "gpt-6.2-sol", thinks: 2200 },
+  codex: { kind: "codex", id: "gpt-6.2-astra", thinks: 1400 },
   mini: { kind: "codex", id: "gpt-5.4-mini", thinks: 300 },
   gemini: { kind: "gemini", id: "gemini-3.1-pro-preview", thinks: 1500 },
   // Deliberately absent from LiteLLM, to exercise "unpriced".
@@ -307,6 +307,14 @@ function converse(w: World, c: Conversation): number {
     const ttft = Math.round(rng.float(350, 1_600) + usage.reasoning * rng.float(8, 18));
     const latency = ttft + Math.round((usage.answer + usage.reasoning * 0.2) * rng.float(9, 22));
     const requestId = rng.uuid();
+    const serviceTier =
+      model.kind !== "codex" || model === M.mini
+        ? undefined
+        : rng.chance(0.15)
+          ? "ultrafast"
+          : rng.chance(0.35)
+            ? "priority"
+            : "default";
     let attemptAt = at;
 
     if (rng.chance(profile.failures)) {
@@ -324,6 +332,7 @@ function converse(w: World, c: Conversation): number {
             parentSessionId: c.parentSessionId,
             requestId,
             executionId: rng.uuid(),
+            serviceTier,
             failedStatus: status,
             failBody: FAIL_BODY[status],
             latencyMs: rng.int(90, 900),
@@ -352,6 +361,8 @@ function converse(w: World, c: Conversation): number {
         executionId: rng.uuid(),
         latencyMs: latency,
         ttftMs: ttft,
+        serviceTier,
+        responseServiceTier: serviceTier,
         speed: model === M.fable && rng.chance(0.04) ? "fast" : undefined,
       }),
     );

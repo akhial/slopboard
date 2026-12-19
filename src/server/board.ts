@@ -21,6 +21,7 @@ import { displayModelName } from "./format.ts";
 import { buildHolderOverview } from "./holders.ts";
 import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
+import { CODEX_SPEEDS_SQL, RECENT_TIER_SQL, recentCodex, speedsByModel, type ModelSpeedUsage } from "./speeds.ts";
 import { buildBoardSubscriptionOps, type SubscriptionTargets, type TargetRange } from "./subscription-plan.ts";
 
 export const RANGES: readonly RangeKey[] = ["today", "7d", "30d", "all"];
@@ -290,6 +291,7 @@ interface RangeRollupPayload {
   personHours: Row[];
   timeline: Row[];
   models: Row[];
+  speeds: ModelSpeedUsage[];
   providers: Row[];
   busiestHour: Row | null;
   biggestDay: Row | null;
@@ -406,6 +408,7 @@ export async function buildBoard(
            r.provider,
            lower(r.provider) as provider_lower,
            r.requested_model,
+           r.speed, r.confirmed_events, r.ok_tokens,
            r.is_subagent,
            r.has_sub_cost,
            r.has_quota,
@@ -494,6 +497,7 @@ export async function buildBoard(
              from base group by 1, 2
            ) t
          ), '[]'::json),
+         'speeds', ${CODEX_SPEEDS_SQL},
          'models', coalesce((
            select json_agg(t) from (
              with dom as (
@@ -788,14 +792,14 @@ export async function buildBoard(
     costMode === "subscription"
       ? query(
           sql,
-          `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd, e.is_subagent, e.failed
+          `select e.ts, ${PERSON_ID} as person_id, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd, e.is_subagent, e.failed, ${RECENT_TIER_SQL}
            from ${EVENTS_WITH_PERSON} ${whereP(1, "e.provider")} order by e.ts desc limit 30`,
           withP([]),
         )
       : query(
           sql,
-          `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, api_cost_usd as cost_usd, is_subagent, failed
-           from events_v ${whereP(1)} order by ts desc limit 30`,
+          `select ts, person_id, requested_model as model, total_tokens::float8 as tokens, api_cost_usd as cost_usd, is_subagent, failed, ${RECENT_TIER_SQL}
+           from events_v e ${whereP(1)} order by ts desc limit 30`,
           withP([]),
         ),
     query(
@@ -904,6 +908,7 @@ export async function buildBoard(
   const personModelRows = rollup.personModels ?? [];
   const personHourRows = rollup.personHours ?? [];
   const timelineRows = rollup.timeline ?? [];
+  const speeds = speedsByModel(rollup.speeds);
   const modelRows = rollup.models ?? [];
   const providerEconRows = rollup.providers ?? [];
   const providerThreadRows = threadsData.providerThreadStats ?? [];
@@ -1078,6 +1083,7 @@ export async function buildBoard(
       return {
         model,
         displayName: displayModelName(model),
+        codexSpeeds: speeds.get(model) ?? [],
         provider: String(r.provider ?? "unknown"),
         requests: num(r.ok_reqs) + (failedByModel.get(model) ?? 0),
         tokens: tokenCounts(r),
@@ -1167,6 +1173,7 @@ export async function buildBoard(
     personId: String(r.person_id),
     model: String(r.model),
     modelName: displayModelName(String(r.model)),
+    codex: recentCodex(r),
     totalTokens: num(r.tokens),
     costUsd: numOrNull(r.cost_usd),
     subagent: r.is_subagent === true,

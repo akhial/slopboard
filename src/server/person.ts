@@ -16,6 +16,7 @@ import { normalizeProviders, SHARED_ID, SHARED_NAME, sortAvailableProviders, str
 import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
+import { CODEX_SPEEDS_SQL, RECENT_TIER_SQL, recentCodex, speedsByModel, type ModelSpeedUsage } from "./speeds.ts";
 
 const PERSON_ID_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const MONTH_RE = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
@@ -107,6 +108,7 @@ interface PeriodRollupPayload {
   peakHour: Row | null;
   daily: Row[];
   models: Row[];
+  speeds: ModelSpeedUsage[];
   byProvider: Row[];
   heatmap: Row[];
 }
@@ -412,6 +414,8 @@ export async function buildPersonDetail(
            r.bucket_utc,
            lower(r.provider) as provider_lower,
            r.requested_model,
+           r.speed, r.confirmed_events, r.ok_tokens,
+           r.ttft_sum_ms, r.ttft_count,
            r.is_subagent,
            r.has_sub_cost,
            (mp.price_source is not null) as has_list,
@@ -476,6 +480,7 @@ export async function buildPersonDetail(
              order by 1 asc
            ) t
          ), '[]'::json),
+         'speeds', ${CODEX_SPEEDS_SQL},
          'models', coalesce((
            select json_agg(t) from (
              with dom as (
@@ -626,7 +631,7 @@ export async function buildPersonDetail(
     costMode === "subscription"
       ? query(
           sql,
-          `select e.ts, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd, e.is_subagent, e.failed
+          `select e.ts, e.requested_model as model, e.total_tokens::float8 as tokens, e.sub_cost_usd as cost_usd, e.is_subagent, e.failed, ${RECENT_TIER_SQL}
            from events e
            ${periodEvents.where}
            order by e.ts desc limit 30`,
@@ -634,7 +639,7 @@ export async function buildPersonDetail(
         )
       : query(
           sql,
-          `select e.ts, e.requested_model as model, e.total_tokens::float8 as tokens, e.api_cost_usd as cost_usd, e.is_subagent, e.failed
+          `select e.ts, e.requested_model as model, e.total_tokens::float8 as tokens, e.api_cost_usd as cost_usd, e.is_subagent, e.failed, ${RECENT_TIER_SQL}
            from events_v e
            ${periodEvents.where}
            order by e.ts desc limit 30`,
@@ -685,6 +690,7 @@ export async function buildPersonDetail(
   const subagentsByDay = new Map<string, number>(periodThreadSub.dailySubagents.map((r) => [String(r.day), num(r.n)]));
 
   const dailyRows = periodData.daily ?? [];
+  const speeds = speedsByModel(periodData.speeds);
   const modelRows = periodData.models ?? [];
   const byProviderRows = periodData.byProvider ?? [];
   const heatmapRows = periodData.heatmap ?? [];
@@ -856,6 +862,7 @@ export async function buildPersonDetail(
       return {
         model,
         displayName: displayModelName(model),
+        codexSpeeds: speeds.get(model) ?? [],
         provider: String(r.provider ?? "unknown"),
         requests,
         failedRequests: failedReqs,
@@ -914,6 +921,7 @@ export async function buildPersonDetail(
     personId,
     model: String(r.model),
     modelName: displayModelName(String(r.model)),
+    codex: recentCodex(r),
     totalTokens: num(r.tokens),
     costUsd: numOrNull(r.cost_usd),
     subagent: r.is_subagent === true,

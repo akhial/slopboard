@@ -224,7 +224,7 @@ function QuickFind({ people }: { people: PersonRef[] }) {
       group: "Usage",
     },
     {
-      name: "Models",
+      name: "Models & Codex speed",
       icon: <Icon name="layers" />,
       href: hrefFor({ personId: null, view: "usage", usage: "models" }),
       group: "Usage",

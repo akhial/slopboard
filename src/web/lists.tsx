@@ -1,6 +1,7 @@
 import { useState } from "react";
-import type { Board } from "../shared/api.ts";
+import type { Board, CodexSpeed } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
+import { RequestSpeed, SPEED_LABELS } from "./codex-speed.tsx";
 import { go, personHref, providerLabel, rangeInfo } from "./data.ts";
 import { clockFor, compact, count, full, pct, usd } from "./format.ts";
 import { castOf, SplitBar, SplitLegend, Who } from "./ui.tsx";
@@ -155,12 +156,19 @@ export function Models({ board }: { board: Board }) {
 export function Feed({ board }: { board: Board }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
+  const [speed, setSpeed] = useState("");
+  const speeds = (Object.keys(SPEED_LABELS) as CodexSpeed[]).filter((s) =>
+    board.recent.some((e) => e.codex?.speed === s),
+  );
+  const selected = speeds.find((s) => s === speed);
+  const hasSpeeds = speeds.length > 0;
   const cast = castOf(board);
   const clock = clockFor(board.timezone);
   const costLabel = board.costMode === "subscription" ? "Spend" : "API value";
   const matches = board.recent.filter((e) => {
     if (filter === "failed" && !e.failed) return false;
     if (filter === "subagents" && !e.subagent) return false;
+    if (selected && e.codex?.speed !== selected) return false;
     return [cast.name(e.personId), e.model, e.modelName].some((v) =>
       v.toLowerCase().includes(query.trim().toLowerCase()),
     );
@@ -168,7 +176,7 @@ export function Feed({ board }: { board: Board }) {
   const { visible, pager, reset } = usePage(matches);
 
   return (
-    <section className="panel u-list u-requests">
+    <section className={`panel u-list u-requests${hasSpeeds ? " has-speeds" : ""}`}>
       <header className="u-heading">
         <div>
           <h2>Recent requests</h2>
@@ -187,6 +195,23 @@ export function Feed({ board }: { board: Board }) {
               setQuery(event.target.value);
             }}
           />
+          {hasSpeeds && (
+            <select
+              aria-label="Filter by Codex speed"
+              value={selected ?? ""}
+              onChange={(event) => {
+                reset();
+                setSpeed(event.target.value);
+              }}
+            >
+              <option value="">All speeds</option>
+              {speeds.map((s) => (
+                <option key={s} value={s}>
+                  {SPEED_LABELS[s]}
+                </option>
+              ))}
+            </select>
+          )}
           <select
             aria-label="Request type"
             value={filter}
@@ -207,6 +232,7 @@ export function Feed({ board }: { board: Board }) {
             <span>Time</span>
             <span>Developer</span>
             <span>Model</span>
+            {hasSpeeds && <span>Speed</span>}
             <span>Status</span>
             <span>Tokens</span>
             <span>{costLabel}</span>
@@ -227,6 +253,7 @@ export function Feed({ board }: { board: Board }) {
                     {e.modelName || e.model}
                     {e.subagent && <small>Subagent</small>}
                   </span>
+                  {hasSpeeds && (e.codex ? <RequestSpeed codex={e.codex} /> : <span className="no-speed">—</span>)}
                   <span className={`u-state${e.failed ? " u-alert" : ""}`}>{e.failed ? "Failed" : "OK"}</span>
                   <b title={full(e.totalTokens)}>
                     {compact(e.totalTokens)}

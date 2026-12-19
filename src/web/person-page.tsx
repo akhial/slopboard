@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { PersonDayPoint, PersonDetail, PersonModelRow, PersonProviderRow, TokenCounts } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
+import { CodexSpeeds, RequestSpeed } from "./codex-speed.tsx";
 import { go, hrefFor, navigate, personHref, providerLabel, type UrlState } from "./data.ts";
 import { clockFor, compact, count, dayLabel, full, hourLabel, monthLabel, pct, usd, WEEKDAYS } from "./format.ts";
 import { Avatar, personStyle, SplitBar, TOKEN_KINDS, useSize } from "./ui.tsx";
@@ -1039,7 +1040,7 @@ function Requests({ detail }: Report) {
   );
   const clock = clockFor(detail.timezone);
   return (
-    <section className="pf-panel">
+    <section className="pf-panel pf-requests">
       <div className="pf-row pf-heading">
         <h2>Latest {detail.recent.length} requests</h2>
         <Switch
@@ -1074,6 +1075,7 @@ function Requests({ detail }: Report) {
               {compact(event.totalTokens)} <small>tokens</small>
             </span>
             <b>{money(event.costUsd)}</b>
+            {event.codex && <RequestSpeed codex={event.codex} />}
           </li>
         ))}
       </ol>
@@ -1129,7 +1131,12 @@ export function PersonPage({
       </nav>
       <div key={period} className="pf-content">
         {section === null && <Trends detail={detail} />}
-        {section === "models" && <Models detail={detail} />}
+        {section === "models" && (
+          <>
+            <CodexSpeeds models={detail.models} profile />
+            <Models detail={detail} />
+          </>
+        )}
         {section === "activity" &&
           (detail.summary.requests ? (
             <div className="pf-activity">

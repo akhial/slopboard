@@ -26,8 +26,10 @@ import type {
   ProviderEconomics,
   RangeKey,
   RecordCard,
+  SpeedUsage,
   TokenCounts,
 } from "../shared/api.ts";
+import { codexSpeed } from "../shared/codex.ts";
 import { clockFor, compact, duration, full, pct, usd } from "./format.ts";
 
 export type Scenario = "normal" | "quiet" | "empty" | "never" | "sharedonly" | "lagging" | "stale" | "error" | "flaky";
@@ -58,7 +60,7 @@ const LAGGING_SECONDS = 2 * 60 + 20;
 // ---------------------------------------------------------------------------------------------
 // Models. Prices are USD per million tokens: [input, cache read, cache write, output].
 // The Claude rows follow the public price list (cache write taken as 1.25x input); the Codex row
-// is a placeholder and the preview model is deliberately unpriced.
+// is a placeholder and Sol is deliberately unpriced.
 
 interface ModelDef {
   id: string;
@@ -104,17 +106,17 @@ const MODELS: readonly ModelDef[] = [
     reasoning: 0.1,
   },
   {
-    id: "gpt-5.3-codex",
-    name: "GPT-5.3 Codex",
-    provider: "openai",
+    id: "gpt-6.2-astra",
+    name: "GPT-6.2 Astra",
+    provider: "codex",
     price: [1.5, 0.15, 0, 12],
     writesCache: false,
     reasoning: 0.6,
   },
   {
-    id: "codex-nightly-preview",
-    name: "Codex Nightly (preview)",
-    provider: "openai",
+    id: "gpt-6.2-sol",
+    name: "GPT-6.2 Sol",
+    provider: "codex",
     price: null,
     writesCache: false,
     reasoning: 0.5,
@@ -173,6 +175,7 @@ const PEOPLE: readonly Profile[] = [
     models: [
       [M.fable, 8],
       [M.opus, 2],
+      [M.codex, 3],
     ],
     subModels: [
       [M.haiku, 5],
@@ -243,6 +246,7 @@ const PEOPLE: readonly Profile[] = [
       [M.sonnet, 5],
       [M.fable, 3],
       [M.haiku, 2],
+      [M.codex, 3],
     ],
     subModels: [
       [M.haiku, 8],
@@ -458,6 +462,31 @@ interface Ev {
   /** 0 for the root session, otherwise a subagent session id. */
   sub: number;
   failed: boolean;
+}
+
+// Derive the tier from the same turn in the feed, the team report and the profile.
+function mockCodex(e: Ev): LiveEvent["codex"] {
+  if (MODELS[e.m]?.provider !== "codex") return null;
+  const roll = Math.floor(e.t) % 100;
+  const requested = roll < (e.m === M.codex ? 16 : 8) ? "ultrafast" : roll < 49 ? "priority" : "default";
+  const reported = e.failed ? null : roll === 20 ? "default" : requested;
+  return { requested, effective: requested, reported, speed: codexSpeed(reported ?? requested) };
+}
+
+function addSpeed(rows: SpeedUsage[], e: Ev) {
+  const codex = mockCodex(e);
+  if (!codex || e.failed) return;
+  const { speed } = codex;
+  let row = rows.find((r) => r.speed === speed);
+  if (!row) {
+    row = { speed, requests: 0, tokens: 0, confirmed: 0, firstTokenMs: 0, timedRequests: 0 };
+    rows.push(row);
+  }
+  row.requests++;
+  row.tokens += e.total;
+  if (codex.reported) row.confirmed++;
+  row.firstTokenMs += (speed === "ultrafast" ? 175 : speed === "fast" ? 410 : 980) + (Math.floor(e.t) % 350);
+  row.timedRequests++;
 }
 
 let nextSession = 1;
@@ -939,6 +968,7 @@ export function mockBoard(
     total: 0,
     cost: 0,
     byPerson: new Array<number>(PEOPLE.length).fill(0),
+    speeds: [] as SpeedUsage[],
   }));
   const threads = new Map<number, ThreadAgg>();
   const hourSlots = new Map<number, { tokens: number; requests: number; people: Set<number> }>();
@@ -985,6 +1015,7 @@ export function mockBoard(
     }
 
     ma.requests++;
+    addSpeed(ma.speeds, e);
     ma.inp += e.inp;
     ma.cr += e.cr;
     ma.cw += e.cw;
@@ -1178,6 +1209,7 @@ export function mockBoard(
         displayName: def?.name ?? "Unknown",
         provider: def?.provider ?? "unknown",
         requests: ma.requests,
+        codexSpeeds: ma.speeds,
         tokens: tokensOf(ma),
         effectiveTokens: eff,
         costUsd: def?.price ? ma.cost / 50 : null,
@@ -1390,6 +1422,7 @@ export function mockBoard(
       personId: PEOPLE[e.p]?.id ?? "unknown",
       model: MODELS[e.m]?.id ?? "unknown",
       modelName: MODELS[e.m]?.name ?? "Unknown",
+      codex: mockCodex(e),
       totalTokens: e.total,
       costUsd: e.cost === null ? null : e.cost / 50,
       subagent: e.sub !== 0,
@@ -1448,7 +1481,7 @@ export function mockBoard(
 
   const allMockPools: PoolStatus[] = [
     makeMockPool("anthropic", [0, 12, 0, 65, 0, 31, 0, 47], 2.9, 20, 100),
-    makeMockPool("openai", [58], 0.8, 45.5, 100),
+    makeMockPool("codex", [58], 0.8, 45.5, 100),
     {
       ...makeMockPool("antigravity", [43, 82], 1.2, 32, 100),
       accountFiveHour: [
@@ -1827,7 +1860,7 @@ export function mockPersonDetail(
   });
   const byMonth = new Map<string, MonthBucket>();
   const byDay = new Map<string, MonthBucket>();
-  const byModel = new Map<number, MonthBucket & { eff: number }>();
+  const byModel = new Map<number, MonthBucket & { eff: number; speeds: SpeedUsage[] }>();
   const byProv = new Map<string, MonthBucket>();
   const byHour = new Array<number>(24).fill(0);
   const heat = new Map<number, HeatCell>();
@@ -1891,8 +1924,9 @@ export function mockPersonDetail(
     add(db);
 
     let mod = byModel.get(e.m);
-    if (!mod) byModel.set(e.m, (mod = { ...newBucket(), eff: 0 }));
+    if (!mod) byModel.set(e.m, (mod = { ...newBucket(), eff: 0, speeds: [] }));
     add(mod);
+    addSpeed(mod.speeds, e);
     mod.eff += e.inp + 0.1 * e.cr + 1.25 * e.cw + 5 * e.out;
 
     const prov = (MODELS[e.m]?.provider ?? "unknown").toLowerCase();
@@ -1920,6 +1954,7 @@ export function mockPersonDetail(
       personId,
       model: MODELS[e.m]?.id ?? "unknown",
       modelName: MODELS[e.m]?.name ?? "Unknown",
+      codex: mockCodex(e),
       totalTokens: e.total,
       costUsd: e.cost === null ? null : e.cost / 50,
       subagent: e.sub !== 0,
@@ -2025,6 +2060,7 @@ export function mockPersonDetail(
         failedRequests: b.failed,
         tokens: tokensOf(b),
         effectiveTokens: b.eff,
+        codexSpeeds: b.speeds,
         costUsd,
         listCostUsd,
         quotaWeeks: costUsd !== null ? costUsd / 45 : 0,

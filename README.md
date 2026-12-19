@@ -8,6 +8,8 @@ Expand a row for a breakdown, including columns hidden on [mobile](docs/mobile.p
 
 Use **Quick find** (⌘K or Ctrl+K) to jump to a teammate or report. **Usage**, **Spending** and **Awards** keep your date range and provider filters. You can bookmark a specific report, month or profile tab.
 
+Open **Usage → Models** or a teammate’s **Models** tab to compare Standard, Fast and Ultrafast Codex requests. The report shows each speed’s share of successful requests, token volume and average time to first token where measured. Filter by speed under **Usage → Requests**. Expand a speed badge there or in a teammate’s **Activity** to see what the client requested, what the proxy forwarded and what Codex reported.
+
 Pause the [race animation](src/web/race.mp4) in the banner or use **Compact leaderboard** to hide it and shorten the rows. Your browser remembers both settings. With reduced motion enabled, the board shows a still image and only loads the animation if you press play.
 
 Every attempt sent to an AI provider is saved as its own database row, and you can query all of it with SQL (the standard language for searching databases).
@@ -159,7 +161,7 @@ slop holders history
 ```
 
 - **Public API list prices (`api_cost_usd`):** Input tokens, cache reads, cache writes (both 5-minute and 1-hour), and output tokens are each priced at their own LiteLLM rate (with `fast` multiplier where applicable). Used as relative intra-tick weights, shown in tooltips for comparison, and used as the fallback when no subscription data exists.
-- **Not modelled:** long-context pricing tiers (above 200k/272k tokens), priority and flex tiers, batch discounts, and per-image or per-search charges.
+- **Pricing limits.** Slopboard does not calculate separate priority premiums (including Codex Fast and Ultrafast), flex or batch discounts, long-context pricing above 200k/272k tokens, or per-image or per-search charges.
 
 ## Querying with SQL
 
@@ -209,7 +211,10 @@ The columns you will reach for most often are:
 - **Model and provider:** `model` (what actually ran upstream), `alias` (what the client asked for), `requested_model` (`alias` without a `(high)`-style thinking suffix), `provider`
 - **Threads and sessions:** `session_id`, `parent_session_id`, `thread_id`, `is_subagent`, `is_fork`, `is_compaction`
 - **Status and timing:** `trace_id`, `failed`, `status_code`, `latency_ms`, `ttft_ms` (time to first token)
+- **Codex speed** uses `service_tier` for the client’s choice, `effective_service_tier` for what the proxy forwarded, and `response_service_tier` or `upstream_service_tier` for what the provider reported. Each attempt has its own `speed`, even when several turns share a WebSocket connection.
 - **Tokens:** the token columns described below
+
+For Codex, `speed` uses the response tier first, then the upstream tier. Without either, Slopboard falls back to the proxy’s explicit speed, then the forwarded tier, then the requested tier. The UI marks these fallback values **Unconfirmed**. Both `priority` and `fast` count as Fast, `ultrafast` counts separately, and `auto` stays Auto unless a more specific tier is available. On upgrade, Slopboard recovers historical tiers from saved records. Attempts with no speed information appear as **Unknown**.
 
 ### Token counting
 

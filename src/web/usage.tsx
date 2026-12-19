@@ -1,6 +1,7 @@
 import type { Board } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { Heatmap, Timeline } from "./charts.tsx";
+import { CodexSpeeds } from "./codex-speed.tsx";
 import { go, hrefFor, type UsageSection } from "./data.ts";
 import { compact, count, full, pct } from "./format.ts";
 import { Feed, Models } from "./lists.tsx";
@@ -136,7 +137,10 @@ export function Usage({ board, section, ...planProps }: QuotaPlanProps & { secti
           <QuotaPlan board={board} {...planProps} />
         </>
       ) : section === "models" ? (
-        <Models board={board} />
+        <>
+          <CodexSpeeds models={board.models} />
+          <Models board={board} />
+        </>
       ) : section === "requests" ? (
         <Feed board={board} />
       ) : (

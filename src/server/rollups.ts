@@ -118,7 +118,7 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
           insert into events_bucket_rollup (
             bucket_utc, key_hash, provider, model, requested_model, speed,
             is_subagent, has_unclassified, has_sub_cost, has_quota,
-            total_events, ok_events, rate_limits,
+            total_events, ok_events, rate_limits, confirmed_events, ok_tokens,
             input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
             output_tokens, reasoning_tokens, unclassified_tokens, total_tokens,
             sub_cost_usd, quota_weeks, ttft_sum_ms, ttft_count, max_prompt_tokens,
@@ -138,6 +138,9 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
             count(*)::int as total_events,
             (count(*) filter (where not ev.failed))::int as ok_events,
             (count(*) filter (where ev.status_code = 429))::int as rate_limits,
+            (count(*) filter (where not ev.failed and
+              coalesce(ev.response_service_tier, ev.upstream_service_tier) <> 'unknown'))::int as confirmed_events,
+            coalesce(sum(ev.total_tokens) filter (where not ev.failed), 0)::bigint as ok_tokens,
             coalesce(sum(ev.input_tokens), 0)::bigint as input_tokens,
             coalesce(sum(ev.cache_read_tokens), 0)::bigint as cache_read_tokens,
             coalesce(sum(ev.cache_write_tokens), 0)::bigint as cache_write_tokens,
