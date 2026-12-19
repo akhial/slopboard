@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { buildAdminState } from "../admin.ts";
 import { buildBoard, resetBoardCaches } from "../board.ts";
 import { hashApiKey, insertEvents, normalizeRecord, type EventRow } from "../ingest.ts";
+import { listKeys, revocableKeys } from "../keys.ts";
 import { buildPersonDetail } from "../person.ts";
 import { refreshPrices } from "../prices.ts";
 import { ensureRollupsFresh, mergeBucketRanges, ROLLUP_BUCKET_MS } from "../rollups.ts";
+import { listSubscriptions } from "../subscriptions.ts";
 import { usageRecord, type SyntheticRecord } from "../synthetic.ts";
 import { assertBoard, assertPersonDetail } from "./contract.ts";
 import { createTestDb, SETUP_TIMEOUT, type TestDb } from "./pg.ts";
@@ -163,5 +166,115 @@ describe("analytics rollups", () => {
     const b3 = await buildBoard(db.sql, TZ_HALF_HOUR, "7d", 1);
     expect(b3.totals.requests).toBe(2);
     expect(b3.totals.failedRequests).toBe(0);
+  });
+
+  test("events_source_buckets and rollup-backed admin/key stats match raw events across insert, update, delete, and truncate", async () => {
+    await db.sql`truncate events restart identity cascade`;
+    await ensureRollupsFresh(db.sql);
+    expect(await db.sql`select 1 from events_source_buckets`).toHaveLength(0);
+
+    const KEY_ALICE_OLD = "sk-rollup-alice-revoked";
+    const KEY_UNASSIGNED = "sk-rollup-unassigned";
+    await db.sql`
+      insert into api_keys (key_hash, person_id, revoked_at)
+      values (${hashApiKey(KEY_ALICE_OLD)}, 'alice', now())
+      on conflict (key_hash) do nothing
+    `;
+
+    const t1 = new Date("2026-12-10T10:05:00.000Z");
+    const t2 = new Date("2026-12-10T10:20:00.000Z");
+    const t3 = new Date("2026-12-10T10:35:00.000Z");
+    const e1 = ev({
+      apiKey: KEY_ALICE,
+      at: t1,
+      source: "acct-1@example.com",
+      usage: { input: 1000, cacheRead: 2000, cacheWrite: 500, answer: 400, reasoning: 100 },
+    });
+    const e2 = ev({
+      apiKey: KEY_ALICE_OLD,
+      at: t2,
+      source: "acct-1@example.com",
+      speed: "fast",
+      usage: { input: 2000, cacheRead: 0, cacheWrite: 0, answer: 300, reasoning: 0 },
+    });
+    const e3 = ev({
+      apiKey: KEY_UNASSIGNED,
+      at: t3,
+      source: "acct-2@example.com",
+      model: "unpriced-model",
+      usage: { input: 500, cacheRead: 0, cacheWrite: 0, answer: 200, reasoning: 0 },
+    });
+    await insertEvents(db.sql, [e1, e2, e3]);
+
+    // Update sub_cost_usd & quota_weeks via direct SQL to exercise the update trigger on events_source_buckets.
+    await db.sql`
+      update events
+      set sub_cost_usd = case when event_id = ${e1.event_id} then 1.5 when event_id = ${e2.event_id} then 2.25 else null end,
+          quota_weeks = case when event_id = ${e1.event_id} then 0.02 when event_id = ${e2.event_id} then 0.03 else null end
+    `;
+
+    // Compare listSubscriptions() (backed by events_source_buckets) against raw events_v.
+    const subs = await listSubscriptions(db.sql, Date.parse("2026-12-10T12:00:00.000Z"));
+    const rawAgg = await db.sql<
+      {
+        provider: string;
+        source: string;
+        events: number;
+        quota_weeks: number;
+        sub_cost_usd: number | null;
+        api_cost_usd: number | null;
+      }[]
+    >`
+      select lower(provider) as provider, source,
+             count(*)::int as events,
+             coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
+             sum(sub_cost_usd)::float8 as sub_cost_usd,
+             sum(api_cost_usd)::float8 as api_cost_usd
+      from events_v
+      where source is not null
+      group by 1, 2
+      order by 1, 2`;
+    expect(subs.map((s) => ({ provider: s.provider, source: s.source, events: s.events }))).toEqual(
+      rawAgg.map((r) => ({ provider: r.provider, source: r.source, events: Number(r.events) })),
+    );
+    for (let i = 0; i < rawAgg.length; i++) {
+      expect(subs[i]!.quotaWeeks).toBeCloseTo(Number(rawAgg[i]!.quota_weeks), 9);
+      if (rawAgg[i]!.sub_cost_usd === null) expect(subs[i]!.subCostUsd).toBeNull();
+      else expect(subs[i]!.subCostUsd!).toBeCloseTo(Number(rawAgg[i]!.sub_cost_usd), 9);
+      if (rawAgg[i]!.api_cost_usd === null) expect(subs[i]!.apiCostUsd).toBeNull();
+      else expect(subs[i]!.apiCostUsd!).toBeCloseTo(Number(rawAgg[i]!.api_cost_usd), 9);
+    }
+
+    // Verify listKeys, revocableKeys, and buildAdminState person stats match raw events (including revoked keys).
+    const listing = await listKeys(db.sql, null);
+    expect(listing.keys.find((k) => k.keyHash === hashApiKey(KEY_ALICE))?.events).toBe(1);
+    expect(listing.keys.find((k) => k.keyHash === hashApiKey(KEY_ALICE_OLD))?.events).toBe(1);
+    expect(listing.keys.find((k) => k.keyHash === hashApiKey(KEY_UNASSIGNED))?.events).toBe(1);
+
+    const revocable = await revocableKeys(db.sql, "alice");
+    expect(revocable.keys).toHaveLength(1);
+    expect(revocable.keys[0]!.events).toBe(1);
+    expect(revocable.keys[0]!.lastSeenAt?.toISOString()).toBe(t1.toISOString());
+
+    const adminState = await buildAdminState(db.sql, null, "UTC", null);
+    const alice = adminState.people.find((p) => p.id === "alice");
+    expect(alice?.events).toBe(2);
+    expect(alice?.lastSeenAt).toBe(t2.toISOString());
+    const bob = adminState.people.find((p) => p.id === "bob");
+    expect(bob?.events).toBe(0);
+    expect(bob?.lastSeenAt).toBeNull();
+
+    // Direct SQL DELETE updates events_source_buckets and person stats.
+    await db.sql`delete from events where event_id = ${e2.event_id}`;
+    const afterDelete = await buildAdminState(db.sql, null, "UTC", null);
+    expect(afterDelete.subscriptions.find((s) => s.source === "acct-1@example.com")?.events).toBe(1);
+    expect(afterDelete.subscriptions.find((s) => s.source === "acct-1@example.com")?.subCostUsd).toBeCloseTo(1.5, 9);
+    expect(afterDelete.people.find((p) => p.id === "alice")?.events).toBe(1);
+    expect(afterDelete.people.find((p) => p.id === "alice")?.lastSeenAt).toBe(t1.toISOString());
+
+    // TRUNCATE clears events_source_buckets via trigger.
+    await db.sql`truncate events restart identity cascade`;
+    await ensureRollupsFresh(db.sql);
+    expect(await db.sql`select 1 from events_source_buckets`).toHaveLength(0);
   });
 });

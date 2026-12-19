@@ -100,6 +100,7 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
       const bucketIsos = [...bucketIsoSet];
       for (const batch of chunks(bucketIsos, 2000)) {
         await tx`delete from events_bucket_rollup where bucket_utc = any((${batch}::text[])::timestamptz[])`;
+        await tx`delete from events_source_buckets where bucket_utc = any((${batch}::text[])::timestamptz[])`;
         await tx`delete from events_thread_buckets where bucket_utc = any((${batch}::text[])::timestamptz[])`;
         await tx`delete from events_subagent_buckets where bucket_utc = any((${batch}::text[])::timestamptz[])`;
         await tx`delete from events_bucket_extremes where bucket_utc = any((${batch}::text[])::timestamptz[])`;
@@ -155,6 +156,34 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
           from events ev
           where ev.ts >= ${rangeStart}::timestamptz and ev.ts < ${rangeEnd}::timestamptz
           group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`;
+
+        await tx`
+          insert into events_source_buckets (
+            bucket_utc, provider, source, model, speed, has_unclassified,
+            total_events, input_tokens, cache_read_tokens, cache_write_tokens,
+            cache_write_1h_tokens, output_tokens, reasoning_tokens,
+            sub_cost_usd, quota_weeks
+          )
+          select
+            events_rollup_bucket_utc(ev.ts) as bucket_utc,
+            lower(ev.provider) as provider,
+            ev.source,
+            ev.model,
+            coalesce(ev.speed, '') as speed,
+            (ev.unclassified_tokens > 0) as has_unclassified,
+            count(*)::int as total_events,
+            coalesce(sum(ev.input_tokens), 0)::bigint as input_tokens,
+            coalesce(sum(ev.cache_read_tokens), 0)::bigint as cache_read_tokens,
+            coalesce(sum(ev.cache_write_tokens), 0)::bigint as cache_write_tokens,
+            coalesce(sum(ev.cache_write_1h_tokens), 0)::bigint as cache_write_1h_tokens,
+            coalesce(sum(ev.output_tokens), 0)::bigint as output_tokens,
+            coalesce(sum(ev.reasoning_tokens), 0)::bigint as reasoning_tokens,
+            sum(ev.sub_cost_usd)::float8 as sub_cost_usd,
+            sum(ev.quota_weeks)::float8 as quota_weeks
+          from events ev
+          where ev.ts >= ${rangeStart}::timestamptz and ev.ts < ${rangeEnd}::timestamptz
+            and ev.source is not null
+          group by 1, 2, 3, 4, 5, 6`;
 
         await tx`
           insert into events_thread_buckets (

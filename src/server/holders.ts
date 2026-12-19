@@ -973,9 +973,18 @@ export async function transferHolderAllocation(
 
 export async function listHolderHistory(
   sql: Db,
-  opts: { provider?: string | null; holder?: string | null; limit?: number } = {},
+  opts: {
+    provider?: string | null;
+    holder?: string | null;
+    limit?: number;
+    holders?: readonly HolderRow[];
+    allocations?: readonly AllocationRow[];
+  } = {},
 ): Promise<HolderChangeEvent[]> {
-  const [holders, allocations] = await Promise.all([listHoldersRaw(sql), listAllocationsRaw(sql)]);
+  const [holders, allocations] = await Promise.all([
+    opts.holders ? Promise.resolve(opts.holders) : listHoldersRaw(sql),
+    opts.allocations ? Promise.resolve(opts.allocations) : listAllocationsRaw(sql),
+  ]);
   let holderId: string | null = null;
   if (opts.holder) {
     const h = await findHolder(sql, opts.holder);
@@ -992,13 +1001,26 @@ export async function listHolderHistory(
 
 export async function buildHolderOverview(
   sql: Db,
-  opts: { nowMs?: number; tz?: string; asOf?: string | null; providers?: readonly string[] | null } = {},
+  opts: {
+    nowMs?: number;
+    tz?: string;
+    asOf?: string | null;
+    providers?: readonly string[] | null;
+    holders?: readonly HolderRow[];
+    allocations?: readonly AllocationRow[];
+    subscriptions?: readonly AccountSummary[];
+  } = {},
 ): Promise<HolderOverview | null> {
-  const holders = await listHoldersRaw(sql);
+  const holders = opts.holders ?? (await listHoldersRaw(sql));
   if (holders.length === 0) return null;
   const nowMs = opts.nowMs ?? Date.now();
   const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
-  const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
+  const [allocations, subs] = await Promise.all([
+    opts.allocations ? Promise.resolve(opts.allocations) : listAllocationsRaw(sql),
+    opts.subscriptions
+      ? Promise.resolve(opts.subscriptions)
+      : listSubscriptions(sql, nowMs, { includeEventStats: false }),
+  ]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
   const supplyForDay = (_dayStr: string, dayMs: number) =>
     summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
@@ -1014,13 +1036,26 @@ export async function buildHolderOverview(
 
 export async function buildHolderMonthlyBilling(
   sql: Db,
-  opts: { nowMs?: number; tz?: string; asOf?: string | null; providers?: readonly string[] | null } = {},
+  opts: {
+    nowMs?: number;
+    tz?: string;
+    asOf?: string | null;
+    providers?: readonly string[] | null;
+    holders?: readonly HolderRow[];
+    allocations?: readonly AllocationRow[];
+    subscriptions?: readonly AccountSummary[];
+  } = {},
 ): Promise<HolderMonthlyBilling[]> {
-  const holders = await listHoldersRaw(sql);
+  const holders = opts.holders ?? (await listHoldersRaw(sql));
   if (holders.length === 0) return [];
   const nowMs = opts.nowMs ?? Date.now();
   const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
-  const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
+  const [allocations, subs] = await Promise.all([
+    opts.allocations ? Promise.resolve(opts.allocations) : listAllocationsRaw(sql),
+    opts.subscriptions
+      ? Promise.resolve(opts.subscriptions)
+      : listSubscriptions(sql, nowMs, { includeEventStats: false }),
+  ]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
   const supplyForDay = (_dayStr: string, dayMs: number) =>
     summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
@@ -1043,7 +1078,10 @@ export async function buildHolderMonthReport(
   const holders = await listHoldersRaw(sql);
   if (holders.length === 0) return null;
   const nowMs = opts.nowMs ?? Date.now();
-  const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
+  const [allocations, subs] = await Promise.all([
+    listAllocationsRaw(sql),
+    listSubscriptions(sql, nowMs, { includeEventStats: false }),
+  ]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
   const supplyForDay = (_dayStr: string, dayMs: number) =>
     summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
