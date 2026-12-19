@@ -708,7 +708,14 @@ export function analyzeBillingCycles(
   // inside the new billing cycle). Only applied to segments not cut short by a
   // subsequent upgrade inside the same cycle (those are time-prorated instead).
   for (const seg of segments) {
-    if (!seg.isUpgrade || !seg.resetOnStart || seg.startResetAtMs === null) continue;
+    if (!seg.isUpgrade) continue;
+    if (opts.provider === "codex") {
+      // The earlier tier is priced separately by buildAccountCostFn. Its
+      // reset bonuses must not discount the new tier in the shared cycle.
+      const entry = cycleBonuses.get(billingCycleFor(seg.startMs, opts.billingDay).key);
+      if (entry) entry.resets = entry.resets.filter((reset) => reset.tsMs >= seg.startMs);
+    }
+    if (!seg.resetOnStart || seg.startResetAtMs === null) continue;
     const remainingMs = seg.startResetAtMs - seg.startMs;
     if (!(remainingMs > 0 && remainingMs < WEEK_MS - EARLY_RESET_MARGIN_MS)) continue;
     const startCycle = billingCycleFor(seg.startMs, opts.billingDay);

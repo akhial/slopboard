@@ -139,6 +139,28 @@ describe("billing cycles and reset detection", () => {
     expect(upCycle.costPerWeek).toBeCloseTo(200 / (30 / 7 + 1.0 + expectedUpgradeBonus), 6);
   });
 
+  test("Codex keeps early reset bonuses on the tier that earned them", () => {
+    const day = (d: number) => Date.UTC(2026, 11, d);
+    const points: QuotaPoint[] = [
+      { tsMs: day(9), usedPct: 100, resetAtMs: day(12), plan: "pro" },
+      { tsMs: day(10), usedPct: 0, resetAtMs: day(17), plan: "pro" },
+      { tsMs: day(18), usedPct: 100, resetAtMs: day(24), plan: "pro" },
+      { tsMs: day(19), usedPct: 0, resetAtMs: day(26), plan: "promax" },
+      { tsMs: day(23), usedPct: 100, resetAtMs: day(26), plan: "promax" },
+      { tsMs: day(25), usedPct: 0, resetAtMs: day(32), plan: "promax" },
+    ];
+    const cycle = (count: number) =>
+      analyzeBillingCycles(points.slice(0, count), {
+        provider: "codex",
+        billingDay: 4,
+        explicitMonthlyCost: null,
+        explicitPlan: null,
+      }).get("2026-12-04")!;
+    expect(cycle(3).bonusWeeks).toBeCloseTo(2 / 7, 6);
+    expect(cycle(4).costPerWeek).toBeCloseTo(500 / (31 / 7), 6);
+    expect(cycle(6).bonusWeeks).toBeCloseTo(1 / 7, 6);
+  });
+
   test("infers post-upgrade billing day automatically and credits short first-week bonus across midnight boundary", () => {
     const proStart = Date.UTC(2026, 11, 3, 7, 6);
     const max5Start = Date.UTC(2026, 11, 5, 11, 16);
