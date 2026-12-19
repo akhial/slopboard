@@ -18,6 +18,7 @@ import { canUncancel } from "../shared/api.ts";
 import { getMeta, num, numOrNull, setMeta, type Db } from "./db.ts";
 import { UsageError } from "./keys.ts";
 import type { ProxyClient, QuotaHistoryAccount, QuotaHistoryResponse } from "./proxy.ts";
+import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -282,9 +283,18 @@ function isTransientDrop(points: readonly QuotaPoint[], index: number, highWater
  * unambiguously reverts to both the pre-drop `resetAt` (±10 min) and pre-drop
  * utilization (`>= hw - 2`), so genuine resets and tier upgrades are never touched.
  */
+function ensureSortedByTs<T extends QuotaPoint>(points: readonly T[]): readonly T[] {
+  for (let i = 1; i < points.length; i++) {
+    if (points[i]!.tsMs < points[i - 1]!.tsMs) {
+      return [...points].sort((a, b) => a.tsMs - b.tsMs);
+    }
+  }
+  return points;
+}
+
 export function filterGlitchSamples<T extends QuotaPoint>(points: readonly T[]): T[] {
-  if (points.length < 3) return [...points].sort((a, b) => a.tsMs - b.tsMs);
-  const sorted = [...points].sort((a, b) => a.tsMs - b.tsMs);
+  const sorted = ensureSortedByTs(points);
+  if (sorted.length < 3) return [...sorted];
   const out: T[] = [];
   let hw: number | null = null;
   let curResetAtMs: number | null = null;
@@ -348,8 +358,12 @@ function nextKnownPlan(points: readonly QuotaPoint[], index: number, maxLookahea
  * `max -> max20` and using plan lookahead for plan-less event headers that
  * precede a tier-upgrade poll.
  */
-export function extractTierSegments(points: readonly QuotaPoint[], provider: string): TierSegment[] {
-  const sorted = filterGlitchSamples(points);
+export function extractTierSegments(
+  points: readonly QuotaPoint[],
+  provider: string,
+  opts?: { samplesAlreadyCleaned?: boolean },
+): TierSegment[] {
+  const sorted = opts?.samplesAlreadyCleaned ? points : filterGlitchSamples(points);
   const segments: TierSegment[] = [];
   let hw: number | null = null;
   let curResetAtMs: number | null = null;
@@ -574,10 +588,12 @@ export function analyzeBillingCycles(
     billingDay: number | null;
     explicitMonthlyCost: number | null;
     explicitPlan: string | null;
+    samplesAlreadyCleaned?: boolean;
+    segments?: readonly TierSegment[];
   },
 ): Map<string, CyclePricing> {
-  const sorted = filterGlitchSamples(points);
-  const segments = extractTierSegments(sorted, opts.provider);
+  const sorted = opts.samplesAlreadyCleaned ? points : filterGlitchSamples(points);
+  const segments = opts.segments ?? extractTierSegments(sorted, opts.provider, { samplesAlreadyCleaned: true });
   const resolvedFallback = resolvePlanTimeline(sorted, opts.explicitPlan, opts.provider);
 
   const cycleBonuses = new Map<string, { cycle: BillingCycle; resets: DetectedReset[]; plan: string | null }>();
@@ -2486,7 +2502,7 @@ export async function upsertSubscription(
 async function assertCancellationRemovable(sql: Db, provider: string, source: string): Promise<void> {
   if (canUncancel(provider)) return;
   const nowMs = Date.now();
-  const account = (await listSubscriptions(sql, nowMs)).find(
+  const account = (await listSubscriptions(sql, nowMs, { includeEventStats: false })).find(
     (a) => a.provider.toLowerCase() === provider && a.source === source,
   );
   if (!account?.endsAt || Date.parse(account.endsAt) <= nowMs) return;
@@ -2555,8 +2571,23 @@ export async function deleteSubscription(sql: Db, provider: string, source: stri
   return res.length > 0;
 }
 
+export interface ListSubscriptionsOptions {
+  /** Include per-account event/quota/cost aggregates from `events_source_buckets`. Default true. */
+  includeEventStats?: boolean;
+  /** Caller already ran `ensureRollupsFresh(sql)` in this request. */
+  rollupsFresh?: boolean;
+}
+
 /** Lists every configured or observed account with its current billing cycle pricing and spend. */
-export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<AccountSummary[]> {
+export async function listSubscriptions(
+  sql: Db,
+  nowMs = Date.now(),
+  opts: ListSubscriptionsOptions = {},
+): Promise<AccountSummary[]> {
+  const includeEventStats = opts.includeEventStats ?? true;
+  if (includeEventStats && !opts.rollupsFresh) {
+    await ensureRollupsFresh(sql);
+  }
   const [subRows, sampleRows, eventAggRows] = await Promise.all([
     sql<Record<string, unknown>[]>`
       select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, updated_at
@@ -2566,15 +2597,19 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       from quota_samples
       where window_id = ${SEVEN_DAY_WINDOW}
       order by provider, source, ts`,
-    sql<Record<string, unknown>[]>`
-      select lower(provider) as provider, source,
-             count(*)::int as events,
-             coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
-             sum(sub_cost_usd)::float8 as sub_cost_usd,
-             sum(api_cost_usd)::float8 as api_cost_usd
-      from events_v
-      where source is not null
-      group by 1, 2`,
+    includeEventStats
+      ? (sql.unsafe(`
+          select
+            r.provider,
+            r.source,
+            sum(r.total_events)::int as events,
+            coalesce(sum(r.quota_weeks), 0)::float8 as quota_weeks,
+            sum(r.sub_cost_usd)::float8 as sub_cost_usd,
+            sum(${ROLLUP_API_COST_SQL})::float8 as api_cost_usd
+          from events_source_buckets r
+          left join model_pricing mp on mp.model = r.model
+          group by 1, 2`) as Promise<Record<string, unknown>[]>)
+      : Promise.resolve<Record<string, unknown>[]>([]),
   ]);
 
   const subs = new Map<
@@ -2643,9 +2678,9 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
   const out: AccountSummary[] = [];
   for (const [key, { provider, source }] of allKeys) {
     const sub = subs.get(key);
-    const samples = samplesByAccount.get(key) ?? [];
+    const samples = filterGlitchSamples(samplesByAccount.get(key) ?? []);
     const agg = aggByAccount.get(key);
-    const segments = extractTierSegments(samples, provider);
+    const segments = extractTierSegments(samples, provider, { samplesAlreadyCleaned: true });
     const { billingDay, inferredFromUpgrade } = resolveEffectiveBillingDay(
       sub?.billingDay ?? null,
       sub?.updatedAtMs ?? null,
@@ -2662,6 +2697,8 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       billingDay,
       explicitMonthlyCost,
       explicitPlan,
+      samplesAlreadyCleaned: true,
+      segments,
     });
     const curCycleKey = billingCycleFor(nowMs, billingDay).key;
     let currentCycle = cycles.get(curCycleKey) ?? null;

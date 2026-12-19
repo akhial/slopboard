@@ -8,6 +8,7 @@ import { type Db, num } from "./db.ts";
 import { slugify } from "./format.ts";
 import { hashApiKey } from "./ingest.ts";
 import type { ProxyClient } from "./proxy.ts";
+import { ensureRollupsFresh } from "./rollups.ts";
 
 export class UsageError extends Error {
   constructor(message: string) {
@@ -160,12 +161,17 @@ export interface RevocableKey {
 
 /** The active keys of `name`, with how much each has been used: what `keys revoke` would remove. */
 export async function revocableKeys(sql: Db, name: string): Promise<{ person: Person; keys: RevocableKey[] }> {
-  const person = await requirePerson(sql, name);
+  const [person] = await Promise.all([requirePerson(sql, name), ensureRollupsFresh(sql)]);
   const rows = await sql`
-    select k.key_hash, k.label, count(e.event_id) as events, max(e.ts) as last_seen
-    from api_keys k left join events e on e.key_hash = k.key_hash
+    select k.key_hash, k.label, coalesce(u.events, 0)::bigint as events, u.last_seen
+    from api_keys k
+    left join (
+      select key_hash, sum(total_events)::bigint as events, max(last_ts) as last_seen
+      from events_bucket_rollup
+      where key_hash <> ''
+      group by key_hash
+    ) u on u.key_hash = k.key_hash
     where k.person_id = ${person.id} and k.revoked_at is null
-    group by k.key_hash, k.label, k.created_at
     order by k.created_at, k.key_hash`;
   return {
     person,
@@ -324,28 +330,40 @@ export interface KeyListing {
 export async function listKeys(
   sql: Db,
   proxy: ProxyClient | null,
+  opts: { rollupsFresh?: boolean } = {},
 ): Promise<{ keys: KeyListing[]; proxyError: string | null }> {
-  let proxyHashes: Set<string> | null = null;
-  let proxyError: string | null = null;
-  if (proxy) {
-    try {
-      proxyHashes = new Set((await proxy.getApiKeys()).keys.map(hashApiKey));
-    } catch (error) {
-      proxyError = (error as Error).message;
-    }
-  }
+  const proxyPromise = proxy
+    ? proxy.getApiKeys().then(
+        (res) => ({ hashes: new Set(res.keys.map(hashApiKey)), error: null as string | null }),
+        (error) => ({ hashes: null as Set<string> | null, error: (error as Error).message }),
+      )
+    : Promise.resolve({ hashes: null as Set<string> | null, error: null as string | null });
+
+  const usagePromise = (async () => {
+    if (!opts.rollupsFresh) await ensureRollupsFresh(sql);
+    return sql`
+      select key_hash, sum(total_events)::bigint as n, max(last_ts) as last
+      from events_bucket_rollup
+      where key_hash <> ''
+      group by 1`;
+  })();
+
+  const assignedPromise = sql`
+    select k.key_hash, k.person_id, p.name, k.label, k.created_at, k.revoked_at
+    from api_keys k join people p on p.id = k.person_id
+    order by p.name, k.created_at`;
+
+  const [proxyResult, usageRows, assigned] = await Promise.all([proxyPromise, usagePromise, assignedPromise]);
+  const proxyHashes = proxyResult.hashes;
+  const proxyError = proxyResult.error;
 
   const usage = new Map<string, { events: number; lastSeenAt: Date | null }>();
-  for (const r of await sql`select key_hash, count(*) as n, max(ts) as last from events where key_hash is not null group by 1`) {
+  for (const r of usageRows) {
     usage.set(String(r.key_hash), { events: num(r.n), lastSeenAt: (r.last as Date | null) ?? null });
   }
 
   const out: KeyListing[] = [];
   const seen = new Set<string>();
-  const assigned = await sql`
-    select k.key_hash, k.person_id, p.name, k.label, k.created_at, k.revoked_at
-    from api_keys k join people p on p.id = k.person_id
-    order by p.name, k.created_at`;
   for (const r of assigned) {
     const hash = String(r.key_hash);
     seen.add(hash);

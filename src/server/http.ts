@@ -20,6 +20,7 @@ import {
 } from "../shared/api.ts";
 import {
   buildAdminState,
+  buildAdminTargetsState,
   buildClearCookieHeader,
   buildSessionCookieHeader,
   createSessionToken,
@@ -316,8 +317,8 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     try {
       await saveSubscriptionTargets(deps.sql, body.targets as AdminTargetMap | null);
       invalidateCaches();
-      const state = await buildAdminState(deps.sql, proxy, deps.boardTz, deps.subscriptionTarget ?? null);
-      return json({ ok: true, targets: state.targets });
+      const targets = await buildAdminTargetsState(deps.sql, deps.subscriptionTarget ?? null);
+      return json({ ok: true, targets });
     } catch (error) {
       return adminErrorResponse(error, "admin targets");
     }
@@ -408,7 +409,9 @@ export function startServer(deps: ServerDeps): Server<undefined> {
       const updated = await deps.sql.begin(async (tx) => {
         if (cancelledAt && body.expectedEndsDate !== undefined) {
           await tx`select 1 from subscriptions where provider = ${provider} and source = ${source} for update`;
-          const account = (await listSubscriptions(tx)).find((s) => s.provider === provider && s.source === source);
+          const account = (await listSubscriptions(tx, Date.now(), { includeEventStats: false })).find(
+            (s) => s.provider === provider && s.source === source,
+          );
           const { endMs } = billingCycleFor(cancelledAt.getTime(), account?.billingDay ?? null);
           const endsDate = new Date(endMs).toISOString().slice(0, 10);
           if (body.expectedEndsDate !== endsDate) {
@@ -424,7 +427,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
       const sync = await syncSubscriptionEndDate(provider, source);
       await recomputeSubscriptionCosts(deps.sql);
       invalidateCaches();
-      const summary = (await listSubscriptions(deps.sql)).find(
+      const summary = (await listSubscriptions(deps.sql, Date.now(), { includeEventStats: false })).find(
         (s) => s.provider.toLowerCase() === provider && s.source === source,
       );
       return json({

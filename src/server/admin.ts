@@ -13,11 +13,19 @@ import type {
   AdminTargetsState,
 } from "../shared/api.ts";
 import { sortAvailableProviders } from "./board.ts";
-import { type Db, num } from "./db.ts";
-import { buildHolderMonthlyBilling, buildHolderOverview, listHolderHistory, todayInTz } from "./holders.ts";
+import type { Db } from "./db.ts";
+import {
+  buildHolderMonthlyBilling,
+  buildHolderOverview,
+  listAllocationsRaw,
+  listHolderHistory,
+  listHoldersRaw,
+  todayInTz,
+} from "./holders.ts";
 import { listKeys, UsageError } from "./keys.ts";
 import { listPaymentCards } from "./payment-cards.ts";
 import type { ProxyClient } from "./proxy.ts";
+import { ensureRollupsFresh } from "./rollups.ts";
 import type { SubscriptionTargets, TargetRange } from "./subscription-plan.ts";
 import { listSubscriptions } from "./subscriptions.ts";
 
@@ -283,43 +291,84 @@ export async function saveSubscriptionTargets(
 
 // ---------------------------------------------------------------- full admin state
 
+export async function buildAdminTargetsState(
+  sql: Db,
+  envFallbackTargets: TargetRange | SubscriptionTargets | null | undefined,
+): Promise<AdminTargetsState> {
+  const [targetInfo, subProviders, allocProviders, modelProviders] = await Promise.all([
+    loadEffectiveSubscriptionTargets(sql, envFallbackTargets),
+    sql<{ provider: string }[]>`select distinct lower(provider) as provider from subscriptions`,
+    sql<{ provider: string }[]>`select distinct lower(provider) as provider from holder_allocations`,
+    sql<{ provider: string }[]>`select distinct lower(provider) as provider from models`,
+  ]);
+  const providerSet = new Set<string>(["claude", "codex", "antigravity"]);
+  for (const r of subProviders) if (r.provider) providerSet.add(r.provider);
+  for (const r of allocProviders) if (r.provider) providerSet.add(r.provider);
+  for (const r of modelProviders) if (r.provider) providerSet.add(r.provider);
+  for (const k of Object.keys(targetInfo.targets ?? {})) if (k !== "*") providerSet.add(k);
+  return {
+    effective: targetInfo.targets ?? {},
+    source: targetInfo.source,
+    envFallback: targetInfo.envFallback,
+    providers: sortAvailableProviders(providerSet),
+  };
+}
+
 export async function buildAdminState(
   sql: Db,
   proxy: ProxyClient | null,
   boardTz: string,
   envFallbackTargets: TargetRange | SubscriptionTargets | null | undefined,
 ): Promise<AdminState> {
-  const today = todayInTz(Date.now(), boardTz);
+  const nowMs = Date.now();
+  const today = todayInTz(nowMs, boardTz);
+  await ensureRollupsFresh(sql);
 
   const [
     targetInfo,
     subs,
     subMetaRows,
     paymentCards,
-    holderOverview,
-    holderMonthlyBilling,
-    holderHistory,
+    holdersRows,
+    allocationsRows,
     keyListing,
     peopleRows,
-    keyStatsRows,
     eventProviderRows,
   ] = await Promise.all([
     loadEffectiveSubscriptionTargets(sql, envFallbackTargets),
-    listSubscriptions(sql),
+    listSubscriptions(sql, nowMs, { rollupsFresh: true }),
     sql<{ provider: string; source: string; note: string | null; payment_card_id: string | null }[]>`
       select provider, source, note, payment_card_id from subscriptions`,
     listPaymentCards(sql),
-    buildHolderOverview(sql, { tz: boardTz, asOf: today }),
-    buildHolderMonthlyBilling(sql, { tz: boardTz, asOf: today }),
-    listHolderHistory(sql, { limit: 100 }),
-    listKeys(sql, proxy),
+    listHoldersRaw(sql),
+    listAllocationsRaw(sql),
+    listKeys(sql, proxy, { rollupsFresh: true }),
     sql<{ id: string; name: string }[]>`select id, name from people order by lower(name), id`,
-    sql<{ person_id: string; events: unknown; last_seen: Date | null }[]>`
-      select k.person_id, count(e.event_id)::bigint as events, max(e.ts) as last_seen
-      from api_keys k
-      left join events e on e.key_hash = k.key_hash
-      group by k.person_id`,
     sql<{ provider: string }[]>`select distinct lower(provider) as provider from models`,
+  ]);
+
+  const [holderOverview, holderMonthlyBilling, holderHistory] = await Promise.all([
+    buildHolderOverview(sql, {
+      nowMs,
+      tz: boardTz,
+      asOf: today,
+      holders: holdersRows,
+      allocations: allocationsRows,
+      subscriptions: subs,
+    }),
+    buildHolderMonthlyBilling(sql, {
+      nowMs,
+      tz: boardTz,
+      asOf: today,
+      holders: holdersRows,
+      allocations: allocationsRows,
+      subscriptions: subs,
+    }),
+    listHolderHistory(sql, {
+      limit: 100,
+      holders: holdersRows,
+      allocations: allocationsRows,
+    }),
   ]);
 
   const metaByAccount = new Map<string, { note: string | null; paymentCardId: string | null }>();
@@ -392,32 +441,35 @@ export async function buildAdminState(
     lastSeenAt: k.lastSeenAt ? k.lastSeenAt.toISOString() : null,
   }));
 
-  const statsByPerson = new Map<string, { events: number; lastSeenAt: string | null }>();
-  for (const r of keyStatsRows) {
-    statsByPerson.set(String(r.person_id), {
-      events: num(r.events),
-      lastSeenAt: r.last_seen ? new Date(r.last_seen).toISOString() : null,
-    });
-  }
+  const statsByPerson = new Map<string, { events: number; lastSeenMs: number | null }>();
   const keyCountsByPerson = new Map<string, { total: number; active: number }>();
-  for (const k of keys) {
+  for (const k of keyListing.keys) {
     if (!k.personId) continue;
-    const entry = keyCountsByPerson.get(k.personId) ?? { total: 0, active: 0 };
-    entry.total += 1;
-    if (k.status === "active") entry.active += 1;
-    keyCountsByPerson.set(k.personId, entry);
+    const counts = keyCountsByPerson.get(k.personId) ?? { total: 0, active: 0 };
+    counts.total += 1;
+    if (k.status === "active") counts.active += 1;
+    keyCountsByPerson.set(k.personId, counts);
+
+    const stats = statsByPerson.get(k.personId) ?? { events: 0, lastSeenMs: null };
+    stats.events += k.events;
+    const seenMs = k.lastSeenAt ? k.lastSeenAt.getTime() : null;
+    if (seenMs !== null && (stats.lastSeenMs === null || seenMs > stats.lastSeenMs)) {
+      stats.lastSeenMs = seenMs;
+    }
+    statsByPerson.set(k.personId, stats);
   }
 
   const people: AdminPerson[] = peopleRows.map((p) => {
     const counts = keyCountsByPerson.get(p.id) ?? { total: 0, active: 0 };
-    const stats = statsByPerson.get(p.id) ?? { events: 0, lastSeenAt: null };
+    const stats = statsByPerson.get(p.id);
     return {
       id: p.id,
       name: p.name,
       keyCount: counts.total,
       activeKeyCount: counts.active,
-      events: stats.events,
-      lastSeenAt: stats.lastSeenAt,
+      events: stats?.events ?? 0,
+      lastSeenAt:
+        stats?.lastSeenMs !== null && stats?.lastSeenMs !== undefined ? new Date(stats.lastSeenMs).toISOString() : null,
     };
   });
 
