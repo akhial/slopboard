@@ -37,7 +37,7 @@
 .speed-picker,
 .speed-row b,
 .speed-share,
-.request-speed > span:first-child {
+.request-speed {
   display: flex;
   align-items: center;
 }
@@ -100,12 +100,6 @@
   left: auto;
   right: 0.6rem;
   transform: rotate(90deg);
-}
-.speed-report .u-mode {
-  width: fit-content;
-  max-width: 100%;
-  margin-top: 0.9rem;
-  flex-wrap: wrap;
 }
 .speed-body {
   display: grid;
@@ -234,11 +228,6 @@
   width: 0.94rem;
   height: 0.94rem;
 }
-.speed-trail code {
-  font: 500 0.94em var(--mono);
-  letter-spacing: -0.02em;
-}
-
 @container speed (max-width: 51rem) {
   .speed-grid {
     gap: 0.5rem;
@@ -335,13 +324,8 @@
   }
 }
 
-/* A request can change tiers between the client, the proxy and the response. */
 .request-speed {
   justify-self: start;
-  text-align: left;
-  border-radius: var(--r-s);
-}
-.request-speed > span:first-child {
   gap: 0.35rem;
   padding: 0.32rem 0.43rem;
   font: 670 0.79rem / 1.2 var(--font);
@@ -353,68 +337,7 @@
   width: 1.1rem;
   height: 0.76rem;
 }
-.request-speed .icon {
-  width: 0.8rem;
-  height: 0.8rem;
-  transform: rotate(90deg);
-}
-.request-speed[aria-expanded="true"] .icon {
-  transform: rotate(270deg);
-}
-.request-speed[aria-expanded="true"] > span:first-child,
-.request-speed:hover > span:first-child {
-  background: color-mix(in srgb, var(--mode-bar) 22%, transparent);
-}
-.request-speed small {
-  display: block;
-  margin-top: 0.18rem;
-  color: var(--muted);
-  font-size: 0.7rem;
-}
 .no-speed {
   color: var(--faint);
   padding-left: 0.45rem;
-}
-.speed-trail:where(:not([hidden])) {
-  grid-column: 1 / -1;
-  grid-row: 2;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-block: 0.1rem 0.2rem;
-  padding: 0.85rem;
-  border-radius: var(--r-m);
-  background: var(--card-2);
-  color: var(--muted);
-  text-align: left;
-  font-size: 0.8rem;
-}
-.speed-trail > div {
-  padding-inline: 0.8rem;
-}
-.speed-trail > div + div {
-  border-left: 1px solid var(--line-2);
-}
-.speed-trail dd {
-  overflow-wrap: anywhere;
-  margin-top: 0.18rem;
-}
-.speed-trail b {
-  color: var(--fg);
-  margin-right: 0.25em;
-  font-size: 0.88rem;
-}
-@container (max-width: 32rem) {
-  .speed-trail > div {
-    padding-inline: 0.45rem;
-  }
-  .speed-trail > div:first-child {
-    padding-left: 0;
-  }
-  .speed-trail > div:last-child {
-    padding-right: 0;
-  }
-  .speed-trail dd code {
-    display: block;
-    margin-top: 0.1rem;
-  }
 }

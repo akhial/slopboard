@@ -414,7 +414,7 @@ export async function buildPersonDetail(
            r.bucket_utc,
            lower(r.provider) as provider_lower,
            r.requested_model,
-           r.speed, r.requested_tier, r.forwarded_tier, r.reported_tier, r.confirmed_events, r.ok_tokens,
+           r.forwarded_speed, r.ok_tokens,
            r.ttft_sum_ms, r.ttft_count,
            r.is_subagent,
            r.has_sub_cost,

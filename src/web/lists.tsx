@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { Board, CodexSpeed } from "../shared/api.ts";
-import { codexSpeed } from "../shared/codex.ts";
 import { Icon } from "./art.tsx";
 import { RequestSpeed, SPEED_LABELS } from "./codex-speed.tsx";
 import { go, personHref, providerLabel, rangeInfo } from "./data.ts";
@@ -158,11 +157,10 @@ export function Feed({ board }: { board: Board }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [speed, setSpeed] = useState("");
-  const modes = Object.keys(SPEED_LABELS) as CodexSpeed[];
-  const speeds = modes.filter((s) => board.recent.some((e) => e.codex?.speed === s));
-  const requested = modes.filter((s) => board.recent.some((e) => e.codex && codexSpeed(e.codex.requested) === s));
+  const speeds = (Object.keys(SPEED_LABELS) as CodexSpeed[]).filter((s) =>
+    board.recent.some((e) => e.codex?.speed === s),
+  );
   const selected = speeds.find((s) => s === speed);
-  const choice = requested.find((s) => `requested-${s}` === speed);
   const hasSpeeds = speeds.length > 0;
   const cast = castOf(board);
   const clock = clockFor(board.timezone);
@@ -171,7 +169,6 @@ export function Feed({ board }: { board: Board }) {
     if (filter === "failed" && !e.failed) return false;
     if (filter === "subagents" && !e.subagent) return false;
     if (selected && e.codex?.speed !== selected) return false;
-    if (choice && (!e.codex || codexSpeed(e.codex.requested) !== choice)) return false;
     return [cast.name(e.personId), e.model, e.modelName].some((v) =>
       v.toLowerCase().includes(query.trim().toLowerCase()),
     );
@@ -201,27 +198,18 @@ export function Feed({ board }: { board: Board }) {
           {hasSpeeds && (
             <select
               aria-label="Filter by Codex speed"
-              value={choice ? `requested-${choice}` : (selected ?? "")}
+              value={selected ?? ""}
               onChange={(event) => {
                 reset();
                 setSpeed(event.target.value);
               }}
             >
               <option value="">All speeds</option>
-              <optgroup label="Requested">
-                {requested.map((s) => (
-                  <option key={s} value={`requested-${s}`}>
-                    {SPEED_LABELS[s]} requested
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Request badge">
-                {speeds.map((s) => (
-                  <option key={s} value={s}>
-                    {SPEED_LABELS[s]}
-                  </option>
-                ))}
-              </optgroup>
+              {speeds.map((s) => (
+                <option key={s} value={s}>
+                  {SPEED_LABELS[s]}
+                </option>
+              ))}
             </select>
           )}
           <select

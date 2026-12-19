@@ -42,7 +42,7 @@ const expected = [
 ];
 
 describe("Codex service tiers", () => {
-  test("prefers reported tiers, keeps request intent and does not guess from model names or reasoning", () => {
+  test("preserves the pricing speed and the original tier fields on ingestion", () => {
     const rows = turns.map(
       (fields) => normalizeRecord({ model: "gpt-6.2-astra(high)", provider: "Codex", ...fields })!,
     );
@@ -100,15 +100,10 @@ describe("Codex service tiers", () => {
         });
         const board = await buildBoard(db.sql, "UTC", "all", 0);
         const stats = board.models[0]!.codexSpeeds;
-        expect(stats.filter((s) => s.speed === "fast").reduce((sum, s) => sum + s.requests, 0)).toBe(4);
-        expect(stats.filter((s) => s.speed === "unknown").reduce((sum, s) => sum + s.requests, 0)).toBe(2);
-        expect(stats.find((s) => s.requested === "ultrafast")).toMatchObject({
-          forwarded: "fast",
-          reported: "standard",
-          speed: "standard",
-          tokens: 10,
-          confirmed: 1,
-        });
+        expect(stats).toHaveLength(3);
+        expect(stats.find((s) => s.speed === "fast")).toMatchObject({ requests: 2, tokens: 20 });
+        expect(stats.find((s) => s.speed === "auto")).toMatchObject({ requests: 2, tokens: 20 });
+        expect(stats.find((s) => s.speed === "unknown")).toMatchObject({ requests: 8, tokens: 80 });
       } finally {
         await db.close();
       }
@@ -158,19 +153,8 @@ describe("Codex service tiers", () => {
         const board = await buildBoard(db.sql, "UTC", "all", 0);
         const stats = board.models[0]!.codexSpeeds;
         expect(stats).toHaveLength(2);
-        expect(stats.find((s) => s.requested === "fast")).toMatchObject({
-          forwarded: "fast",
-          reported: "standard",
-          speed: "standard",
-          requests: 1,
-          firstTokenMs: 200,
-        });
-        expect(stats.find((s) => s.requested === "auto")).toMatchObject({
-          forwarded: "unknown",
-          reported: "standard",
-          requests: 1,
-          firstTokenMs: 700,
-        });
+        expect(stats.find((s) => s.speed === "fast")).toMatchObject({ requests: 1, firstTokenMs: 200 });
+        expect(stats.find((s) => s.speed === "auto")).toMatchObject({ requests: 1, firstTokenMs: 700 });
       } finally {
         await db.close();
       }
@@ -201,13 +185,18 @@ describe("Codex service tiers", () => {
           )!;
         const events = [
           turn(1000, { serviceTier: "ultrafast", effectiveServiceTier: "priority", responseServiceTier: "default" }),
-          turn(2000, { serviceTier: "priority", responseServiceTier: "priority", ttftMs: 500 }),
-          turn(3000, { serviceTier: "priority", failedStatus: 429 }),
-          turn(4000, { serviceTier: "fast", ttftMs: 0 }),
-          turn(5000, { serviceTier: "auto", upstreamServiceTier: "ultrafast" }),
-          turn(6000, { apiKey: "other", responseServiceTier: "ultrafast" }),
+          turn(2000, {
+            serviceTier: "priority",
+            effectiveServiceTier: "fast",
+            responseServiceTier: "priority",
+            ttftMs: 500,
+          }),
+          turn(3000, { serviceTier: "priority", effectiveServiceTier: "priority", failedStatus: 429 }),
+          turn(4000, { serviceTier: "fast", effectiveServiceTier: "default", ttftMs: 0 }),
+          turn(5000, { serviceTier: "priority", upstreamServiceTier: "ultrafast" }),
+          turn(6000, { apiKey: "other", effectiveServiceTier: "ultra-fast", responseServiceTier: "default" }),
           turn(7000, { kind: "claude", speed: "fast" }),
-          turn(90 * 86400000, { serviceTier: "fast" }),
+          turn(90 * 86400000, { effectiveServiceTier: "priority" }),
         ];
         expect(await insertEvents(db.sql, events)).toBe(events.length);
         expect(await insertEvents(db.sql, events)).toBe(0);
@@ -225,41 +214,27 @@ describe("Codex service tiers", () => {
           assertBoard(board);
           expect(board.costMode).toBe(mode);
           const stats = board.models[0]!.codexSpeeds;
-          expect(stats).toHaveLength(5);
-          expect(stats.find((s) => s.reported === "fast")).toEqual({
+          expect(stats).toHaveLength(4);
+          expect(stats.find((s) => s.speed === "fast")).toEqual({
             speed: "fast",
-            requested: "fast",
-            forwarded: "unknown",
-            reported: "fast",
-            requests: 1,
-            tokens: 100,
-            confirmed: 1,
-            timedRequests: 1,
-            firstTokenMs: 500,
+            requests: 2,
+            tokens: 200,
+            timedRequests: 2,
+            firstTokenMs: 700,
           });
-          expect(stats.find((s) => s.speed === "fast" && s.reported === "unknown")).toMatchObject({
-            requested: "fast",
-            requests: 1,
-            tokens: 100,
-            confirmed: 0,
-            timedRequests: 0,
-          });
-          expect(stats.filter((s) => s.reported === "ultrafast")).toHaveLength(2);
-          expect(board.recent[0]?.codex).toEqual({
-            speed: "standard",
-            requested: "ultrafast",
-            effective: "priority",
-            reported: "default",
-          });
-          expect(board.recent[2]).toMatchObject({ failed: true, codex: { speed: "fast", reported: null } });
+          expect(stats.find((s) => s.speed === "standard")).toMatchObject({ requests: 1, timedRequests: 0 });
+          expect(stats.find((s) => s.speed === "unknown")?.requests).toBe(1);
+          expect(stats.find((s) => s.speed === "ultrafast")?.requests).toBe(1);
+          expect(board.recent[0]?.codex).toEqual({ speed: "fast" });
+          expect(board.recent[2]).toMatchObject({ failed: true, codex: { speed: "fast" } });
+          expect(board.recent[3]?.codex).toEqual({ speed: "standard" });
+          expect(board.recent[4]?.codex).toEqual({ speed: "unknown" });
           expect(board.recent[6]?.codex).toBeNull();
           const person = await buildPersonDetail(db.sql, "UTC", "alice", "all", 1, ["codex"]);
           assertPersonDetail(person);
           expect(person.recent[0]?.codex).toEqual(board.recent[0]?.codex);
-          expect(person.models[0]?.codexSpeeds.find((s) => s.speed === "ultrafast")?.requests).toBe(1);
-          expect(
-            person.models[0]!.codexSpeeds.filter((s) => s.requested === "fast").reduce((sum, s) => sum + s.requests, 0),
-          ).toBe(3);
+          expect(person.models[0]?.codexSpeeds.find((s) => s.speed === "ultrafast")).toBeUndefined();
+          expect(person.models[0]?.codexSpeeds.find((s) => s.speed === "fast")?.requests).toBe(3);
         }
         const claude = await buildBoard(db.sql, "UTC", "all", 1, ["claude"]);
         expect(claude.models[0]?.codexSpeeds).toEqual([]);

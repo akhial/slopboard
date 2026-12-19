@@ -18,12 +18,8 @@ const TOKENS = {
 const CODEX_SPEEDS = [
   {
     speed: "speed",
-    requested: "speed",
-    forwarded: "speed",
-    reported: "speed",
     requests: "int",
     tokens: "int",
-    confirmed: "int",
     firstTokenMs: "number",
     timedRequests: "int",
   },
@@ -32,9 +28,6 @@ const CODEX_SPEEDS = [
 const CODEX = {
   _nullable: true,
   speed: "speed",
-  requested: "string?",
-  effective: "string?",
-  reported: "string?",
 } as const;
 
 const BOARD: Spec = {

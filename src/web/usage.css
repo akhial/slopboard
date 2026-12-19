@@ -859,9 +859,6 @@
   .u-request-grid .no-speed {
     display: none;
   }
-  .u-request-grid .speed-trail {
-    grid-row: 4;
-  }
 }
 @container (max-width: 39rem) {
   .u-tabs {

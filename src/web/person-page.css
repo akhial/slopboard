@@ -720,7 +720,7 @@
 .pf-request div {
   overflow-wrap: anywhere;
 }
-.pf-request > span,
+.pf-request > span:not(.request-speed),
 .pf-request > b {
   font: 0.78rem var(--mono);
   text-align: right;
@@ -750,9 +750,6 @@
   .pf-request .request-speed {
     grid-column: 2 / -1;
     grid-row: 2;
-  }
-  .pf-request .speed-trail {
-    grid-row: 3;
   }
 }
 @container profile (max-width: 56rem) {
