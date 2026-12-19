@@ -80,14 +80,6 @@
   color: #fff;
 }
 
-.pay-card-wise .pay-card-number {
-  text-shadow: 0 1px 6px rgb(0 18 46 / 0.55);
-}
-
-.pay-card-wise .pay-card-dots i {
-  box-shadow: 0 1px 4px rgb(0 18 46 / 0.45);
-}
-
 .pay-card-dots {
   display: inline-flex;
   align-items: center;

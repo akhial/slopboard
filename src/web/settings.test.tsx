@@ -502,6 +502,11 @@ test("payment cards can be added, filtered, assigned per account, and bulk-assig
   expect(document.body.textContent).toContain("1 without a card");
   expect(document.body.textContent).toContain("Grey · 4242");
   expect(document.body.textContent).toContain("Ops · 8814");
+  expect(document.querySelector(".pay-card-grey .pay-card-number")?.textContent).toBe("4242");
+  expect(document.querySelector(".pay-card-wise .pay-card-number")).toBeNull();
+  expect(document.querySelector(".pay-card-wise")?.getAttribute("aria-label")).toBe(
+    "Digital Wise Visa card ending in 8814",
+  );
 
   // Click the Grey card face to filter to Grey accounts only.
   await act(async () =>

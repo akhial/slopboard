@@ -112,11 +112,6 @@ export function WiseCard({ last4, compact, className, style }: PaymentCardProps)
     <CardFrame classes={classes} label={label} compact={compact} style={style}>
       <img className="pay-card-layer" src={wiseBg} alt="" draggable={false} />
       <img className="pay-card-layer" src={wiseVisaOverlay} alt="" draggable={false} />
-      {!compact && last4 && (
-        <div className="pay-card-content">
-          <CardNumber last4={last4} />
-        </div>
-      )}
     </CardFrame>
   );
 }
