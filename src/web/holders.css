@@ -406,7 +406,7 @@
     transition: transform 150ms;
   }
 }
-.holder-billing .billing-warning {
+.holder-billing .billing-notice {
   display: flex;
   gap: 0.64rem;
   align-items: center;
@@ -414,13 +414,15 @@
   border-top: 1px solid var(--line);
   font-size: 0.83rem;
   text-wrap: balance;
+  color: var(--muted);
+}
+.billing-notice.billing-warning {
   background: color-mix(in srgb, var(--red) 5%, var(--card));
 }
 .billing-warning :is(.icon, strong) {
   color: var(--red);
 }
 .billing-warning strong {
-  white-space: nowrap;
   font-weight: 650;
 }
 .billing-warning .icon {
@@ -567,7 +569,7 @@
     gap: 0.45rem;
   }
   .billing-head p,
-  .holder-billing .billing-warning {
+  .holder-billing .billing-notice {
     font-size: 0.8rem;
   }
   .billing-name b {

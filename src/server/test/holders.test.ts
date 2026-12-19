@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type AllocationRow,
   accountEquivalentUnits,
   buildChangeEvents,
   computeHolderMonthlyBilling,
   computeHolderMonthSummary,
   computeHolderOverview,
+  type HolderRow,
   parseIsoDate,
   summarizePoolSupply,
-  type AllocationRow,
-  type HolderRow,
 } from "../holders.ts";
 import type { AccountSummary } from "../subscriptions.ts";
 
@@ -240,6 +240,7 @@ describe("holders engine", () => {
     expect(billing.nextInvoiceDate).toBe("2027-01-01");
     // Dec 20-31: active=6, fixed=7 -> 12 over-allocated days.
     expect(billing.overAllocatedDays).toBe(12);
+    expect(billing.overAllocatedDates).toEqual(Array.from({ length: 12 }, (_, i) => `2026-12-${20 + i}`));
 
     const memo = billing.holders.find((h) => h.holderId === "memo")!;
     // 29 days @ 4 + 2 days @ 3 = 122 / 31 -> $787.10 (-$12.90 vs $800 billed on Dec 1 -> $787.10 next invoice)

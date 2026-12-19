@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseUrl } from "./data.ts";
-import { HoldersLedger } from "./holders.tsx";
+import { HoldersLedger, MonthlyBilling } from "./holders.tsx";
 import { mockBoard } from "./mock.ts";
 import { Spending } from "./spending.tsx";
 
@@ -164,4 +164,41 @@ test("over-allocation shows a compact visual alert without exposing monthly bill
   expect(publicHtml).not.toContain("billing-dot");
   expect(publicHtml).not.toContain("Adjust seats");
   expect(publicHtml).not.toContain("Monthly billing");
+});
+
+test("monthly seat warnings are urgent only on affected days in the board timezone", () => {
+  const month = {
+    month: "2026-12",
+    nextInvoiceDate: "2027-01-01",
+    days: 31,
+    overAllocatedDays: 12,
+    overAllocatedDates: Array.from({ length: 12 }, (_, i) => `2026-12-${20 + i}`),
+    totalProratedCostUsd: 200,
+    totalNextInvoiceUsd: 200,
+    holders: [
+      {
+        holderId: "memo",
+        holderName: "Memo",
+        isRemainder: false,
+        avgTotalSeats: 1,
+        startCostUsd: 200,
+        endCostUsd: 200,
+        proratedCostUsd: 200,
+        adjustmentUsd: 0,
+        nextInvoiceUsd: 200,
+        providers: [],
+      },
+    ],
+  };
+  const render = (today: string) => renderToStaticMarkup(<MonthlyBilling months={[month]} today={today} />);
+  const forecast = render("2026-12-19");
+  expect(forecast).not.toContain("billing-warning");
+  expect(forecast.replace(/<[^>]+>/g, "")).toContain("Seat shortage projected for 20 Dec. No action needed today.");
+  const current = render("2026-12-20");
+  expect(current).toContain("billing-warning");
+  expect(current).toContain("Too many seats assigned today.");
+  expect(current).not.toContain("projected");
+  const history = render("2027-01-01");
+  expect(history).not.toContain("billing-warning");
+  expect(history).toContain("Seat assignments exceeded capacity on 12 days.");
 });

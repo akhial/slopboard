@@ -442,6 +442,8 @@ export interface HolderMonthlyBilling {
   days: number;
   /** Calendar days in this month where any provider pool was over-allocated (fixed > active). */
   overAllocatedDays: number;
+  /** Affected ISO dates in chronological order, including projected shortages. */
+  overAllocatedDates: string[];
   /** Total prorated monthly USD across all holders. */
   totalProratedCostUsd: number;
   /** Total USD to bill on `nextInvoiceDate` across all holders. */

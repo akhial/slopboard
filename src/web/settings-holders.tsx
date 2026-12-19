@@ -40,7 +40,7 @@ export function HolderSettings({ holders, save }: Props) {
           </div>
         </section>
       )}
-      <MonthlyBilling months={monthlyBilling} />
+      <MonthlyBilling months={monthlyBilling} today={holders.today} />
       <section className="panel settings-list">
         <h2>
           Holders <span className="settings-count">{overview?.holders.length ?? 0}</span>

@@ -591,6 +591,7 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
           nextInvoiceDate: "2027-01-01",
           days: 31,
           overAllocatedDays: 12,
+          overAllocatedDates: Array.from({ length: 12 }, (_, i) => `2026-12-${20 + i}`),
           totalProratedCostUsd: 787.1,
           totalNextInvoiceUsd: 787.1,
           holders: [
@@ -657,7 +658,7 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
   expect(billing.querySelector("select")).toBeNull();
   expect(billing.querySelector("header")?.textContent).toContain("January seats with December adjustments");
   expect(billing.querySelector("time")?.dateTime).toBe("2027-01-01");
-  expect(billing.textContent).toContain("Too many seats assigned on 12 of 31 days");
+  expect(billing.textContent).toContain("Too many seats assigned today.");
   const row = billing.querySelector("details")!;
   const summary = row.querySelector("summary")!;
   expect(row.open).toBeFalse();
@@ -723,6 +724,7 @@ test("monthly billing distinguishes a credit from a charge and keeps empty month
           nextInvoiceDate: "2026-12-01",
           days: 30,
           overAllocatedDays: 0,
+          overAllocatedDates: [],
           totalProratedCostUsd: 100,
           totalNextInvoiceUsd: -100,
           holders: [
@@ -750,6 +752,7 @@ test("monthly billing distinguishes a credit from a charge and keeps empty month
           nextInvoiceDate: "2026-11-01",
           days: 31,
           overAllocatedDays: 0,
+          overAllocatedDates: [],
           totalProratedCostUsd: 0,
           totalNextInvoiceUsd: 0,
           holders: [],

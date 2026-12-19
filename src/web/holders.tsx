@@ -544,7 +544,35 @@ function BillingBreakdown({
   );
 }
 
-export function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
+function BillingSeatNotice({ dates, today }: { dates: string[]; today: string }) {
+  if (!dates.length) return null;
+  if (dates.includes(today)) {
+    return (
+      <p className="billing-notice billing-warning">
+        <Icon name="alert" />
+        <strong>Too many seats assigned today.</strong>
+      </p>
+    );
+  }
+
+  const past = dates.filter((date) => date < today).length;
+  const next = dates[past];
+  return (
+    <p className="billing-notice">
+      <span>
+        {past > 0 && `Seat assignments exceeded capacity on ${past} ${past === 1 ? "day" : "days"}.`}
+        {past > 0 && next && " "}
+        {next && (
+          <>
+            Seat shortage projected for <time dateTime={next}>{dayLabel(next, false)}</time>. No action needed today.
+          </>
+        )}
+      </span>
+    </p>
+  );
+}
+
+export function MonthlyBilling({ months, today }: { months: HolderMonthlyBilling[]; today: string }) {
   const [selectedMonth, setSelectedMonth] = useState(months[0]?.month ?? "");
   const billing = months.find((m) => m.month === selectedMonth) ?? months[0];
   if (!billing || !months.some((m) => m.holders.length)) return null;
@@ -605,18 +633,7 @@ export function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
             </li>
           ))}
         </ul>
-        {billing.overAllocatedDays > 0 && (
-          <p className="billing-warning">
-            <Icon name="alert" />
-            <span>
-              Too many seats assigned on{" "}
-              <strong>
-                {billing.overAllocatedDays} of {billing.days} days
-              </strong>
-              .
-            </span>
-          </p>
-        )}
+        <BillingSeatNotice dates={billing.overAllocatedDates} today={today} />
       </div>
     </section>
   );

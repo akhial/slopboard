@@ -17,10 +17,10 @@ import type {
   HolderSeatSegment,
   HolderSummary,
 } from "../shared/api.ts";
-import { num, type Db } from "./db.ts";
+import { type Db, num } from "./db.ts";
 import { slugify } from "./format.ts";
 import { UsageError } from "./keys.ts";
-import { canonicalPlan, defaultPlanMonthlyCost, listSubscriptions, type AccountSummary } from "./subscriptions.ts";
+import { type AccountSummary, canonicalPlan, defaultPlanMonthlyCost, listSubscriptions } from "./subscriptions.ts";
 
 const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
 const PROVIDER_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -523,7 +523,7 @@ export function computeHolderMonthlyBilling(input: {
   const endCostMap = new Map<string, number>();
   const segmentsMap = new Map<string, HolderSeatSegment[]>();
   const providersSeen = new Set<string>();
-  let overAllocatedDays = 0;
+  const overAllocatedDates: string[] = [];
 
   for (let d = 1; d <= days; d++) {
     const dayStr = `${year}-${pad(monthNum)}-${pad(d)}`;
@@ -539,7 +539,7 @@ export function computeHolderMonthlyBilling(input: {
       skipOverAllocatedSince: true,
     });
     if (snap.pools.some((p) => p.overAllocatedSeats > EPSILON)) {
-      overAllocatedDays += 1;
+      overAllocatedDates.push(dayStr);
     }
     for (const pool of snap.pools) providersSeen.add(pool.provider);
 
@@ -638,7 +638,8 @@ export function computeHolderMonthlyBilling(input: {
     month: input.month.trim(),
     nextInvoiceDate,
     days,
-    overAllocatedDays,
+    overAllocatedDays: overAllocatedDates.length,
+    overAllocatedDates,
     totalProratedCostUsd: round2(totalProratedCostUsd),
     totalNextInvoiceUsd: round2(totalNextInvoiceUsd),
     holders: holderEntries,
