@@ -1871,6 +1871,7 @@ export async function buildSubscriptionPlans(
       sub && sub.billing_day !== null && sub.billing_day !== undefined ? num(sub.billing_day) : null;
     const subUpdatedAtMs = sub ? toMsOrNull(sub.updated_at) : null;
     const { billingDay, inferredFromUpgrade } = resolveEffectiveBillingDay(
+      provider,
       explicitBillingDay,
       subUpdatedAtMs,
       segments,

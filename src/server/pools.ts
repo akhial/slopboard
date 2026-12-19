@@ -543,7 +543,12 @@ function preparePools(
     if (nowMs - latest.tsMs > ACTIVE_SAMPLE_MAX_AGE_MS) continue;
 
     const segments = extractTierSegments(clean, provider);
-    const { billingDay } = resolveEffectiveBillingDay(acc.billingDay ?? null, acc.subUpdatedAtMs ?? null, segments);
+    const { billingDay } = resolveEffectiveBillingDay(
+      provider,
+      acc.billingDay ?? null,
+      acc.subUpdatedAtMs ?? null,
+      segments,
+    );
     const endsAtMs = subscriptionEndsAtMs(acc.cancelledAtMs ?? null, billingDay);
     if (endsAtMs !== null && nowMs >= endsAtMs) continue;
 

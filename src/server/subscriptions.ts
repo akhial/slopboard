@@ -460,10 +460,13 @@ export function extractTierSegments(
  * unless an explicit `billing_day` was saved *after* the upgrade.
  */
 export function resolveEffectiveBillingDay(
+  provider: string,
   explicitBillingDay: number | null,
   subUpdatedAtMs: number | null,
   segments: readonly TierSegment[],
 ): { billingDay: number | null; inferredFromUpgrade: boolean } {
+  // Codex restarts weekly quota on upgrade but retains the monthly renewal date.
+  if (provider === "codex") return { billingDay: explicitBillingDay, inferredFromUpgrade: false };
   let latestUpgradeTsMs: number | null = null;
   for (const seg of segments) {
     if (seg.isUpgrade) latestUpgradeTsMs = seg.startMs;
@@ -709,7 +712,8 @@ export function analyzeBillingCycles(
     const remainingMs = seg.startResetAtMs - seg.startMs;
     if (!(remainingMs > 0 && remainingMs < WEEK_MS - EARLY_RESET_MARGIN_MS)) continue;
     const startCycle = billingCycleFor(seg.startMs, opts.billingDay);
-    const targetCycleTs = startCycle.endMs - seg.startMs <= DAY_MS ? startCycle.endMs : seg.startMs;
+    const targetCycleTs =
+      opts.provider !== "codex" && startCycle.endMs - seg.startMs <= DAY_MS ? startCycle.endMs : seg.startMs;
     const targetCycle = billingCycleFor(targetCycleTs, opts.billingDay);
     if (seg.endMs !== null && seg.endMs < targetCycle.endMs) continue;
     const bonusWeeks = Math.max(0, 1 - remainingMs / WEEK_MS);
@@ -1778,7 +1782,7 @@ export async function syncSubscriptionEndDatesToProxy(
       const explicitBillingDay = r.billing_day === null ? null : num(r.billing_day);
       const updatedAtMs = toMsOrNull(r.updated_at);
       const segments = extractTierSegments(samplesByAccount.get(key) ?? [], provider);
-      const { billingDay } = resolveEffectiveBillingDay(explicitBillingDay, updatedAtMs, segments);
+      const { billingDay } = resolveEffectiveBillingDay(provider, explicitBillingDay, updatedAtMs, segments);
       desiredByAccount.set(key, subscriptionEndsAtMs(cancelledAtMs, billingDay));
     }
   }
@@ -2175,7 +2179,12 @@ function buildAccountCostFn(
   const mergedPoints: QuotaPoint[] = [...samples, ...eventQuotaPoints];
   const sortedMerged = filterGlitchSamples(mergedPoints);
   const segments = extractTierSegments(sortedMerged, provider);
-  const { billingDay } = resolveEffectiveBillingDay(sub?.billing_day ?? null, sub?.updated_at_ms ?? null, segments);
+  const { billingDay } = resolveEffectiveBillingDay(
+    provider,
+    sub?.billing_day ?? null,
+    sub?.updated_at_ms ?? null,
+    segments,
+  );
   const { explicitPlan, explicitMonthlyCost } = resolveEffectivePlanOverride(
     sub?.plan ?? null,
     sub ? sub.monthly_cost_usd : null,
@@ -2209,10 +2218,25 @@ function buildAccountCostFn(
       sub?.billing_day !== null &&
       sub?.billing_day !== undefined &&
       (sub.updated_at_ms === null || sub.updated_at_ms === undefined || sub.updated_at_ms <= nextSeg.startMs);
-    const anchorDay = useStoredBillingDay ? sub.billing_day! : new Date(seg.startMs).getUTCDate();
+    const anchorDay =
+      provider === "codex"
+        ? (billingDay ?? 1)
+        : useStoredBillingDay
+          ? sub.billing_day!
+          : new Date(seg.startMs).getUTCDate();
+    const closingCycle = billingCycleFor(seg.endMs - 1, anchorDay);
+    // A short Codex history can straddle renewal. Split at the actual boundary
+    // and use the full cycle length even when the first sample arrived late.
     const partialStartMs =
-      seg.endMs - seg.startMs < 28 * DAY_MS ? seg.startMs : billingCycleFor(seg.endMs - 1, anchorDay).startMs;
-    const partialCycleDays = billingCycleFor(partialStartMs, new Date(partialStartMs).getUTCDate()).days;
+      provider === "codex"
+        ? Math.max(seg.startMs, closingCycle.startMs)
+        : seg.endMs - seg.startMs < 28 * DAY_MS
+          ? seg.startMs
+          : closingCycle.startMs;
+    const partialCycleDays =
+      provider === "codex"
+        ? closingCycle.days
+        : billingCycleFor(partialStartMs, new Date(partialStartMs).getUTCDate()).days;
     const elapsedDays = Math.max(0, (seg.endMs - partialStartMs) / DAY_MS);
     const proratedUsd = tierMonthly * Math.min(1, elapsedDays / partialCycleDays);
     const partialBurnedWeeks = computeBurnedWeeksInRange(
@@ -2285,6 +2309,7 @@ function buildAccountCostFn(
     }
     let cycle = billingCycleFor(tsMs, billingDay);
     if (
+      provider !== "codex" &&
       latestSeg?.isUpgrade &&
       tsMs >= latestSeg.startMs &&
       cycle.endMs - latestSeg.startMs <= DAY_MS &&
@@ -2682,6 +2707,7 @@ export async function listSubscriptions(
     const agg = aggByAccount.get(key);
     const segments = extractTierSegments(samples, provider, { samplesAlreadyCleaned: true });
     const { billingDay, inferredFromUpgrade } = resolveEffectiveBillingDay(
+      provider,
       sub?.billingDay ?? null,
       sub?.updatedAtMs ?? null,
       segments,

@@ -162,11 +162,11 @@ describe("billing cycles and reset detection", () => {
     ]);
 
     // Billing day set BEFORE the upgrade is automatically replaced by the upgrade date (7th).
-    const beforeOverride = resolveEffectiveBillingDay(3, Date.UTC(2026, 11, 4, 0, 0), segs);
+    const beforeOverride = resolveEffectiveBillingDay("claude", 3, Date.UTC(2026, 11, 4, 0, 0), segs);
     expect(beforeOverride).toEqual({ billingDay: 7, inferredFromUpgrade: true });
 
     // Billing day explicitly set AFTER the upgrade wins (e.g. UTC vs local midnight adjustment).
-    const afterOverride = resolveEffectiveBillingDay(8, Date.UTC(2026, 11, 8, 12, 0), segs);
+    const afterOverride = resolveEffectiveBillingDay("claude", 8, Date.UTC(2026, 11, 8, 12, 0), segs);
     expect(afterOverride).toEqual({ billingDay: 8, inferredFromUpgrade: false });
 
     // Superseded Max5 segment must NOT add its upgrade bonus to Max20's Dec 7 cycle;
@@ -2205,6 +2205,10 @@ describe("end-to-end subscription sync, board and CLI", () => {
       samples.map(([ts, usedPct, resetAtMs, plan]) => ({ tsMs: Date.parse(ts), usedPct, resetAtMs, plan })),
       "codex",
     );
+    expect(resolveEffectiveBillingDay("codex", null, null, segs)).toEqual({
+      billingDay: null,
+      inferredFromUpgrade: false,
+    });
     expect(segs.map((s) => [s.plan, s.isUpgrade])).toEqual([
       ["pro", false],
       ["promax", true],
@@ -2224,8 +2228,10 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const acc = listed.find((a) => a.source === "codex-up@example.com")!;
     expect(acc.plan).toBe("promax");
     expect(acc.monthlyCostUsd).toBe(500);
-    expect(acc.billingDay).toBe(19);
-    expect(acc.billingDayInferred).toBe(true);
+    expect(acc.billingDay).toBe(4);
+    expect(acc.billingDayInferred).toBe(false);
+    expect(acc.currentCycle?.cycle.key).toBe("2026-12-04");
+    expect(acc.currentCycle?.cycle.endMs).toBe(Date.UTC(2027, 0, 4));
     expect(acc.tierHistory).toEqual([
       {
         startMs: Date.parse("2026-10-27T10:00:00.000Z"),
@@ -2257,7 +2263,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(decProEv.quota_weeks).toBeCloseTo(0.5, 6);
     expect(decProEv.sub_cost_usd).toBeCloseTo(0.5 * (200 / (31 / 7)), 1);
 
-    // 3. Dec 19 -> Jan 19 Pro 500 cycle ($500 / (31/7) = $112.90/wk): 10% = $11.29
+    // 3. Dec 19 -> Jan 4 at the Pro 500 rate for the Dec 4 cycle ($500 / (31/7) = $112.90/wk): 10% = $11.29
     const promaxEv = byId.get("codex-dec-promax-1")!;
     expect(promaxEv.quota_weeks).toBeCloseTo(0.1, 6);
     expect(promaxEv.sub_cost_usd).toBeCloseTo(0.1 * (500 / (31 / 7)), 2);
@@ -2268,8 +2274,58 @@ describe("end-to-end subscription sync, board and CLI", () => {
     )!;
     expect(current.plan).toBe("promax");
     expect(current.monthlyCostUsd).toBe(500);
-    expect(current.billingDay).toBe(19);
-    expect(current.billingDayInferred).toBe(true);
+    expect(current.billingDay).toBe(4);
+    expect(current.billingDayInferred).toBe(false);
+  });
+
+  test("Codex upgrade on the last day keeps both rates in the original 30-day cycle", async () => {
+    await db.sql`truncate events, sessions, models, quota_samples, subscriptions, meta restart identity cascade`;
+    await db.sql`
+      insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, updated_at, cancelled_at)
+      values ('codex', 'last-day', 'pro', 200, 4, '2026-11-01', '2026-12-03T18:00Z')
+    `;
+    await db.sql`
+      insert into quota_samples (provider, source, window_id, ts, used_pct, reset_at, plan)
+      values
+        ('codex', 'last-day', 'seven_day', '2026-12-02T12:00Z', 90, '2026-12-08', 'pro'),
+        ('codex', 'last-day', 'seven_day', '2026-12-03T12:00Z', 0, '2026-12-10T12:00Z', 'promax')
+    `;
+    // These events would both use December's 31-day denominator if priced
+    // from the first sample and upgrade dates instead of the Nov 4 cycle.
+    for (const [at, pct, reset] of [
+      ["2026-12-02T18:00Z", 100, "2026-12-08"],
+      ["2026-12-03T14:00Z", 10, "2026-12-10T12:00Z"],
+    ] as const) {
+      await insertEvents(db.sql, [
+        {
+          ...normalizeRecord(
+            usageRecord({
+              kind: "codex",
+              at: new Date(at),
+              apiKey: KEY_ADA,
+              model: "gpt-6.3-astra",
+              source: "last-day",
+              usage: { input: 100_000, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 },
+              responseHeaders: {
+                "X-Codex-Primary-Used-Percent": [String(pct)],
+                "X-Codex-Primary-Window-Minutes": ["10080"],
+                "X-Codex-Primary-Reset-At": [String(Date.parse(reset) / 1000)],
+                "X-Codex-Active-Limit": ["premium"],
+              },
+            }),
+          )!,
+          event_id: at,
+        },
+      ]);
+    }
+    await recomputeSubscriptionCosts(db.sql);
+    const costs = await db.sql<{ usd: number }[]>`
+      select sub_cost_usd::float8 as usd from events order by event_id`;
+    expect(costs[0]!.usd).toBeCloseTo((0.1 * 200 * 7) / 30, 3);
+    expect(costs[1]!.usd).toBeCloseTo((0.1 * 500 * 7) / 30, 3);
+    const [acc] = await listSubscriptions(db.sql, Date.parse("2026-12-03T19:00Z"));
+    expect(acc!.endsAt).toBe("2026-12-04T00:00:00.000Z");
+    expect(acc!.currentCycle?.costPerWeek).toBeCloseTo((500 * 7) / 30, 6);
   });
 
   test("listSubscriptions empty-cycle fallback honors a newer explicit plan override over older samples", async () => {
