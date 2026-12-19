@@ -2514,8 +2514,10 @@ export async function setSubscriptionIgnored(
     select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note
     from subscriptions where provider = ${p} and source = ${s}`;
   if (existing.length > 0) {
+    // Keep `updated_at` untouched so toggling ignore does not revive a stale
+    // pre-upgrade plan/cost override or override an upgrade-inferred billing day.
     const [row] = await sql<Record<string, unknown>[]>`
-      update subscriptions set ignored = ${ignored}, updated_at = now()
+      update subscriptions set ignored = ${ignored}
       where provider = ${p} and source = ${s}
       returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
     const cancelledAtMs = toMsOrNull(row!.cancelled_at);
@@ -2729,7 +2731,7 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
     let currentCycle = cycles.get(curCycleKey) ?? null;
     if (!currentCycle) {
       const cycle = billingCycleFor(nowMs, billingDay);
-      const plan = resolvePlanTimeline(samples, explicitPlan, provider);
+      const plan = canonicalPlan(provider, explicitPlan) || resolvePlanTimeline(samples, null, provider);
       const monthly = sub?.ignored
         ? 0
         : explicitMonthlyCost !== null
@@ -2958,10 +2960,20 @@ export class SubscriptionSyncEngine {
         (select count(*) from subscriptions) as sub_n,
         (select to_char(max(cancelled_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscriptions) as sub_cancel_at,
         (select count(cancelled_at) from subscriptions) as sub_cancel_n,
+        (select string_agg(provider || ':' || source, ',' order by provider, source) filter (where ignored) from subscriptions) as sub_ignored,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_prices) as price_at,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_price_overrides) as ovr_at,
         (select count(*) from model_price_overrides) as ovr_n`;
-    return [row?.sub_at, row?.sub_n, row?.sub_cancel_at, row?.sub_cancel_n, row?.price_at, row?.ovr_at, row?.ovr_n]
+    return [
+      row?.sub_at,
+      row?.sub_n,
+      row?.sub_cancel_at,
+      row?.sub_cancel_n,
+      row?.sub_ignored,
+      row?.price_at,
+      row?.ovr_at,
+      row?.ovr_n,
+    ]
       .map((v) => String(v ?? ""))
       .join("|");
   }

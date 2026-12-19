@@ -22,6 +22,7 @@ import {
   resolveEffectivePlanOverride,
   resolveWeightsAt,
   setSubscriptionCancelled,
+  setSubscriptionIgnored,
   subscriptionEndsAtMs,
   SubscriptionSyncEngine,
   syncQuotaHistory,
@@ -2280,5 +2281,52 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const promaxEv = byId.get("codex-dec-promax-1")!;
     expect(promaxEv.quota_weeks).toBeCloseTo(0.1, 6);
     expect(promaxEv.sub_cost_usd).toBeCloseTo(0.1 * (500 / (31 / 7)), 2);
+
+    // 4. Toggling ignore off/on must not bump updated_at or revive stale pre-upgrade pro/$200 overrides.
+    const engine = new SubscriptionSyncEngine(db.sql);
+    await engine.syncFull({ nowMs: Date.parse("2026-12-19T14:00:00.000Z") });
+    await setSubscriptionIgnored(db.sql, "codex", "codex-up@example.com", true);
+    await engine.syncDirtyAccounts([], { nowMs: Date.parse("2026-12-19T14:01:00.000Z") });
+    const [ignoredEv] = await db.sql<{ sub_cost_usd: number }[]>`
+      select sub_cost_usd::float8 as sub_cost_usd from events where event_id = 'codex-dec-promax-1'`;
+    expect(ignoredEv!.sub_cost_usd).toBe(0);
+
+    await setSubscriptionIgnored(db.sql, "codex", "codex-up@example.com", false);
+    const afterUnignore = (await listSubscriptions(db.sql, Date.parse("2026-12-19T14:02:00.000Z"))).find(
+      (a) => a.source === "codex-up@example.com",
+    )!;
+    expect(afterUnignore.plan).toBe("promax");
+    expect(afterUnignore.monthlyCostUsd).toBe(500);
+    expect(afterUnignore.billingDay).toBe(19);
+    expect(afterUnignore.billingDayInferred).toBe(true);
+  });
+
+  test("listSubscriptions empty-cycle fallback honors a newer explicit plan override over older samples", async () => {
+    await db.sql`truncate events, sessions, models, quota_samples, subscriptions, meta restart identity cascade`;
+
+    // Historical November pro samples, no samples yet in December.
+    await db.sql`
+      insert into quota_samples (provider, source, window_id, ts, used_pct, reset_at, plan)
+      values
+        ('codex', 'idle-up@example.com', 'seven_day', '2026-11-10T10:00:00.000Z'::timestamptz, 25, '2026-11-17T10:00:00.000Z'::timestamptz, 'pro'),
+        ('codex', 'idle-up@example.com', 'seven_day', '2026-11-20T10:00:00.000Z'::timestamptz, 50, '2026-11-27T10:00:00.000Z'::timestamptz, 'pro')
+    `;
+    await upsertSubscription(db.sql, {
+      provider: "codex",
+      source: "idle-up@example.com",
+      plan: "promax",
+      monthlyCostUsd: null,
+      billingDay: 1,
+    });
+    await db.sql`
+      update subscriptions
+      set updated_at = '2026-12-05T10:00:00.000Z'::timestamptz
+      where provider = 'codex' and source = 'idle-up@example.com'
+    `;
+
+    const listed = await listSubscriptions(db.sql, Date.parse("2026-12-15T10:00:00.000Z"));
+    const acc = listed.find((a) => a.source === "idle-up@example.com")!;
+    expect(acc.plan).toBe("promax");
+    expect(acc.monthlyCostUsd).toBe(500);
   });
 });
