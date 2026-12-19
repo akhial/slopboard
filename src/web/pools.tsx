@@ -295,8 +295,9 @@ export function PoolStrip({ board, children }: { board: Board; children?: ReactN
         ))}
       </div>
       <p className="u-caption">
-        Each bar shows one account’s remaining quota and time until reset. Each full top-tier account contributes 100%
-        to its pool. The weekly forecast uses the last hour’s burn rate and scheduled refills.
+        Each bar shows one account’s remaining quota and time until reset. Each standard $200-tier account contributes
+        100% to its pool (Codex Pro 500 contributes 250%). The weekly forecast uses the last hour’s burn rate and
+        scheduled refills.
       </p>
     </section>
   );

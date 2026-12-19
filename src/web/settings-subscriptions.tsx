@@ -26,6 +26,16 @@ function statusOf({ ignored, endsAt, cancelledAt }: AdminSubscription) {
   return cancelledAt ? "Cancelling" : "Active";
 }
 
+function planDisplayName(provider: string, plan: string | null) {
+  if (!plan) return "No plan";
+  const key = plan.trim().toLowerCase();
+  if (provider.toLowerCase() === "codex") {
+    if (key === "promax") return "Pro 500";
+    if (key === "prolite") return "Pro 100";
+  }
+  return plan;
+}
+
 export function Subscriptions({
   subscriptions,
   providers,
@@ -55,6 +65,7 @@ export function Subscriptions({
       sub.source,
       providerLabel(sub.provider),
       sub.plan,
+      planDisplayName(sub.provider, sub.plan),
       card ? paymentCardBrandLabel(card.brand) : null,
       card?.label ?? null,
       card?.last4 ?? null,
@@ -335,7 +346,7 @@ function AddSubscriptionDialog({
           </label>
           <label className="subscription-plan">
             Plan (optional)
-            <input name="plan" placeholder="max20, ultra, pro" />
+            <input name="plan" placeholder="max20, ultra, pro, promax" />
           </label>
           <label className="subscription-note">
             Note (optional)
@@ -466,7 +477,7 @@ function Account({
             <span className="settings-pill" data-status={status.toLowerCase()}>
               {status}
             </span>
-            <span>{sub.plan || "No plan"}</span>
+            <span>{planDisplayName(provider, sub.plan)}</span>
             <span>
               {endsAt ? (
                 <>

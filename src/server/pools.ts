@@ -8,12 +8,15 @@
 
 import type { PoolPoint, PoolStatus } from "../shared/api.ts";
 import {
+  canonicalPlan,
   extractTierSegments,
   filterGlitchSamples,
   isPlanTierChange,
   resolveEffectiveBillingDay,
+  resolveEffectivePlanOverride,
   subscriptionEndsAtMs,
   type QuotaPoint,
+  type TierSegment,
 } from "./subscriptions.ts";
 
 const MINUTE_MS = 60_000;
@@ -36,6 +39,15 @@ const MAX_RECORDED_POINTS = 48;
 
 const PLAN_WEEKLY_UNITS: Record<string, Record<string, number>> = {
   claude: { pro: 1, max5: 5, max20: 10, max: 10 },
+  codex: { plus: 0.1, team: 0.15, prolite: 0.5, pro: 1, promax: 2.5 },
+};
+
+/**
+ * Standard 100%-pool reference unit per provider when a tier exceeds 1 standard
+ * $200 seat (e.g. Codex Pro 500 `promax` = 2.5x a standard Pro $200 seat -> 250%).
+ */
+const STANDARD_PLAN_UNIT: Record<string, number> = {
+  codex: 1,
 };
 
 const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
@@ -72,7 +84,9 @@ function defaultPlanWeights(
 ): Map<string, number> {
   const units = PLAN_WEEKLY_UNITS[provider] ?? {};
   const known = currentPlans.map((p) => units[p]).filter((v): v is number => v !== undefined);
-  const reference = known.length > 0 ? Math.max(...known) : 1;
+  const maxKnown = known.length > 0 ? Math.max(...known) : 1;
+  const standard = STANDARD_PLAN_UNIT[provider];
+  const reference = standard !== undefined ? Math.min(maxKnown, standard) : maxKnown;
   const out = new Map<string, number>();
   for (const plan of [...pastPlans, ...currentPlans]) {
     if (!plan) continue;
@@ -445,29 +459,38 @@ function compactSeries(series: readonly SeriesPoint[], maxPoints: number): PoolP
 }
 
 function resolvePlans(
+  provider: string,
   samples: readonly QuotaPoint[],
   explicitPlan: string | null,
+  subUpdatedAtMs: number | null,
+  segments: readonly TierSegment[],
 ): {
   currentPlan: string;
   planChanges: { t: number; plan: string }[];
 } {
   let latestSpecific = "";
   for (const s of samples) {
-    const pl = s.plan?.trim().toLowerCase() || "";
+    const pl = canonicalPlan(provider, s.plan);
     if (pl && pl !== "max") latestSpecific = pl;
   }
-  const explicit = explicitPlan?.trim().toLowerCase() || "";
-  const currentPlan = explicit || latestSpecific || (samples[samples.length - 1]?.plan?.trim().toLowerCase() ?? "");
+  const { explicitPlan: effectiveExplicit } = resolveEffectivePlanOverride(
+    explicitPlan,
+    null,
+    subUpdatedAtMs,
+    segments,
+  );
+  const explicit = canonicalPlan(provider, effectiveExplicit);
+  const currentPlan = explicit || latestSpecific || canonicalPlan(provider, samples[samples.length - 1]?.plan);
 
   const planChanges: { t: number; plan: string }[] = [];
   for (const s of samples) {
-    const raw = s.plan?.trim().toLowerCase() || "";
+    const raw = canonicalPlan(provider, s.plan);
     if (!raw) continue;
     const normalized = raw === "max" && currentPlan.startsWith("max") ? currentPlan : raw;
     const prev = planChanges[planChanges.length - 1];
     if (!prev) {
       planChanges.push({ t: s.tsMs, plan: normalized });
-    } else if (isPlanTierChange(prev.plan, normalized)) {
+    } else if (isPlanTierChange(prev.plan, normalized, provider)) {
       planChanges.push({ t: s.tsMs, plan: normalized });
     }
   }
@@ -526,7 +549,13 @@ function preparePools(
     const endsAtMs = subscriptionEndsAtMs(acc.cancelledAtMs ?? null, billingDay);
     if (endsAtMs !== null && nowMs >= endsAtMs) continue;
 
-    const { currentPlan, planChanges } = resolvePlans(clean, acc.explicitPlan);
+    const { currentPlan, planChanges } = resolvePlans(
+      provider,
+      clean,
+      acc.explicitPlan,
+      acc.subUpdatedAtMs ?? null,
+      segments,
+    );
     let list = byProvider.get(provider);
     if (!list) byProvider.set(provider, (list = []));
     list.push({ source: acc.source, clean, fiveHour: acc.fiveHour, currentPlan, planChanges, endsAtMs });

@@ -403,4 +403,62 @@ describe("buildPoolStatuses", () => {
       expect(Math.abs(tightAtDec15[0]!.remaining - tightAtDec15[tightAtDec15.length - 1]!.remaining)).toBeLessThan(0.5);
     }
   });
+
+  test("scales Codex Pro 500 (promax) to 250% pool capacity and supersedes stale pre-upgrade explicit plan", () => {
+    const now = Date.parse("2026-12-19T09:00:00.000Z");
+    const upgradeTs = Date.parse("2026-12-19T07:13:58.000Z");
+    const proReset = Date.parse("2026-12-21T20:04:52.000Z");
+    const promaxReset = Date.parse("2026-12-26T07:01:29.000Z");
+
+    const inputs = [
+      {
+        provider: "codex",
+        source: "codex-promax",
+        explicitPlan: "pro", // stale pre-upgrade explicit plan from Nov 26
+        subUpdatedAtMs: Date.parse("2026-11-26T19:47:14.000Z"),
+        ignored: false,
+        samples: [
+          { tsMs: Date.parse("2026-12-18T10:00:00.000Z"), usedPct: 80, resetAtMs: proReset, plan: "pro" },
+          { tsMs: Date.parse("2026-12-19T06:51:52.000Z"), usedPct: 100, resetAtMs: proReset, plan: "pro" },
+          { tsMs: upgradeTs, usedPct: 0, resetAtMs: promaxReset, plan: "promax" },
+          { tsMs: now - 1 * HOUR, usedPct: 10, resetAtMs: promaxReset, plan: "promax" },
+          { tsMs: now - 5 * MIN, usedPct: 14, resetAtMs: promaxReset, plan: "promax" },
+        ],
+      },
+    ];
+
+    const pools = buildPoolStatuses(inputs, now);
+    expect(pools).toHaveLength(1);
+    const codex = pools[0]!;
+    expect(codex.accounts).toBe(1);
+    // 1 Pro 500 account = 2.5 standard $200 seats -> 250% capacity; 14% used = 86% own -> 215% pool remaining.
+    expect(codex.capacity).toBe(250);
+    expect(codex.accountRemainingPct).toEqual([86]);
+    expect(codex.remaining).toBeCloseTo(215, 1);
+    // Burned 4% of promax (= 10% of a standard $200 Pro seat) in 55m -> ~10.9%/h pool burn.
+    expect(codex.burnPerHour).toBeGreaterThan(10.5);
+    expect(codex.burnPerHour).toBeLessThan(11.3);
+    // Live planner rate rescales back into the account's own 0-100% scale (~4.36%/h).
+    const live = currentPoolBurnRates(inputs, now).get("codex")!;
+    expect(live.get("codex-promax")).toBeCloseTo(codex.burnPerHour! / 2.5, 2);
+    // Next refill is the account's full 250% window (minus any remaining at refill time, which is 0 at 10.9%/h over 7d).
+    expect(codex.nextResetAt).toBe(new Date(promaxReset).toISOString());
+    expect(codex.nextResetAmount).toBe(250);
+
+    // A lone Codex Plus pool still normalizes to 100% capacity instead of shrinking to 10%.
+    const plusOnly = buildPoolStatuses(
+      [
+        {
+          provider: "codex",
+          source: "codex-plus",
+          explicitPlan: "plus",
+          ignored: false,
+          samples: [{ tsMs: now - 5 * MIN, usedPct: 20, resetAtMs: promaxReset, plan: "plus" }],
+        },
+      ],
+      now,
+    );
+    expect(plusOnly[0]!.capacity).toBe(100);
+    expect(plusOnly[0]!.remaining).toBe(80);
+  });
 });
