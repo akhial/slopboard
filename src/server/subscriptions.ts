@@ -2743,7 +2743,7 @@ export async function listSubscriptions(
       billingDay,
       billingDayInferred: inferredFromUpgrade,
       ...(tierHistory ? { tierHistory } : {}),
-      currentCycle,
+      currentCycle: endsAtMs !== null && nowMs >= endsAtMs ? null : currentCycle,
       events: agg?.events ?? 0,
       quotaWeeks: agg?.quotaWeeks ?? 0,
       subCostUsd: agg?.subCostUsd ?? null,

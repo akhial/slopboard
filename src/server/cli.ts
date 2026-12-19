@@ -557,7 +557,7 @@ async function run(argv: string[]): Promise<number> {
             r.provider,
             r.source,
             r.plan ?? "-",
-            fmtMoney(r.monthlyCostUsd),
+            fmtMoney(r.currentCycle?.monthlyCostUsd ?? null),
             r.billingDay !== null ? (r.billingDayInferred ? `${r.billingDay}*` : String(r.billingDay)) : "1*",
             r.currentCycle ? r.currentCycle.effectiveWeeks.toFixed(2) : "-",
             r.currentCycle ? fmtMoney(r.currentCycle.costPerWeek) : "-",

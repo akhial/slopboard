@@ -473,6 +473,7 @@
 }
 
 .subscription-card-chip {
+  min-width: 8rem;
   display: inline-flex;
   align-items: center;
   gap: 0.42rem;

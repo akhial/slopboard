@@ -186,6 +186,28 @@ test("target ranges validate, save optional defaults and reset to the environmen
   expect(page.calls.at(-2)?.body).toEqual({ targets: null });
 });
 
+test("lapsed subscriptions show no recurring charge and contribute nothing to the card total", async () => {
+  const card = { id: "grey", brand: "grey" as const, last4: "4242", label: null, createdAt: "2025-01-01T00:00:00Z" };
+  await using page = await settings({
+    ...state,
+    paymentCards: [card],
+    subscriptions: [
+      {
+        ...state.subscriptions[0]!,
+        paymentCardId: card.id,
+        cancelledAt: "2025-01-05T00:00:00Z",
+        endsAt: "2025-01-12T00:00:00Z",
+      },
+    ],
+  });
+  await page.click("Subscriptions");
+  expect(document.querySelector(".payment-card-total")?.textContent).toBe("$0/mo");
+  expect(document.querySelector(".subscription-cost")?.textContent).toBe("No charge");
+  expect(document.body.textContent).not.toContain("Bills on day");
+  expect(document.body.textContent).not.toContain("/reset");
+  expect(document.body.textContent).toContain("Mark resubscribed");
+});
+
 test("a note edit preserves inferred subscription values and direct cancellation refreshes state", async () => {
   await using page = await settings();
   await page.click("Subscriptions");
@@ -384,6 +406,51 @@ test("planner targets show live slot provisioning advice as active ranges change
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Increase Claude max"]')!.click());
   expect(document.body.textContent).not.toContain("raise max to 9 for overlap");
   expect(document.body.textContent).toContain("Provision 11–13 slots (+3 to +5) for 5-reset rotation");
+});
+
+test("Claude Ultra displays its pictogram and remains searchable by max20", async () => {
+  const sub = state.subscriptions[0]!;
+  await using page = await settings({
+    ...state,
+    subscriptions: [
+      { ...sub, plan: "max20" },
+      { ...sub, source: "other@example.org", plan: "max5" },
+    ],
+  });
+  await page.click("Subscriptions");
+  expect(document.querySelectorAll('.claude-ultra-plan svg[aria-hidden="true"]')).toHaveLength(1);
+  for (const query of ["Claude Ultra", "max20"]) {
+    const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, query);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const wordmark = document.querySelector('.claude-ultra-plan svg[aria-label="Ultra"]');
+    expect(wordmark?.querySelector("path")).toBeTruthy();
+    expect(document.querySelector(".claude-ultra-plan")?.textContent).toBe("");
+    expect(document.body.textContent).not.toContain("other@example.org");
+  }
+});
+
+test("Google AI Ultra 20x labels only Antigravity Ultra and is searchable by its display name", async () => {
+  const sub = { ...state.subscriptions[0]!, provider: "antigravity", plan: "ultra" };
+  await using page = await settings({
+    ...state,
+    subscriptions: [sub, { ...sub, source: "other@example.org", plan: "pro" }],
+  });
+  await page.click("Subscriptions");
+  expect(document.querySelectorAll(".google-ultra-badge")).toHaveLength(1);
+  expect(document.querySelector('svg.google-ultra-badge[aria-label="Ultra"] path')).toBeTruthy();
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "Google AI Ultra 20x",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(document.querySelector(".google-ai-plan")?.textContent).toMatch(/Google AI\s+20x/);
+  expect(document.body.textContent).not.toContain("other@example.org");
 });
 
 test("account search and status filters combine without requesting new data", async () => {

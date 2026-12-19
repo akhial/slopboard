@@ -1977,6 +1977,11 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const item = listed.find((r) => r.source === "cancel-test@example.com")!;
     expect(item.cancelledAt).toBe("2026-12-11T22:00:00.000Z");
     expect(item.endsAt).toBe("2026-12-15T00:00:00.000Z");
+    expect(item.currentCycle).not.toBeNull();
+    const atExpiry = await listSubscriptions(db.sql, Date.parse(item.endsAt!));
+    const expired = atExpiry.find((r) => r.source === item.source)!;
+    expect(expired.currentCycle).toBeNull();
+    expect(expired.monthlyCostUsd).toBe(item.monthlyCostUsd);
 
     // A stray event after Dec 15 00:00Z must be priced at $0, while historical events stay identical.
     await insertEvents(db.sql, [

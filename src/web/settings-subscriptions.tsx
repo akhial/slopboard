@@ -8,8 +8,10 @@ import {
 } from "../shared/api.ts";
 import { adminRequest, errorText } from "./admin.ts";
 import { Icon } from "./art.tsx";
+import { ClaudeUltraPictogram, UltraWordmark } from "./claude-ultra.tsx";
 import { providerLabel } from "./data.ts";
 import { dayLabel } from "./format.ts";
+import { GoogleUltraBadge } from "./google-ultra.tsx";
 import { PaymentCard, paymentCardBrandLabel, paymentCardChipLabel, paymentCardOptionLabel } from "./payment-cards.tsx";
 import { compareProviders, PaymentCardsPanel } from "./settings-cards.tsx";
 import { field, Provider, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
@@ -28,11 +30,32 @@ function statusOf({ endsAt, cancelledAt }: AdminSubscription) {
 function planDisplayName(provider: string, plan: string | null) {
   if (!plan) return "No plan";
   const key = plan.trim().toLowerCase();
+  if (provider.toLowerCase() === "claude" && key === "max20") return "Claude Ultra";
+  if (provider.toLowerCase() === "antigravity" && key === "ultra") return "Google AI Ultra 20x";
   if (provider.toLowerCase() === "codex") {
     if (key === "promax") return "Pro 500";
     if (key === "prolite") return "Pro 100";
   }
   return plan;
+}
+
+function PlanLabel({ name }: { name: string }) {
+  if (name === "Google AI Ultra 20x") {
+    return (
+      <span className="subscription-plan-name google-ai-plan">
+        Google AI <GoogleUltraBadge /> 20x
+      </span>
+    );
+  }
+  if (name === "Claude Ultra") {
+    return (
+      <span className="subscription-plan-name claude-ultra-plan">
+        <ClaudeUltraPictogram />
+        <UltraWordmark />
+      </span>
+    );
+  }
+  return <span>{name}</span>;
 }
 
 export function Subscriptions({
@@ -394,6 +417,7 @@ function Account({
   const account = { provider, source };
   const lapsed = isLapsed(endsAt);
   const status = statusOf(sub);
+  const planName = planDisplayName(provider, sub.plan);
   // Antigravity cannot undo a pending cancellation, so it has no undo action.
   const locked = cancelledAt !== null && !lapsed && !canUncancel(provider);
   const billing = billingDay
@@ -445,7 +469,12 @@ function Account({
     <SettingsRow
       summary={
         <span className="subscription-overview">
-          <bdi>{source}</bdi>
+          <span className="subscription-identity">
+            <bdi>{source}</bdi>
+            <span className="subscription-status" data-status={status.toLowerCase()}>
+              {status}
+            </span>
+          </span>
           <span className="subscription-aside">
             {card ? (
               <span className="subscription-card-chip" title={paymentCardOptionLabel(card)}>
@@ -462,7 +491,9 @@ function Account({
               )
             )}
             <span className="subscription-cost">
-              {monthlyCostUsd === null ? (
+              {lapsed ? (
+                "No charge"
+              ) : monthlyCostUsd === null ? (
                 "Unpriced"
               ) : (
                 <>
@@ -473,10 +504,7 @@ function Account({
             </span>
           </span>
           <span className="subscription-meta">
-            <span className="settings-pill" data-status={status.toLowerCase()}>
-              {status}
-            </span>
-            <span>{planDisplayName(provider, sub.plan)}</span>
+            <PlanLabel name={planName} />
             <span>
               {endsAt ? (
                 <>
@@ -496,10 +524,10 @@ function Account({
       <div className="settings-summary">
         {endsAt && (
           <span>
-            {lapsed ? "Ended" : "Ends"} {endsAt.slice(0, 10)} UTC · {billing}
+            {lapsed ? "Ended" : "Ends"} {endsAt.slice(0, 10)} UTC{!lapsed && ` · ${billing}`}
           </span>
         )}
-        {currentCycle && (
+        {!lapsed && currentCycle && (
           <span>
             {dayLabel(currentCycle.startDate, false)} – {dayLabel(currentCycle.endDate, false)} · {currentCycle.resets}{" "}
             {currentCycle.resets === 1 ? "reset" : "resets"}
