@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import { useState } from "react";
 import type {
   HolderMonthlyBilling,
+  HolderMonthlyBillingEntry,
   HolderOverview,
   HolderPoolBalance,
   HolderSeatSegment,
@@ -28,10 +29,6 @@ function seatLabel(value: number) {
 
 function round2(value: number) {
   return Math.round(value * 100) / 100;
-}
-
-function signedDollars(value: number) {
-  return value < 0 ? `−${dollars(Math.abs(value))}` : dollars(value);
 }
 
 function segmentRange(segment: HolderSeatSegment) {
@@ -289,7 +286,7 @@ const holderIcons = new Map([
   ["taalimup", taalimup],
 ]);
 
-export function HolderIcon({ holder }: { holder: HolderSummary }) {
+export function HolderIcon({ holder }: { holder: Pick<HolderSummary, "id" | "name"> }) {
   // Wizuit uses a mask so its ink follows the board theme even when the OS theme differs.
   if (holder.id === "wizuit") return <span className="holder-icon" data-holder="wizuit" aria-hidden="true" />;
   const icon = holderIcons.get(holder.id);
@@ -410,34 +407,157 @@ export function PoolOverview({
   );
 }
 
+const invoiceDollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
+
+function invoiceAmount(value: number, showPlus = false) {
+  const sign = value < 0 ? "−" : showPlus && value > 0 ? "+" : "";
+  return sign + invoiceDollars(Math.abs(value));
+}
+
+function billingPeriod(billing: HolderMonthlyBilling) {
+  const month = monthLabel(billing.month, "name");
+  const nextMonth = monthLabel(billing.nextInvoiceDate.slice(0, 7), "name");
+  let description = `${nextMonth} seats billed in advance`;
+  if (!billing.holders.length) {
+    description = "No seats assigned this month.";
+  } else if (billing.holders.some((entry) => entry.adjustmentUsd !== 0)) {
+    description = billing.holders.some((entry) => entry.endCostUsd > 0)
+      ? `${nextMonth} seats with ${month} adjustments`
+      : `${month} adjustments only`;
+  }
+  return {
+    description,
+    month,
+    nextMonth,
+    days: billing.days,
+    start: dayLabel(`${billing.month}-01`, false),
+    invoiceDate: dayLabel(billing.nextInvoiceDate, false),
+  };
+}
+
+function SeatHistory({ entry, days }: { entry: HolderMonthlyBillingEntry; days: number }) {
+  return (
+    <details className="billing-history">
+      <summary>
+        Seat history
+        <span>{seatLabel(round2(entry.avgTotalSeats))} on average</span>
+        <Icon name="chevron" />
+      </summary>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Provider</th>
+            <th scope="col">Dates</th>
+            <th scope="col">Seats</th>
+          </tr>
+        </thead>
+        {entry.providers.map((p) => (
+          <tbody key={p.provider}>
+            {p.segments.map((segment, index) => (
+              <tr key={segment.startDate}>
+                {index === 0 && (
+                  <th scope="rowgroup" rowSpan={p.segments.length}>
+                    {providerLabel(p.provider)}
+                  </th>
+                )}
+                <td>{segment.days === days ? "All month" : segmentRange(segment)}</td>
+                <td>{seats(segment.seats)}</td>
+              </tr>
+            ))}
+          </tbody>
+        ))}
+      </table>
+      {entry.isRemainder && <p>{entry.holderName} receives any seats left after fixed assignments.</p>}
+    </details>
+  );
+}
+
+function BillingBreakdown({
+  entry,
+  period,
+}: {
+  entry: HolderMonthlyBillingEntry;
+  period: ReturnType<typeof billingPeriod>;
+}) {
+  const { month, days, start, nextMonth, invoiceDate } = period;
+
+  return (
+    <div className="billing-breakdown">
+      <dl className="billing-calculation">
+        <div>
+          <dt>{month} seat cost</dt>
+          <dd>{invoiceAmount(entry.proratedCostUsd)}</dd>
+        </div>
+        <div>
+          <dt>Already billed on {start}</dt>
+          <dd>{invoiceAmount(-entry.startCostUsd)}</dd>
+        </div>
+        <div className="billing-subtotal">
+          <dt>{month} adjustment</dt>
+          <dd data-adjustment={entry.adjustmentUsd > 0 ? "charge" : entry.adjustmentUsd < 0 ? "credit" : undefined}>
+            {invoiceAmount(entry.adjustmentUsd, true)}
+          </dd>
+        </div>
+        <div>
+          <dt>{nextMonth} seats</dt>
+          <dd>{invoiceAmount(entry.endCostUsd, true)}</dd>
+        </div>
+        <div className="billing-result" data-credit={entry.nextInvoiceUsd < 0 || undefined}>
+          <dt>
+            {entry.nextInvoiceUsd < 0 ? "Credit" : "Invoice"} on {invoiceDate}
+          </dt>
+          <dd>{invoiceAmount(entry.nextInvoiceUsd)}</dd>
+        </div>
+      </dl>
+      <div className="billing-usage">
+        <h3>
+          {month} cost by provider <span>{invoiceAmount(entry.proratedCostUsd)}</span>
+        </h3>
+        {entry.providers.length > 1 && entry.proratedCostUsd > 0 && (
+          <div className="split billing-split" aria-hidden="true">
+            {entry.providers.map(
+              (p) =>
+                p.proratedCostUsd > 0 && (
+                  <i
+                    key={p.provider}
+                    data-provider={p.provider}
+                    style={{ width: `${(100 * p.proratedCostUsd) / entry.proratedCostUsd}%` }}
+                  />
+                ),
+            )}
+          </div>
+        )}
+        <dl>
+          {entry.providers.map((p) => (
+            <div className="billing-provider" key={p.provider} data-provider={p.provider}>
+              <dt>
+                <ProviderMark provider={p.provider} />
+                {providerLabel(p.provider)}
+              </dt>
+              <dd title={`${invoiceAmount(p.nextInvoiceUsd)} on ${invoiceDate}`}>{invoiceAmount(p.proratedCostUsd)}</dd>
+            </div>
+          ))}
+        </dl>
+        <SeatHistory entry={entry} days={days} />
+      </div>
+    </div>
+  );
+}
+
 export function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
   const [selectedMonth, setSelectedMonth] = useState(months[0]?.month ?? "");
   const billing = months.find((m) => m.month === selectedMonth) ?? months[0];
-  if (!billing?.holders.length) return null;
-  const invoiceLabel = dayLabel(billing.nextInvoiceDate, false);
-  const monthStartLabel = dayLabel(`${billing.month}-01`, false);
+  if (!billing || !months.some((m) => m.holders.length)) return null;
+  const period = billingPeriod(billing);
+  const credit = billing.totalNextInvoiceUsd < 0;
 
   return (
-    <section className="holder-billing" aria-label="Monthly prorated billing">
-      <div className="holder-billing-head">
-        <div>
-          <h3>
-            <Icon name="wallet" />
-            Monthly billing
-          </h3>
-          <small>
-            Prorated across {billing.days} days · Next invoice {invoiceLabel}
-            {billing.overAllocatedDays > 0 && (
-              <span className="holder-over-pill">
-                {billing.overAllocatedDays} {billing.overAllocatedDays === 1 ? "day" : "days"} over-allocated
-              </span>
-            )}
-          </small>
-        </div>
-        <div className="holder-billing-controls">
+    <section className="panel settings-pools" aria-label="Monthly billing">
+      <div className="sp-holders holder-billing">
+        <header className="billing-head">
+          <h2>Monthly billing</h2>
           {months.length > 1 ? (
             <label className="sp-select holder-month-select">
-              <span className="sr-only">Billing month</span>
               <select
                 aria-label="Billing month"
                 value={billing.month}
@@ -452,79 +572,52 @@ export function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
               <Icon name="chevron" />
             </label>
           ) : (
-            <span className="holder-month-label">{monthLabel(billing.month)}</span>
+            <span>{monthLabel(billing.month)}</span>
           )}
-          <strong title={`Total to bill on ${invoiceLabel} (advance + prorated adjustments)`}>
-            {signedDollars(billing.totalNextInvoiceUsd)}
-          </strong>
-        </div>
-      </div>
-      <div className="holder-billing-row holder-billing-cols" aria-hidden="true">
-        <span>Holder</span>
-        <span>Periods</span>
-        <span>Month prorated</span>
-        <span>Bill {invoiceLabel}</span>
-      </div>
-      <ul className="holder-billing-rows">
-        {billing.holders.map((entry) => {
-          const hasAdjustment = Math.abs(entry.adjustmentUsd) >= 0.01;
-          const sign = entry.adjustmentUsd < 0 ? "down" : "up";
-          const adjustmentLabel =
-            entry.adjustmentUsd < 0 ? `−${dollars(Math.abs(entry.adjustmentUsd))}` : `+${dollars(entry.adjustmentUsd)}`;
-          const invoiceTitle = hasAdjustment
-            ? `${dollars(entry.endCostUsd)} (${invoiceLabel} advance) ${entry.adjustmentUsd < 0 ? "−" : "+"} ${dollars(Math.abs(entry.adjustmentUsd))} (${monthLabel(billing.month)} adj.) = ${signedDollars(entry.nextInvoiceUsd)}`
-            : `${dollars(entry.endCostUsd)} (${invoiceLabel} advance)`;
-          return (
-            <li key={entry.holderId} className="holder-billing-row">
-              <span className="holder-billing-name">
-                <b>{entry.holderName}</b>
-                <small>
-                  {seatLabel(round2(entry.avgTotalSeats))} avg
-                  {entry.isRemainder && " · Remainder"}
-                </small>
-              </span>
-              <div className="holder-billing-periods">
-                {entry.providers.map((p) => {
-                  const fullMonth = p.segments.length === 1 && p.segments[0]!.days === billing.days;
-                  return (
-                    <span
-                      key={p.provider}
-                      className="holder-period"
-                      data-provider={p.provider}
-                      title={`${providerLabel(p.provider)}: ${dollars(p.proratedCostUsd)} prorated · ${signedDollars(p.nextInvoiceUsd)} on ${invoiceLabel}`}
-                    >
-                      <span className="holder-key">{providerLabel(p.provider)}</span>
-                      {fullMonth ? (
-                        <span>{seatLabel(p.endSeats)}</span>
-                      ) : (
-                        <span>{p.segments.map((seg) => `${segmentRange(seg)} (${seats(seg.seats)})`).join(" · ")}</span>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
-              <span className="holder-billing-prorated">
-                <span>{dollars(entry.proratedCostUsd)}</span>
-                {hasAdjustment && (
-                  <small
-                    className="holder-delta"
-                    data-sign={sign}
-                    title={`${adjustmentLabel} vs ${dollars(entry.startCostUsd)} pre-billed on ${monthStartLabel}`}
-                  >
-                    {adjustmentLabel}
-                  </small>
-                )}
-              </span>
-              <span className="holder-billing-amount" title={invoiceTitle}>
-                <strong data-credit={entry.nextInvoiceUsd < 0 || undefined}>
-                  {signedDollars(entry.nextInvoiceUsd)}
-                </strong>
-                {entry.nextInvoiceUsd < 0 && <small className="holder-credit-label">credit</small>}
-              </span>
+          <p>{period.description}</p>
+          <div className="billing-total" aria-live="polite" aria-atomic="true">
+            <strong data-credit={credit || undefined}>{invoiceAmount(billing.totalNextInvoiceUsd)}</strong>
+            <span>
+              {credit ? "Net credit" : "Invoice total"} ·{" "}
+              <time dateTime={billing.nextInvoiceDate}>
+                {period.invoiceDate} {billing.nextInvoiceDate.slice(0, 4)}
+              </time>
+            </span>
+          </div>
+        </header>
+        <ul className="billing-rows" key={billing.month}>
+          {billing.holders.map((entry) => (
+            <li key={entry.holderId}>
+              <details>
+                <summary className="billing-summary">
+                  <span className="billing-name">
+                    <HolderIcon holder={{ id: entry.holderId, name: entry.holderName }} />
+                    <b>{entry.holderName}</b>
+                  </span>
+                  <strong data-credit={entry.nextInvoiceUsd < 0 || undefined}>
+                    {entry.nextInvoiceUsd < 0 && <span>Credit </span>}
+                    {invoiceAmount(entry.nextInvoiceUsd)}
+                  </strong>
+                  <Icon name="chevron" />
+                </summary>
+                <BillingBreakdown entry={entry} period={period} />
+              </details>
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+        {billing.overAllocatedDays > 0 && (
+          <p className="billing-warning">
+            <Icon name="alert" />
+            <span>
+              Too many seats assigned on{" "}
+              <strong>
+                {billing.overAllocatedDays} of {billing.days} days
+              </strong>
+              .
+            </span>
+          </p>
+        )}
+      </div>
     </section>
   );
 }

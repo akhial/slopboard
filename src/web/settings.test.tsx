@@ -591,8 +591,8 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
           nextInvoiceDate: "2027-01-01",
           days: 31,
           overAllocatedDays: 12,
-          totalProratedCostUsd: 1387.1,
-          totalNextInvoiceUsd: 1287.1,
+          totalProratedCostUsd: 787.1,
+          totalNextInvoiceUsd: 787.1,
           holders: [
             {
               holderId: "memo",
@@ -653,11 +653,38 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
   expect(document.body.textContent).toContain("7 fixed → 6 seats active");
   expect(document.body.textContent).toContain("−1 seat");
   expect(document.body.textContent).toContain("since 20 Dec");
-  expect(document.body.textContent).toContain("Monthly billing");
-  expect(document.body.textContent).toContain("Bill 1 Jan");
-  expect(document.body.textContent).toContain("$787.10");
-  expect(document.body.textContent).toContain("−$12.90");
-  expect(document.body.textContent).toContain("1–17 Dec (4) · 18–19 Dec (3) · 20–31 Dec (4)");
+  const billing = document.querySelector('[aria-label="Monthly billing"]')!;
+  expect(billing.querySelector("select")).toBeNull();
+  expect(billing.querySelector("header")?.textContent).toContain("January seats with December adjustments");
+  expect(billing.querySelector("time")?.dateTime).toBe("2027-01-01");
+  expect(billing.textContent).toContain("Too many seats assigned on 12 of 31 days");
+  const row = billing.querySelector("details")!;
+  const summary = row.querySelector("summary")!;
+  expect(row.open).toBeFalse();
+  expect(summary.textContent).toContain("Memo");
+  expect(summary.textContent).toContain("$787.10");
+  expect(summary.textContent).not.toContain("Claude");
+  expect(summary.textContent).not.toContain("−$12.90");
+  await act(async () => summary.click());
+  expect(row.open).toBeTrue();
+  expect(row.textContent).toContain("Already billed on 1 Dec");
+  expect(row.textContent).toContain("December adjustment");
+  expect(row.querySelector('[data-adjustment="credit"]')?.textContent).toBe("−$12.90");
+  expect(row.textContent).toContain("Invoice on 1 Jan");
+  expect(row.querySelector(".billing-provider dt")?.textContent).toBe("Claude");
+  expect(row.querySelector(".billing-provider dd")?.textContent).toBe("$787.10");
+  const history = row.querySelector<HTMLDetailsElement>(".billing-history")!;
+  expect(history.open).toBeFalse();
+  await act(async () => history.querySelector("summary")!.click());
+  expect(history.open).toBeTrue();
+  const seats = [...history.querySelectorAll("tbody tr")].map((period) =>
+    [...period.querySelectorAll("td")].map((cell) => cell.textContent),
+  );
+  expect(seats).toEqual([
+    ["1–17 Dec", "4"],
+    ["18–19 Dec", "3"],
+    ["20–31 Dec", "4"],
+  ]);
 
   // Switch to Transfer seats first to ensure Backdate flips back to Set seats cleanly.
   await page.click("Transfer seats");
@@ -682,4 +709,74 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
       note: null,
     },
   });
+});
+
+test("monthly billing distinguishes a credit from a charge and keeps empty months navigable", async () => {
+  const costs = { startCostUsd: 200, proratedCostUsd: 100, adjustmentUsd: -100, endCostUsd: 0, nextInvoiceUsd: -100 };
+  await using page = await settings({
+    ...state,
+    holders: {
+      ...state.holders,
+      monthlyBilling: [
+        {
+          month: "2026-11",
+          nextInvoiceDate: "2026-12-01",
+          days: 30,
+          overAllocatedDays: 0,
+          totalProratedCostUsd: 100,
+          totalNextInvoiceUsd: -100,
+          holders: [
+            {
+              ...costs,
+              holderId: "wizuit",
+              holderName: "Wizuit",
+              isRemainder: true,
+              avgTotalSeats: 0.5,
+              providers: [
+                {
+                  ...costs,
+                  provider: "codex",
+                  startSeats: 1,
+                  avgSeats: 0.5,
+                  endSeats: 0,
+                  segments: [{ startDate: "2026-11-01", endDate: "2026-11-15", days: 15, seats: 1 }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          month: "2026-10",
+          nextInvoiceDate: "2026-11-01",
+          days: 31,
+          overAllocatedDays: 0,
+          totalProratedCostUsd: 0,
+          totalNextInvoiceUsd: 0,
+          holders: [],
+        },
+      ],
+    },
+  });
+
+  await page.click("Holders & seats");
+  const billing = document.querySelector('[aria-label="Monthly billing"]')!;
+  const month = billing.querySelector<HTMLSelectElement>('[aria-label="Billing month"]')!;
+  const selectMonth = (value: string) =>
+    act(async () => {
+      month.value = value;
+      month.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  expect(billing.querySelector("header")?.textContent).toContain("Net credit");
+  expect(billing.querySelector("header")?.textContent).toContain("November adjustments only");
+  expect(billing.querySelector("summary")?.textContent).toContain("Credit −$100.00");
+  expect(billing.querySelector(".billing-warning")).toBeNull();
+  await act(async () => billing.querySelector("summary")!.click());
+  expect(billing.querySelector("details[open]")?.textContent).toContain("Credit on 1 Dec");
+  await selectMonth("2026-10");
+  expect(billing.textContent).toContain("No seats assigned this month.");
+  expect(billing.querySelector("details")).toBeNull();
+  expect(billing.querySelector("time")?.dateTime).toBe("2026-11-01");
+  await selectMonth("2026-11");
+  expect(billing.querySelector("details")?.open).toBeFalse();
+  expect(billing.textContent).toContain("Wizuit");
 });
