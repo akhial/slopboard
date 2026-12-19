@@ -40,13 +40,7 @@ export function HolderSettings({ holders, save }: Props) {
           </div>
         </section>
       )}
-      {monthlyBilling.length > 0 && (
-        <section className="panel settings-pools" aria-label="Monthly billing">
-          <div className="sp-holders">
-            <MonthlyBilling months={monthlyBilling} />
-          </div>
-        </section>
-      )}
+      <MonthlyBilling months={monthlyBilling} />
       <section className="panel settings-list">
         <h2>
           Holders <span className="settings-count">{overview?.holders.length ?? 0}</span>

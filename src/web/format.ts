@@ -154,8 +154,11 @@ export function ago(ms: number): string {
   return duration(s) + " ago";
 }
 
-const fMonthShort = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", year: "numeric" });
-const fMonthLong = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" });
+const monthFormats = {
+  short: new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", year: "numeric" }),
+  long: new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" }),
+  name: new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long" }),
+};
 const fDayShort = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
   weekday: "short",
@@ -164,13 +167,13 @@ const fDayShort = new Intl.DateTimeFormat("en-GB", {
 });
 const fDayCompact = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
 
-/** "2026-12" -> "Dec 2026" (or "December 2026"). */
-export function monthLabel(ym: string, style: "short" | "long" = "short"): string {
+/** "2026-12" -> "Dec 2026", "December 2026" or "December". */
+export function monthLabel(ym: string, style: keyof typeof monthFormats = "short"): string {
   if (ym === "all") return "All time";
   const m = /^(\d{4})-(\d{2})$/.exec(ym);
   if (!m) return ym;
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
-  return (style === "long" ? fMonthLong : fMonthShort).format(d);
+  return monthFormats[style].format(d);
 }
 
 /** "2026-12-04" -> "Fri 4 Dec" (or "4 Dec"). */
