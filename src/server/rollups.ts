@@ -118,6 +118,7 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
           insert into events_bucket_rollup (
             bucket_utc, key_hash, provider, model, requested_model, speed,
             is_subagent, has_unclassified, has_sub_cost, has_quota,
+            forwarded_speed,
             total_events, ok_events, rate_limits, confirmed_events, ok_tokens,
             input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
             output_tokens, reasoning_tokens, unclassified_tokens, total_tokens,
@@ -135,6 +136,8 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
             (ev.unclassified_tokens > 0) as has_unclassified,
             (ev.sub_cost_usd is not null) as has_sub_cost,
             (ev.quota_weeks is not null) as has_quota,
+            case when lower(ev.provider) = 'codex'
+              then codex_forwarded_speed(ev.effective_service_tier, ev.service_tier) else '' end,
             count(*)::int as total_events,
             (count(*) filter (where not ev.failed))::int as ok_events,
             (count(*) filter (where ev.status_code = 429))::int as rate_limits,
@@ -158,7 +161,7 @@ export async function ensureRollupsFresh(sql: Db): Promise<void> {
             max(ev.ts) as last_ts
           from events ev
           where ev.ts >= ${rangeStart}::timestamptz and ev.ts < ${rangeEnd}::timestamptz
-          group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10`;
+          group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11`;
 
         await tx`
           insert into events_source_buckets (

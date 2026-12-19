@@ -74,12 +74,11 @@ export interface PersonRow {
 
 export type CodexSpeed = "standard" | "fast" | "ultrafast" | "flex" | "auto" | "other" | "unknown";
 
-/** Successful Codex turns only. Sum timings and sample counts before computing a mean. */
+/** Successful Codex turns grouped by the speed the proxy forwarded. */
 export interface SpeedUsage {
   speed: CodexSpeed;
   requests: number;
   tokens: number;
-  confirmed: number;
   firstTokenMs: number;
   timedRequests: number;
 }
@@ -192,13 +191,8 @@ export interface LiveEvent {
   model: string;
   /** Display name of that model. */
   modelName: string;
-  /** Null outside Codex. The response can differ from the client or proxy request. */
-  codex: {
-    speed: CodexSpeed;
-    requested: string | null;
-    effective: string | null;
-    reported: string | null;
-  } | null;
+  /** Speed the proxy forwarded on this attempt. Null outside Codex. */
+  codex: { speed: CodexSpeed } | null;
   totalTokens: number;
   costUsd: number | null;
   subagent: boolean;

@@ -408,7 +408,7 @@ export async function buildBoard(
            r.provider,
            lower(r.provider) as provider_lower,
            r.requested_model,
-           r.speed, r.confirmed_events, r.ok_tokens,
+           r.forwarded_speed, r.ok_tokens,
            r.is_subagent,
            r.has_sub_cost,
            r.has_quota,

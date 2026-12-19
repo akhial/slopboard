@@ -1,6 +1,5 @@
-import { useId, useState } from "react";
+import { useState } from "react";
 import type { CodexSpeed, LiveEvent, ModelRow, SpeedUsage } from "../shared/api.ts";
-import { codexSpeed } from "../shared/codex.ts";
 import { Icon } from "./art.tsx";
 import { go, hrefFor } from "./data.ts";
 import { compact, count, full, pct } from "./format.ts";
@@ -34,21 +33,18 @@ function SpeedMark({ speed }: { speed: CodexSpeed }) {
   );
 }
 
-function sumSpeeds(models: SpeedModel[]) {
+function sumSpeeds(usage: SpeedUsage[]) {
   const groups = new Map<CodexSpeed, SpeedUsage>();
-  for (const model of models) {
-    for (const row of model.codexSpeeds) {
-      const group = groups.get(row.speed);
-      if (!group) {
-        groups.set(row.speed, { ...row });
-        continue;
-      }
-      group.requests += row.requests;
-      group.tokens += row.tokens;
-      group.confirmed += row.confirmed;
-      group.firstTokenMs += row.firstTokenMs;
-      group.timedRequests += row.timedRequests;
+  for (const row of usage) {
+    const group = groups.get(row.speed);
+    if (!group) {
+      groups.set(row.speed, { ...row });
+      continue;
     }
+    group.requests += row.requests;
+    group.tokens += row.tokens;
+    group.firstTokenMs += row.firstTokenMs;
+    group.timedRequests += row.timedRequests;
   }
   return modes.flatMap((speed) => groups.get(speed) ?? []);
 }
@@ -69,7 +65,7 @@ function SpeedDial({ rows, total }: { rows: SpeedUsage[]; total: number }) {
   const fast = rows.find((r) => r.speed === "fast")?.requests ?? 0;
   const ultra = rows.find((r) => r.speed === "ultrafast")?.requests ?? 0;
   const share = (fast + ultra) / total;
-  const known = rows.some((r) => ["standard", "fast", "ultrafast", "flex"].includes(r.speed));
+  const known = rows.some((r) => ["standard", "fast", "ultrafast", "flex", "auto"].includes(r.speed));
   return (
     <div className="speed-dial">
       <svg viewBox="0 0 200 158" aria-hidden="true">
@@ -116,7 +112,7 @@ function SpeedDial({ rows, total }: { rows: SpeedUsage[]; total: number }) {
         <b>{known ? pct(share) : "—"}</b>
         <span>Fast + Ultrafast</span>
       </div>
-      <small>{known ? `${count(fast + ultra)} of ${count(total)} requests` : "No speed reported"}</small>
+      <small>{known ? `${count(fast + ultra)} of ${count(total)} requests` : "No forwarded tier"}</small>
     </div>
   );
 }
@@ -125,11 +121,10 @@ export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[];
   const [modelId, setModelId] = useState("");
   const available = models.filter((m) => m.codexSpeeds.length > 0);
   const selected = available.find((m) => m.model === modelId);
-  const rows = sumSpeeds(selected ? [selected] : available);
+  const usage = selected ? selected.codexSpeeds : available.flatMap((model) => model.codexSpeeds);
+  const rows = sumSpeeds(usage);
   const total = rows.reduce((sum, r) => sum + r.requests, 0);
   if (!total) return null;
-  const confirmed = rows.reduce((sum, r) => sum + r.confirmed, 0);
-  const allUnknown = rows.every((row) => row.speed === "unknown");
   return (
     <section className="panel speed-report" aria-label="Codex speed">
       <header>
@@ -173,7 +168,7 @@ export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[];
             const fraction = row.requests / total;
             return (
               <div className="speed-grid speed-row" data-speed={row.speed} key={row.speed}>
-                <b title={`Codex confirmed ${full(row.confirmed)} of ${full(row.requests)} tiers`}>
+                <b>
                   <SpeedMark speed={row.speed} />
                   {SPEED_LABELS[row.speed]}
                 </b>
@@ -202,13 +197,7 @@ export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[];
         </div>
       </div>
       <div className="speed-note">
-        <p>
-          {allUnknown
-            ? "The proxy recorded no usable speed information for these requests."
-            : confirmed === total
-              ? "Fast is the priority tier. All tiers confirmed by Codex."
-              : `Fast is the priority tier. Codex confirmed ${full(confirmed)} of ${full(total)} tiers. The rest use request data where available.`}
-        </p>
+        <p>Speeds reflect the tier the proxy forwarded.</p>
         <a
           href={hrefFor(
             profile
@@ -224,57 +213,11 @@ export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[];
   );
 }
 
-function tierLabel(tier: string) {
-  const speed = codexSpeed(tier);
-  return speed === "other" ? tier : SPEED_LABELS[speed];
-}
-
 export function RequestSpeed({ codex }: { codex: NonNullable<LiveEvent["codex"]> }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  const { speed, requested, effective, reported } = codex;
-  const changed = requested && requested !== "auto" && codexSpeed(requested) !== speed;
-  const note = !reported && speed !== "unknown" ? "Unconfirmed" : changed ? `${tierLabel(requested)} requested` : null;
   return (
-    <>
-      <button
-        type="button"
-        className="request-speed"
-        data-speed={speed}
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen(!open)}
-      >
-        <span>
-          <SpeedMark speed={speed} />
-          {SPEED_LABELS[speed]}
-          <Icon name="chevron" />
-        </span>
-        {note && <small>{note}</small>}
-        <span className="sr-only"> Codex tier details</span>
-      </button>
-      <dl className="speed-trail" id={id} hidden={!open}>
-        {(
-          [
-            ["Requested", requested],
-            ["Forwarded", effective],
-            ["Reported", reported],
-          ] as const
-        ).map(([label, tier]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd>
-              {tier ? (
-                <>
-                  <b>{tierLabel(tier)}</b> {tierLabel(tier).toLowerCase() !== tier && <code>{tier}</code>}
-                </>
-              ) : (
-                "Not recorded"
-              )}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </>
+    <span className="request-speed" data-speed={codex.speed} title="Speed forwarded by the proxy">
+      <SpeedMark speed={codex.speed} />
+      {SPEED_LABELS[codex.speed]}
+    </span>
   );
 }

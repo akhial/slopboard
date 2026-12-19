@@ -8,7 +8,7 @@ Expand a row for a breakdown, including columns hidden on [mobile](docs/mobile.p
 
 Use **Quick find** (⌘K or Ctrl+K) to jump to a teammate or report. **Usage**, **Spending** and **Awards** keep your date range and provider filters. You can bookmark a specific report, month or profile tab.
 
-Open **Usage → Models** or a teammate’s **Models** tab to compare Standard, Fast and Ultrafast Codex requests. The report shows each speed’s share of successful requests, token volume and average time to first token where measured. Filter by speed under **Usage → Requests**. Expand a speed badge there or in a teammate’s **Activity** to see what the client requested, what the proxy forwarded and what Codex reported.
+Open **Usage → Models** or a teammate’s **Models** tab to compare the Codex speeds the proxy forwarded. The gauge shows the share of successful requests sent as Fast or Ultrafast. The table includes token volume and average time to first token for each speed. The same speeds appear in **Usage → Requests** and a teammate’s **Activity**. You can filter requests by speed.
 
 Pause the [race animation](src/web/race.mp4) in the banner or use **Compact leaderboard** to hide it and shorten the rows. Your browser remembers both settings. With reduced motion enabled, the board shows a still image and only loads the animation if you press play.
 
@@ -211,10 +211,10 @@ The columns you will reach for most often are:
 - **Model and provider:** `model` (what actually ran upstream), `alias` (what the client asked for), `requested_model` (`alias` without a `(high)`-style thinking suffix), `provider`
 - **Threads and sessions:** `session_id`, `parent_session_id`, `thread_id`, `is_subagent`, `is_fork`, `is_compaction`
 - **Status and timing:** `trace_id`, `failed`, `status_code`, `latency_ms`, `ttft_ms` (time to first token)
-- **Codex speed** uses `service_tier` for the client’s choice, `effective_service_tier` for what the proxy forwarded, and `response_service_tier` or `upstream_service_tier` for what the provider reported. Each attempt has its own `speed`, even when several turns share a WebSocket connection.
+- **Codex speed** in the dashboard uses `effective_service_tier`, the tier the proxy forwarded on each attempt. Both `priority` and `fast` count as Fast, and `ultrafast` counts separately. When the proxy omits the tier for an Auto request, the dashboard shows Auto. Other missing tiers appear as Unknown.
 - **Tokens:** the token columns described below
 
-For Codex, `speed` uses the response tier first, then the upstream tier. Without either, Slopboard falls back to the proxy’s explicit speed, then the forwarded tier, then the requested tier. The UI marks these fallback values **Unconfirmed**. Both `priority` and `fast` count as Fast, `ultrafast` counts separately, and `auto` stays Auto unless a more specific tier is available. On upgrade, Slopboard recovers historical tiers from saved records. Attempts with no speed information appear as **Unknown**.
+The database also keeps the original client choice (`service_tier`) and provider response (`response_service_tier` or `upstream_service_tier`). For pricing, `events.speed` still uses the response tier first, then the upstream tier, the proxy’s explicit speed, the forwarded tier and finally the requested tier.
 
 ### Token counting
 

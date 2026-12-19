@@ -468,9 +468,8 @@ interface Ev {
 function mockCodex(e: Ev): LiveEvent["codex"] {
   if (MODELS[e.m]?.provider !== "codex") return null;
   const roll = Math.floor(e.t) % 100;
-  const requested = roll < (e.m === M.codex ? 16 : 8) ? "ultrafast" : roll < 49 ? "priority" : "default";
-  const reported = e.failed ? null : roll === 20 ? "default" : requested;
-  return { requested, effective: requested, reported, speed: codexSpeed(reported ?? requested) };
+  const forwarded = roll < (e.m === M.codex ? 16 : 8) ? "ultrafast" : roll < 49 ? "priority" : "default";
+  return { speed: codexSpeed(forwarded) };
 }
 
 function addSpeed(rows: SpeedUsage[], e: Ev) {
@@ -479,12 +478,11 @@ function addSpeed(rows: SpeedUsage[], e: Ev) {
   const { speed } = codex;
   let row = rows.find((r) => r.speed === speed);
   if (!row) {
-    row = { speed, requests: 0, tokens: 0, confirmed: 0, firstTokenMs: 0, timedRequests: 0 };
+    row = { speed, requests: 0, tokens: 0, firstTokenMs: 0, timedRequests: 0 };
     rows.push(row);
   }
   row.requests++;
   row.tokens += e.total;
-  if (codex.reported) row.confirmed++;
   row.firstTokenMs += (speed === "ultrafast" ? 175 : speed === "fast" ? 410 : 980) + (Math.floor(e.t) % 350);
   row.timedRequests++;
 }
