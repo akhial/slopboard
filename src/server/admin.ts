@@ -14,7 +14,7 @@ import type {
 } from "../shared/api.ts";
 import { sortAvailableProviders } from "./board.ts";
 import { type Db, num } from "./db.ts";
-import { buildHolderOverview, listHolderHistory, todayInTz } from "./holders.ts";
+import { buildHolderMonthlyBilling, buildHolderOverview, listHolderHistory, todayInTz } from "./holders.ts";
 import { listKeys, UsageError } from "./keys.ts";
 import { listPaymentCards } from "./payment-cards.ts";
 import type { ProxyClient } from "./proxy.ts";
@@ -297,6 +297,7 @@ export async function buildAdminState(
     subMetaRows,
     paymentCards,
     holderOverview,
+    holderMonthlyBilling,
     holderHistory,
     keyListing,
     peopleRows,
@@ -309,6 +310,7 @@ export async function buildAdminState(
       select provider, source, note, payment_card_id from subscriptions`,
     listPaymentCards(sql),
     buildHolderOverview(sql, { tz: boardTz, asOf: today }),
+    buildHolderMonthlyBilling(sql, { tz: boardTz, asOf: today }),
     listHolderHistory(sql, { limit: 100 }),
     listKeys(sql, proxy),
     sql<{ id: string; name: string }[]>`select id, name from people order by lower(name), id`,
@@ -374,6 +376,7 @@ export async function buildAdminState(
 
   const holders: AdminHoldersState = {
     overview: holderOverview,
+    monthlyBilling: holderMonthlyBilling,
     history: holderHistory,
     providers,
     today,

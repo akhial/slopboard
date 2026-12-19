@@ -354,6 +354,8 @@ export interface HolderPoolBalance {
   remainderSeats: number;
   /** Positive deficit when allocatedSeats > activeSeats. */
   overAllocatedSeats: number;
+  /** Earliest contiguous ISO date ("YYYY-MM-DD") this over-allocation started (up to `asOf`), or null when balanced. */
+  overAllocatedSince: string | null;
   /** Positive deficit when allocatedSeats > continuingSeats (shrinking pool warning). */
   continuingDeficitSeats: number;
   /** Monthly USD per 1.0 account-equivalent seat in this pool. */
@@ -372,6 +374,80 @@ export interface HolderChangeEvent {
   previousSeats: number;
   seats: number;
   note: string | null;
+}
+
+/** One continuous seat-count period within a calendar month for a holder & provider. */
+export interface HolderSeatSegment {
+  /** Inclusive start ISO date ("YYYY-MM-DD") within the month. */
+  startDate: string;
+  /** Inclusive end ISO date ("YYYY-MM-DD") within the month. */
+  endDate: string;
+  /** Number of calendar days in this segment. */
+  days: number;
+  /** Account-equivalent seats held during this segment. */
+  seats: number;
+}
+
+/** Prorated monthly billing breakdown for one holder on one provider. */
+export interface HolderProviderBilling {
+  provider: string;
+  /** Seats held on the 1st of the month (pre-billed advance basis). */
+  startSeats: number;
+  /** Day-weighted average seats across the calendar month. */
+  avgSeats: number;
+  /** Seats at the end of the month (next month's advance basis). */
+  endSeats: number;
+  /** Full-month rate pre-billed on the 1st of this month. */
+  startCostUsd: number;
+  /** Prorated monthly USD bill for the calendar month. */
+  proratedCostUsd: number;
+  /** Full-month run-rate USD at end-of-month seats (next month's advance). */
+  endCostUsd: number;
+  /** Advance-billing carry-over (`proratedCostUsd - startCostUsd`; negative = credit, positive = catch-up). */
+  adjustmentUsd: number;
+  /** Amount to bill on the 1st of the next month (`endCostUsd + adjustmentUsd`). */
+  nextInvoiceUsd: number;
+  /** Continuous positive-seat periods within the month. */
+  segments: HolderSeatSegment[];
+}
+
+/** Prorated monthly billing total for one holder across included providers. */
+export interface HolderMonthlyBillingEntry {
+  holderId: string;
+  holderName: string;
+  isRemainder: boolean;
+  /** Sum of day-weighted average seats across included providers. */
+  avgTotalSeats: number;
+  /** Total pre-billed on the 1st of this month across included providers. */
+  startCostUsd: number;
+  /** Total prorated USD bill for the calendar month. */
+  proratedCostUsd: number;
+  /** Full-month run-rate USD at end-of-month seats (next month's advance). */
+  endCostUsd: number;
+  /** Advance-billing carry-over (`proratedCostUsd - startCostUsd`; negative = credit, positive = catch-up). */
+  adjustmentUsd: number;
+  /** Exact amount to bill on the 1st of the next month (`endCostUsd + adjustmentUsd`). */
+  nextInvoiceUsd: number;
+  /** Per-provider prorated breakdown (canonical provider order). */
+  providers: HolderProviderBilling[];
+}
+
+/** Day-by-day prorated billing summary for one calendar month ("YYYY-MM"). */
+export interface HolderMonthlyBilling {
+  /** Calendar month ("YYYY-MM"). */
+  month: string;
+  /** ISO date ("YYYY-MM-01") of the next invoice date (1st of the following month). */
+  nextInvoiceDate: string;
+  /** Calendar days in this month (28..31). */
+  days: number;
+  /** Calendar days in this month where any provider pool was over-allocated (fixed > active). */
+  overAllocatedDays: number;
+  /** Total prorated monthly USD across all holders. */
+  totalProratedCostUsd: number;
+  /** Total USD to bill on `nextInvoiceDate` across all holders. */
+  totalNextInvoiceUsd: number;
+  /** Per-holder prorated bills, sorted by nextInvoiceUsd desc then proratedCostUsd desc. */
+  holders: HolderMonthlyBillingEntry[];
 }
 
 /** Quota holder allocations, pool balance, and recent swaps (filtered by `Board.providers`). */
@@ -742,6 +818,7 @@ export interface AdminKey {
 
 export interface AdminHoldersState {
   overview: HolderOverview | null;
+  monthlyBilling: HolderMonthlyBilling[];
   history: HolderChangeEvent[];
   providers: string[];
   today: string;

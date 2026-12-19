@@ -124,3 +124,44 @@ test("a holder without pools still has a readable row and note", () => {
   expect(html).not.toContain("NaN");
   expect(html).not.toContain("Recent swaps");
 });
+
+test("over-allocation shows a compact visual alert without exposing monthly billing on the public board", () => {
+  const board = mockBoard("7d");
+  const holders = board.holders!;
+  const overBoard = {
+    ...board,
+    holders: {
+      ...holders,
+      allocatedMonthlyCostUsd: 1600,
+      pools: [
+        {
+          ...holders.pools[0]!,
+          activeSeats: 6,
+          allocatedSeats: 7,
+          remainderSeats: 0,
+          overAllocatedSeats: 1,
+          overAllocatedSince: "2026-12-20",
+          unitMonthlyCostUsd: 200,
+          activeMonthlyCostUsd: 1200,
+        },
+        holders.pools[1]!,
+      ],
+    },
+  };
+
+  const adminHtml = renderToStaticMarkup(<Spending isAdmin board={overBoard} section="holders" />);
+  expect(adminHtml).toContain("billing-dot");
+  expect(adminHtml).toContain("Over-allocated · +$200/mo");
+  expect(adminHtml).toContain("7 fixed → 6 seats active");
+  expect(adminHtml).toContain("−1 seat");
+  expect(adminHtml).toContain("since 20 Dec");
+  expect(adminHtml).toContain("Adjust seats");
+  expect(adminHtml).not.toContain("Monthly billing");
+  expect(adminHtml).not.toContain("Lower a holder");
+
+  const publicHtml = renderToStaticMarkup(<Spending isAdmin={false} board={overBoard} section="holders" />);
+  expect(publicHtml).toContain("Over-allocated · +$200/mo");
+  expect(publicHtml).not.toContain("billing-dot");
+  expect(publicHtml).not.toContain("Adjust seats");
+  expect(publicHtml).not.toContain("Monthly billing");
+});

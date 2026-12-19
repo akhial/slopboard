@@ -234,6 +234,9 @@
   gap: clamp(0.85rem, 2.5cqi, 2rem);
 }
 .sp-controls nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
   color: var(--muted);
   padding: 1.05rem 0;
   position: relative;

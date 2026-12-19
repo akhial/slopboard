@@ -1,16 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AdminHoldersState, HolderSummary } from "../shared/api.ts";
 import { adminRequest } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
 import { dayLabel } from "./format.ts";
-import { HolderIcon, PoolOverview } from "./holders.tsx";
+import { HolderIcon, MonthlyBilling, PoolOverview } from "./holders.tsx";
 import { field, Provider, Rename, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
 
 type Props = { holders: AdminHoldersState; save: Save };
+type AllocationPrefill = { provider: string; date: string; seq: number };
 
 export function HolderSettings({ holders, save }: Props) {
-  const { overview, history } = holders;
+  const { overview, monthlyBilling, history } = holders;
+  const [prefill, setPrefill] = useState<AllocationPrefill | null>(null);
   const add = submit((data, form) =>
     save(async () => {
       const name = field(data, "name");
@@ -26,11 +28,22 @@ export function HolderSettings({ holders, save }: Props) {
 
   return (
     <>
-      {overview && <Allocation holders={holders} save={save} />}
+      {overview && <Allocation holders={holders} save={save} prefill={prefill} />}
       {overview && (
         <section className="panel settings-pools" aria-label="Pool balance">
           <div className="sp-holders">
-            <PoolOverview overview={overview} />
+            <PoolOverview
+              overview={overview}
+              daysInMonth={monthlyBilling[0]?.days}
+              onBackdate={(provider, date) => setPrefill((prev) => ({ provider, date, seq: (prev?.seq ?? 0) + 1 }))}
+            />
+          </div>
+        </section>
+      )}
+      {monthlyBilling.length > 0 && (
+        <section className="panel settings-pools" aria-label="Monthly billing">
+          <div className="sp-holders">
+            <MonthlyBilling months={monthlyBilling} />
           </div>
         </section>
       )}
@@ -157,8 +170,13 @@ function Holder({ holder, save }: { holder: HolderSummary; save: Save }) {
   );
 }
 
-function Allocation({ holders, save }: Props) {
+function Allocation({ holders, save, prefill }: Props & { prefill: AllocationPrefill | null }) {
   const [transfer, setTransfer] = useState(false);
+  useEffect(() => {
+    if (!prefill) return;
+    setTransfer(false);
+    document.getElementById("seat-holder")?.focus();
+  }, [prefill]);
   const all = holders.overview?.holders ?? [];
   const eligible = transfer ? all : all.filter((h) => !h.isRemainder);
   const options = eligible.map((h) => (
@@ -202,7 +220,7 @@ function Allocation({ holders, save }: Props) {
       {eligible.length < (transfer ? 2 : 1) ? (
         <p>{transfer ? "Add a second holder to transfer seats." : "Add a non-remainder holder to set seats."}</p>
       ) : (
-        <form key={String(transfer)} onSubmit={apply}>
+        <form key={`${transfer}:${prefill?.seq ?? 0}`} onSubmit={apply}>
           <div className="settings-fields" data-transfer={transfer}>
             <label className="allocation-holder" htmlFor="seat-holder">
               {transfer ? "From" : "Holder"}
@@ -226,7 +244,12 @@ function Allocation({ holders, save }: Props) {
             )}
             <label className="allocation-provider" htmlFor="seat-provider">
               Provider
-              <SettingsSelect id="seat-provider" name="provider" required>
+              <SettingsSelect
+                id="seat-provider"
+                name="provider"
+                required
+                defaultValue={prefill?.provider ?? holders.providers[0]}
+              >
                 {holders.providers.map((id) => (
                   <option key={id} value={id}>
                     {providerLabel(id)}
@@ -248,7 +271,7 @@ function Allocation({ holders, save }: Props) {
             </label>
             <label>
               Effective from
-              <input type="date" name="effectiveFrom" required defaultValue={holders.today} />
+              <input type="date" name="effectiveFrom" required defaultValue={prefill?.date ?? holders.today} />
             </label>
             <label className="allocation-note">
               Note (optional)

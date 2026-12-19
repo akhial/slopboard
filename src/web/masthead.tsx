@@ -355,6 +355,7 @@ function QuickFind({ people }: { people: PersonRef[] }) {
 export function Masthead({
   isAdmin,
   quotaUrgent,
+  billingUrgent = false,
   url,
   status,
   refresh,
@@ -362,6 +363,7 @@ export function Masthead({
 }: {
   isAdmin: boolean;
   quotaUrgent: boolean;
+  billingUrgent?: boolean;
   url: UrlState;
   status: PageStatus;
   refresh: () => void;
@@ -380,20 +382,32 @@ export function Masthead({
       </a>
       <QuickFind people={roster} />
       <nav className="main-nav" aria-label="Reports">
-        {reports.map(({ view, name, icon }) => (
-          <a
-            key={view}
-            href={hrefFor({ personId: null, view })}
-            onClick={go}
-            aria-current={!url.personId && url.view === view ? "page" : undefined}
-            aria-label={view === "usage" && quotaUrgent ? "Usage, quota needs attention" : name}
-            title={view === "usage" && quotaUrgent ? "Usage · Quota needs attention" : name}
-          >
-            <Icon name={icon} />
-            <span>{name}</span>
-            {view === "usage" && quotaUrgent && <i className="quota-dot" aria-hidden="true" />}
-          </a>
-        ))}
+        {reports.map(({ view, name, icon }) => {
+          const urgentLabel =
+            view === "usage" && quotaUrgent
+              ? { aria: "Usage, quota needs attention", title: "Usage · Quota needs attention", cls: "quota-dot" }
+              : view === "spending" && billingUrgent
+                ? {
+                    aria: "Spending, holder billing over-allocated",
+                    title: "Spending · Holder billing over-allocated",
+                    cls: "quota-dot billing-dot",
+                  }
+                : null;
+          return (
+            <a
+              key={view}
+              href={hrefFor({ personId: null, view })}
+              onClick={go}
+              aria-current={!url.personId && url.view === view ? "page" : undefined}
+              aria-label={urgentLabel ? urgentLabel.aria : name}
+              title={urgentLabel ? urgentLabel.title : name}
+            >
+              <Icon name={icon} />
+              <span>{name}</span>
+              {urgentLabel && <i className={urgentLabel.cls} aria-hidden="true" />}
+            </a>
+          );
+        })}
         {isAdmin && (
           <a href={hrefFor({ settings: true })} onClick={go} aria-label="Settings" title="Settings">
             <Icon name="filter" />

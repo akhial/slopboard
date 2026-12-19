@@ -96,15 +96,18 @@ function Ledger({
   month,
   previous,
   highlight,
+  isAdmin,
 }: {
   board: Board;
   section: string | null;
   month?: MonthlySpendMonth;
   previous?: MonthlySpendMonth;
   highlight: (id: string | null) => void;
+  isAdmin?: boolean;
 }) {
   const isSub = board.costMode === "subscription";
   const isHolders = section === "holders" && board.holders !== null;
+  const holdersAlert = Boolean(isAdmin) && (board.holders?.pools.some((p) => p.overAllocatedSeats > 0) ?? false);
   const services = section === "models" || section === "providers";
   const valueLabel = isSub ? "Spend" : "API value";
   const total = month ? month.costUsd : board.totals.costUsd;
@@ -176,8 +179,15 @@ function Ledger({
             </a>
           )}
           {board.holders && (
-            <a href={hrefFor({ spending: "holders" })} onClick={go} aria-current={isHolders ? "page" : undefined}>
+            <a
+              href={hrefFor({ spending: "holders" })}
+              onClick={go}
+              aria-current={isHolders ? "page" : undefined}
+              aria-label={holdersAlert ? "Holders, billing over-allocated" : undefined}
+              title={holdersAlert ? "Holders · Billing over-allocated" : undefined}
+            >
               Holders
+              {holdersAlert && <i className="quota-dot billing-dot" aria-hidden="true" />}
             </a>
           )}
         </nav>
@@ -196,7 +206,7 @@ function Ledger({
         )}
       </div>
       {isHolders && board.holders ? (
-        <HoldersLedger overview={board.holders} />
+        <HoldersLedger overview={board.holders} isAdmin={isAdmin} />
       ) : (
         <>
           {month && <MonthPicker board={board} month={month} previous={previous} />}
@@ -299,7 +309,7 @@ function Ledger({
   );
 }
 
-export function Spending({ board, section }: { board: Board; section: string | null }) {
+export function Spending({ board, section, isAdmin }: { board: Board; section: string | null; isAdmin?: boolean }) {
   const [highlight, setHighlight] = useState<string | null>(null);
   const months = board.monthlySpend;
   const index = months.findIndex((m) => m.month === section);
@@ -311,7 +321,14 @@ export function Spending({ board, section }: { board: Board; section: string | n
         <SpendSummary board={board} />
         {!!months.length && <MonthChart board={board} selected={month?.month} highlight={highlight} />}
       </div>
-      <Ledger board={board} section={section} month={month} previous={previous} highlight={setHighlight} />
+      <Ledger
+        board={board}
+        section={section}
+        month={month}
+        previous={previous}
+        highlight={setHighlight}
+        isAdmin={isAdmin}
+      />
       <PriceNotes board={board} />
     </div>
   );

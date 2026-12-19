@@ -97,6 +97,7 @@ const BOARD: Spec = {
         allocatedSeats: "number",
         remainderSeats: "number",
         overAllocatedSeats: "number",
+        overAllocatedSince: "day?",
         continuingDeficitSeats: "number",
         unitMonthlyCostUsd: "number",
         activeMonthlyCostUsd: "number",

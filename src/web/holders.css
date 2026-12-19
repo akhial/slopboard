@@ -115,6 +115,93 @@
 .holder-warning {
   color: var(--hot);
 }
+.billing-dot {
+  background: var(--red);
+}
+.holder-alert {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0 var(--pad) 1rem;
+  padding: 0.8rem 1rem;
+  border-radius: var(--r-m);
+  background: color-mix(in srgb, var(--red) 10%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line));
+}
+.holder-alert-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.holder-alert-head b {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  color: var(--red);
+  font-weight: 700;
+}
+.holder-alert-head b svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: none;
+}
+.holder-alert-rate {
+  color: var(--muted);
+  font-weight: 550;
+  font-size: 0.82rem;
+}
+.holder-alert-items {
+  display: grid;
+  gap: 0.45rem;
+}
+.holder-alert-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem 0.9rem;
+  flex-wrap: wrap;
+  padding-top: 0.45rem;
+  border-top: 1px solid color-mix(in srgb, var(--red) 18%, var(--line));
+  font-size: 0.84rem;
+}
+.holder-alert-item .holder-key {
+  color: var(--fg);
+  font-weight: 660;
+}
+.holder-alert-flow {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.holder-alert-cut {
+  padding: 0.14rem 0.5rem;
+  border-radius: 1rem;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, var(--card));
+  font-size: 0.78rem;
+  font-weight: 680;
+}
+.holder-alert-since {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.holder-alert-item .holder-alert-link {
+  margin-left: auto;
+}
+.holder-alert-link,
+.settings-body .holder-alert-link {
+  color: var(--fg);
+  font-size: 0.81rem;
+  font-weight: 650;
+  padding: 0.3rem 0.75rem;
+  min-height: 2.05rem;
+  border-radius: var(--r-s);
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+}
+.holder-alert-link:hover,
+.settings-body .holder-alert-link:hover:enabled {
+  border-color: var(--red);
+}
 .holder-ending {
   flex-wrap: wrap;
   gap: 0.5rem 1.5rem;
@@ -222,6 +309,173 @@
 }
 .holder-head > span:first-of-type {
   text-align: left;
+}
+.holder-billing {
+  border-top: 1px solid var(--line);
+}
+.settings-pools .sp-holders {
+  border-radius: 1rem;
+}
+.settings-pools .holder-billing {
+  border-top: 0;
+}
+.holder-month-select {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+}
+.settings .holder-month-select select {
+  width: auto;
+  min-height: 2.2rem;
+  padding: 0.3rem 2rem 0.3rem 0.7rem;
+  font-size: 0.84rem;
+  background: var(--card-2);
+}
+.holder-billing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  flex-wrap: wrap;
+  padding: 0.95rem var(--pad);
+  background: color-mix(in srgb, var(--card-2) 65%, transparent);
+}
+.holder-billing-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--fg);
+  font-size: 0.94rem;
+  font-weight: 680;
+}
+.holder-billing-head h3 svg {
+  width: 1rem;
+  height: 1rem;
+  color: var(--hot);
+}
+.holder-billing-head small {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  margin-top: 0.2rem;
+  font-size: 0.8rem;
+}
+.holder-over-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  border-radius: 1rem;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, var(--card));
+  font-weight: 640;
+  font-size: 0.75rem;
+}
+.holder-billing-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+.holder-billing-controls strong {
+  color: var(--fg);
+  font-size: 1.02rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.holder-month-label {
+  font-size: 0.84rem;
+  font-weight: 620;
+  color: var(--fg);
+}
+.holder-billing-rows li {
+  border-top: 1px solid var(--line);
+}
+.holder-billing-row {
+  display: grid;
+  grid-template-columns: minmax(9.5rem, 1fr) minmax(0, 1.85fr) minmax(6.5rem, auto) minmax(6.5rem, auto);
+  align-items: center;
+  gap: 0.55rem 1.25rem;
+  padding: 0.85rem var(--pad);
+}
+.holder-billing-cols {
+  border-top: 1px solid var(--line);
+  padding-block: 0.48rem;
+  font-size: 0.78rem;
+  font-weight: 620;
+  color: var(--muted);
+}
+.holder-billing-cols > :nth-child(3),
+.holder-billing-cols > :nth-child(4) {
+  text-align: right;
+}
+.holder-billing-name {
+  display: grid;
+  gap: 0.14rem;
+}
+.holder-billing-name b {
+  color: var(--fg);
+  font-weight: 660;
+}
+.holder-billing-name small {
+  font-size: 0.78rem;
+}
+.holder-billing-periods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.38rem 1rem;
+  font-size: 0.83rem;
+}
+.holder-period {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.holder-period .holder-key {
+  color: var(--fg);
+  font-weight: 600;
+}
+.holder-billing-prorated,
+.holder-billing-amount {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.18rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.holder-billing-prorated > span {
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.holder-billing-amount strong {
+  color: var(--fg);
+  font-size: 1rem;
+  font-weight: 710;
+}
+.holder-billing-amount strong[data-credit] {
+  color: var(--green);
+}
+.holder-credit-label {
+  font-size: 0.72rem;
+  font-weight: 640;
+  color: var(--green);
+}
+.holder-delta {
+  font-size: 0.76rem;
+  font-weight: 640;
+  padding: 0.08rem 0.42rem;
+  border-radius: 0.4rem;
+  background: var(--card-2);
+}
+.holder-delta[data-sign="down"] {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 11%, var(--card));
+}
+.holder-delta[data-sign="up"] {
+  color: var(--hot);
+  background: color-mix(in srgb, var(--gold) 12%, var(--card));
 }
 .holder-rows li,
 .holder-changes {
@@ -484,6 +738,17 @@
   }
   .holder-changes li > :nth-child(5) {
     grid-column: 2 / -1;
+  }
+  .holder-billing-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 0.45rem 0.75rem;
+  }
+  .holder-billing-cols > :nth-child(2) {
+    display: none;
+  }
+  .holder-billing-periods {
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
 }
 @container spending (max-width: 35rem) {

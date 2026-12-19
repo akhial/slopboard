@@ -8,9 +8,13 @@
 
 import type {
   HolderChangeEvent,
+  HolderMonthlyBilling,
+  HolderMonthlyBillingEntry,
   HolderOverview,
   HolderPoolBalance,
   HolderProviderAllocation,
+  HolderProviderBilling,
+  HolderSeatSegment,
   HolderSummary,
 } from "../shared/api.ts";
 import { num, type Db } from "./db.ts";
@@ -273,14 +277,51 @@ export function buildChangeEvents(
   return opts.limit !== undefined ? events.slice(0, opts.limit) : events;
 }
 
+const OVER_ALLOCATION_LOOKBACK_DAYS = 62;
+
+/** Walks backward from `asOf` to find the earliest contiguous date where `provider` was over-allocated. */
+function findOverAllocatedSince(input: {
+  provider: string;
+  asOf: string;
+  holders: readonly HolderRow[];
+  allocations: readonly AllocationRow[];
+  supplyByProvider: ReadonlyMap<string, ProviderSupply>;
+  supplyForDay?: (dayStr: string, dayMs: number) => ReadonlyMap<string, ProviderSupply>;
+}): string {
+  const { provider, asOf, holders, allocations, supplyByProvider, supplyForDay } = input;
+  const fixedHolderIds = holders.filter((h) => !h.isRemainder).map((h) => h.id);
+  const baseMs = Date.parse(`${asOf}T00:00:00Z`);
+  let since = asOf;
+
+  for (let offset = 1; offset <= OVER_ALLOCATION_LOOKBACK_DAYS; offset++) {
+    const dayMs = baseMs - offset * 86_400_000;
+    const dayStr = new Date(dayMs).toISOString().slice(0, 10);
+    const daySupply = supplyForDay ? supplyForDay(dayStr, dayMs) : supplyByProvider;
+    const activeSeats = daySupply.get(provider)?.activeSeats ?? 0;
+    const explicit = resolveExplicitAllocationsAsOf(allocations, dayStr);
+    let allocated = 0;
+    for (const id of fixedHolderIds) {
+      allocated += explicit.get(`${id}\0${provider}`)?.seats ?? 0;
+    }
+    if (round4(allocated) > round4(activeSeats) + EPSILON) {
+      since = dayStr;
+    } else {
+      break;
+    }
+  }
+  return since;
+}
+
 /** Pure computation of the full `HolderOverview` snapshot for `asOf`. */
 export function computeHolderOverview(input: {
   holders: readonly HolderRow[];
   allocations: readonly AllocationRow[];
   supplyByProvider: ReadonlyMap<string, ProviderSupply>;
+  supplyForDay?: (dayStr: string, dayMs: number) => ReadonlyMap<string, ProviderSupply>;
   asOf: string;
   providersFilter?: readonly string[] | null;
   recentLimit?: number;
+  skipOverAllocatedSince?: boolean;
 }): HolderOverview {
   const { holders, allocations, supplyByProvider, asOf } = input;
   const filterSet = input.providersFilter ? new Set(input.providersFilter.map((p) => p.toLowerCase())) : null;
@@ -332,6 +373,17 @@ export function computeHolderOverview(input: {
     allocatedSeats = round4(allocatedSeats);
     const remainderSeats = round4(Math.max(0, activeSeats - allocatedSeats));
     const overAllocatedSeats = round4(Math.max(0, allocatedSeats - activeSeats));
+    const overAllocatedSince =
+      overAllocatedSeats > EPSILON && !input.skipOverAllocatedSince
+        ? findOverAllocatedSince({
+            provider,
+            asOf,
+            holders,
+            allocations,
+            supplyByProvider,
+            supplyForDay: input.supplyForDay,
+          })
+        : null;
     const continuingDeficitSeats = round4(Math.max(0, allocatedSeats - continuingSeats));
 
     if (remainderHolder && remainderSeats > EPSILON) {
@@ -354,6 +406,7 @@ export function computeHolderOverview(input: {
         allocatedSeats,
         remainderSeats,
         overAllocatedSeats,
+        overAllocatedSince,
         continuingDeficitSeats,
         unitMonthlyCostUsd,
         activeMonthlyCostUsd,
@@ -401,73 +454,236 @@ export function computeHolderOverview(input: {
   };
 }
 
+function monthRange(month: string): {
+  year: number;
+  monthNum: number;
+  days: number;
+  monthStart: string;
+  monthEnd: string;
+} {
+  const m = MONTH_RE.exec(month.trim());
+  if (!m) throw new UsageError(`month must be YYYY-MM, got "${month}"`);
+  const year = Number(m[1]);
+  const monthNum = Number(m[2]);
+  const days = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return {
+    year,
+    monthNum,
+    days,
+    monthStart: `${year}-${pad(monthNum)}-01`,
+    monthEnd: `${year}-${pad(monthNum)}-${pad(days)}`,
+  };
+}
+
+/** Pure day-by-day prorated billing summary with per-provider seat segments for a calendar month ("YYYY-MM"). */
+export function computeHolderMonthlyBilling(input: {
+  holders: readonly HolderRow[];
+  allocations: readonly AllocationRow[];
+  supplyByProvider?: ReadonlyMap<string, ProviderSupply>;
+  supplyForDay?: (dayStr: string, dayMs: number) => ReadonlyMap<string, ProviderSupply>;
+  month: string;
+  providersFilter?: readonly string[] | null;
+}): HolderMonthlyBilling {
+  const { year, monthNum, days } = monthRange(input.month);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const nextMonthYear = monthNum === 12 ? year + 1 : year;
+  const nextMonthNum = monthNum === 12 ? 1 : monthNum + 1;
+  const nextInvoiceDate = `${nextMonthYear}-${pad(nextMonthNum)}-01`;
+  const fallbackSupply = input.supplyByProvider ?? new Map<string, ProviderSupply>();
+
+  const seatSum = new Map<string, number>();
+  const costDaySum = new Map<string, number>();
+  const startSeatsMap = new Map<string, number>();
+  const startCostMap = new Map<string, number>();
+  const endSeatsMap = new Map<string, number>();
+  const endCostMap = new Map<string, number>();
+  const segmentsMap = new Map<string, HolderSeatSegment[]>();
+  const providersSeen = new Set<string>();
+  let overAllocatedDays = 0;
+
+  for (let d = 1; d <= days; d++) {
+    const dayStr = `${year}-${pad(monthNum)}-${pad(d)}`;
+    const dayMs = Date.UTC(year, monthNum - 1, d, 0, 0, 0);
+    const daySupply = input.supplyForDay ? input.supplyForDay(dayStr, dayMs) : fallbackSupply;
+    const snap = computeHolderOverview({
+      holders: input.holders,
+      allocations: input.allocations,
+      supplyByProvider: daySupply,
+      asOf: dayStr,
+      providersFilter: input.providersFilter,
+      recentLimit: 0,
+      skipOverAllocatedSince: true,
+    });
+    if (snap.pools.some((p) => p.overAllocatedSeats > EPSILON)) {
+      overAllocatedDays += 1;
+    }
+    for (const pool of snap.pools) providersSeen.add(pool.provider);
+
+    for (const h of snap.holders) {
+      for (const p of h.providers) {
+        if (p.seats <= EPSILON) continue;
+        providersSeen.add(p.provider);
+        const key = `${h.id}\0${p.provider}`;
+        seatSum.set(key, (seatSum.get(key) ?? 0) + p.seats);
+        costDaySum.set(key, (costDaySum.get(key) ?? 0) + p.monthlyCostUsd);
+        if (d === 1) {
+          startSeatsMap.set(key, p.seats);
+          startCostMap.set(key, p.monthlyCostUsd);
+        }
+        if (d === days) {
+          endSeatsMap.set(key, p.seats);
+          endCostMap.set(key, p.monthlyCostUsd);
+        }
+        let segs = segmentsMap.get(key);
+        if (!segs) segmentsMap.set(key, (segs = []));
+        const last = segs[segs.length - 1];
+        const prevDayStr = d > 1 ? `${year}-${pad(monthNum)}-${pad(d - 1)}` : "";
+        if (last && last.endDate === prevDayStr && Math.abs(last.seats - p.seats) <= EPSILON) {
+          last.endDate = dayStr;
+          last.days += 1;
+        } else {
+          segs.push({ startDate: dayStr, endDate: dayStr, days: 1, seats: p.seats });
+        }
+      }
+    }
+  }
+
+  const providers = [...providersSeen].sort(compareProviders);
+  let totalProratedCostUsd = 0;
+  let totalNextInvoiceUsd = 0;
+  const holderEntries: HolderMonthlyBillingEntry[] = [];
+
+  for (const h of input.holders) {
+    const providerEntries: HolderProviderBilling[] = [];
+    for (const provider of providers) {
+      const key = `${h.id}\0${provider}`;
+      const startSeats = round4(startSeatsMap.get(key) ?? 0);
+      const avgSeats = round4((seatSum.get(key) ?? 0) / days);
+      const endSeats = round4(endSeatsMap.get(key) ?? 0);
+      if (startSeats <= EPSILON && avgSeats <= EPSILON && endSeats <= EPSILON) continue;
+      const startCostUsd = round2(startCostMap.get(key) ?? 0);
+      const proratedCostUsd = round2((costDaySum.get(key) ?? 0) / days);
+      const endCostUsd = round2(endCostMap.get(key) ?? 0);
+      const adjustmentUsd = round2(proratedCostUsd - startCostUsd);
+      const nextInvoiceUsd = round2(endCostUsd + adjustmentUsd);
+      providerEntries.push({
+        provider,
+        startSeats,
+        avgSeats,
+        endSeats,
+        startCostUsd,
+        proratedCostUsd,
+        endCostUsd,
+        adjustmentUsd,
+        nextInvoiceUsd,
+        segments: segmentsMap.get(key) ?? [],
+      });
+    }
+    const avgTotalSeats = round4(providerEntries.reduce((sum, p) => sum + p.avgSeats, 0));
+    const startCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.startCostUsd, 0));
+    const proratedCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.proratedCostUsd, 0));
+    const endCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.endCostUsd, 0));
+    if (avgTotalSeats <= EPSILON && startCostUsd <= EPSILON && endCostUsd <= EPSILON) continue;
+    const adjustmentUsd = round2(proratedCostUsd - startCostUsd);
+    const nextInvoiceUsd = round2(endCostUsd + adjustmentUsd);
+    totalProratedCostUsd += proratedCostUsd;
+    totalNextInvoiceUsd += nextInvoiceUsd;
+    holderEntries.push({
+      holderId: h.id,
+      holderName: h.name,
+      isRemainder: h.isRemainder,
+      avgTotalSeats,
+      startCostUsd,
+      proratedCostUsd,
+      endCostUsd,
+      adjustmentUsd,
+      nextInvoiceUsd,
+      providers: providerEntries,
+    });
+  }
+
+  holderEntries.sort(
+    (a, b) =>
+      b.nextInvoiceUsd - a.nextInvoiceUsd ||
+      b.proratedCostUsd - a.proratedCostUsd ||
+      Number(a.isRemainder) - Number(b.isRemainder) ||
+      a.holderName.localeCompare(b.holderName),
+  );
+
+  return {
+    month: input.month.trim(),
+    nextInvoiceDate,
+    days,
+    overAllocatedDays,
+    totalProratedCostUsd: round2(totalProratedCostUsd),
+    totalNextInvoiceUsd: round2(totalNextInvoiceUsd),
+    holders: holderEntries,
+  };
+}
+
+/** Returns recent calendar months (newest first, up to `limit`) starting at `asOf`'s month. */
+function recentBillingMonths(asOf: string, allocations: readonly AllocationRow[], limit = 6): string[] {
+  const year = Number(asOf.slice(0, 4));
+  const month = Number(asOf.slice(5, 7));
+  const earliest = allocations.reduce<string | null>(
+    (min, a) => (min === null || a.effectiveFrom < min ? a.effectiveFrom : min),
+    null,
+  );
+  const earliestMonth = earliest ? earliest.slice(0, 7) : `${year}-${String(month).padStart(2, "0")}`;
+  const out: string[] = [];
+  for (let i = 0; i < limit; i++) {
+    const dt = new Date(Date.UTC(year, month - 1 - i, 1));
+    const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+    if (i > 0 && ym < earliestMonth) break;
+    out.push(ym);
+  }
+  return out;
+}
+
 /** Pure day-by-day prorated summary for a calendar month ("YYYY-MM"). */
 export function computeHolderMonthSummary(input: {
   holders: readonly HolderRow[];
   allocations: readonly AllocationRow[];
   supplyByProvider: ReadonlyMap<string, ProviderSupply>;
+  supplyForDay?: (dayStr: string, dayMs: number) => ReadonlyMap<string, ProviderSupply>;
   month: string;
   providersFilter?: readonly string[] | null;
 }): HolderMonthSummary {
-  const m = MONTH_RE.exec(input.month.trim());
-  if (!m) throw new UsageError(`month must be YYYY-MM, got "${input.month}"`);
-  const year = Number(m[1]);
-  const monthNum = Number(m[2]);
-  const days = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const monthStart = `${year}-${pad(monthNum)}-01`;
-  const monthEnd = `${year}-${pad(monthNum)}-${pad(days)}`;
+  const { year, monthNum, days, monthStart, monthEnd } = monthRange(input.month);
+  const endDayMs = Date.UTC(year, monthNum - 1, days, 0, 0, 0);
+  const endSupply = input.supplyForDay ? input.supplyForDay(monthEnd, endDayMs) : input.supplyByProvider;
 
   const endOverview = computeHolderOverview({
     holders: input.holders,
     allocations: input.allocations,
-    supplyByProvider: input.supplyByProvider,
+    supplyByProvider: endSupply,
     asOf: monthEnd,
     providersFilter: input.providersFilter,
     recentLimit: 200,
   });
 
-  const seatSum = new Map<string, number>();
-  const endSeatsMap = new Map<string, number>();
-  const unitCostByProvider = new Map(endOverview.pools.map((p) => [p.provider, p.unitMonthlyCostUsd]));
-  const providers = endOverview.pools.map((p) => p.provider);
-
-  for (let d = 1; d <= days; d++) {
-    const dayStr = `${year}-${pad(monthNum)}-${pad(d)}`;
-    const snap = computeHolderOverview({
-      holders: input.holders,
-      allocations: input.allocations,
-      supplyByProvider: input.supplyByProvider,
-      asOf: dayStr,
-      providersFilter: input.providersFilter,
-      recentLimit: 0,
-    });
-    for (const h of snap.holders) {
-      for (const p of h.providers) {
-        const key = `${h.id}\0${p.provider}`;
-        seatSum.set(key, (seatSum.get(key) ?? 0) + p.seats);
-        if (d === days) endSeatsMap.set(key, p.seats);
-      }
-    }
-  }
+  const billing = computeHolderMonthlyBilling({
+    holders: input.holders,
+    allocations: input.allocations,
+    supplyByProvider: input.supplyByProvider,
+    supplyForDay: input.supplyForDay,
+    month: input.month,
+    providersFilter: input.providersFilter,
+  });
 
   const rows: HolderMonthRow[] = [];
-  for (const h of input.holders) {
-    for (const provider of providers) {
-      const key = `${h.id}\0${provider}`;
-      const avgSeats = round4((seatSum.get(key) ?? 0) / days);
-      const endSeats = round4(endSeatsMap.get(key) ?? 0);
-      if (avgSeats <= EPSILON && endSeats <= EPSILON) continue;
-      const unitCost = unitCostByProvider.get(provider) ?? defaultUnitMonthlyCost(provider);
+  for (const h of billing.holders) {
+    for (const p of h.providers) {
       rows.push({
-        holderId: h.id,
-        holderName: h.name,
+        holderId: h.holderId,
+        holderName: h.holderName,
         isRemainder: h.isRemainder,
-        provider,
-        avgSeats,
-        endSeats,
-        proratedMonthlyCostUsd: round2(avgSeats * unitCost),
-        endMonthlyCostUsd: round2(endSeats * unitCost),
+        provider: p.provider,
+        avgSeats: p.avgSeats,
+        endSeats: p.endSeats,
+        proratedMonthlyCostUsd: p.proratedCostUsd,
+        endMonthlyCostUsd: p.endCostUsd,
       });
     }
   }
@@ -761,13 +977,38 @@ export async function buildHolderOverview(
   const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
   const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
   return computeHolderOverview({
     holders,
     allocations,
     supplyByProvider,
+    supplyForDay,
     asOf,
     providersFilter: opts.providers ?? null,
   });
+}
+
+export async function buildHolderMonthlyBilling(
+  sql: Db,
+  opts: { nowMs?: number; tz?: string; asOf?: string | null; providers?: readonly string[] | null } = {},
+): Promise<HolderMonthlyBilling[]> {
+  const holders = await listHoldersRaw(sql);
+  if (holders.length === 0) return [];
+  const nowMs = opts.nowMs ?? Date.now();
+  const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
+  const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
+  const supplyByProvider = summarizePoolSupply(subs, nowMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
+  return recentBillingMonths(asOf, allocations).map((month) =>
+    computeHolderMonthlyBilling({
+      holders,
+      allocations,
+      supplyByProvider,
+      supplyForDay,
+      month,
+      providersFilter: opts.providers ?? null,
+    }),
+  );
 }
 
 export async function buildHolderMonthReport(
@@ -779,10 +1020,12 @@ export async function buildHolderMonthReport(
   const nowMs = opts.nowMs ?? Date.now();
   const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
   return computeHolderMonthSummary({
     holders,
     allocations,
     supplyByProvider,
+    supplyForDay,
     month: opts.month,
     providersFilter: opts.providers ?? null,
   });

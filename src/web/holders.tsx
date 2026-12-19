@@ -1,9 +1,15 @@
 import type { CSSProperties } from "react";
 import { useState } from "react";
-import type { HolderOverview, HolderPoolBalance, HolderSummary } from "../shared/api.ts";
+import type {
+  HolderMonthlyBilling,
+  HolderOverview,
+  HolderPoolBalance,
+  HolderSeatSegment,
+  HolderSummary,
+} from "../shared/api.ts";
 import { Icon } from "./art.tsx";
-import { providerLabel } from "./data.ts";
-import { dayLabel, pct } from "./format.ts";
+import { go, hrefFor, providerLabel } from "./data.ts";
+import { dayLabel, monthLabel, pct } from "./format.ts";
 import memo from "./holder-icons/memo.svg";
 import speedTransfer from "./holder-icons/speed-transfer.svg";
 import taalimup from "./holder-icons/taalimup.webp";
@@ -18,6 +24,23 @@ const dollars = new Intl.NumberFormat("en-US", {
 
 function seatLabel(value: number) {
   return `${seats(value)} ${value === 1 ? "seat" : "seats"}`;
+}
+
+function round2(value: number) {
+  return Math.round(value * 100) / 100;
+}
+
+function signedDollars(value: number) {
+  return value < 0 ? `−${dollars(Math.abs(value))}` : dollars(value);
+}
+
+function segmentRange(segment: HolderSeatSegment) {
+  const startDay = Number(segment.startDate.slice(8, 10));
+  const endDay = Number(segment.endDate.slice(8, 10));
+  const endLabel = dayLabel(segment.endDate, false);
+  if (startDay === endDay) return endLabel;
+  const monthShort = endLabel.replace(/^\d+\s+/, "");
+  return `${startDay}–${endDay} ${monthShort}`;
 }
 
 const CLAUDE_RAY_ANGLES = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330];
@@ -116,6 +139,61 @@ function PoolSummary({ pool, remainder }: { pool: HolderPoolBalance; remainder: 
           <b className="holder-warning"> · {seats(pool.remainderSeats)} unassigned</b>
         )}
       </p>
+    </div>
+  );
+}
+
+function BillingAlert({
+  overview,
+  settingsHref,
+  onBackdate,
+  daysInMonth,
+}: {
+  overview: HolderOverview;
+  settingsHref?: string;
+  onBackdate?: (provider: string, date: string) => void;
+  daysInMonth?: number;
+}) {
+  const over = overview.pools.filter((p) => p.overAllocatedSeats > 0);
+  if (!over.length) return null;
+  const excessUsd = round2(over.reduce((sum, p) => sum + p.overAllocatedSeats * p.unitMonthlyCostUsd, 0));
+  const excessPerDay = daysInMonth ? round2(excessUsd / daysInMonth) : null;
+
+  return (
+    <div className="holder-alert" role="alert">
+      <div className="holder-alert-head">
+        <b>
+          <Icon name="alert" />
+          Over-allocated · +{dollars(excessUsd)}/mo
+          {excessPerDay !== null && <span className="holder-alert-rate">({dollars(excessPerDay)}/day)</span>}
+        </b>
+        {!onBackdate && settingsHref && (
+          <a className="holder-alert-link" href={settingsHref} onClick={go}>
+            Adjust seats
+          </a>
+        )}
+      </div>
+      <ul className="holder-alert-items">
+        {over.map((p) => {
+          const date = p.overAllocatedSince ?? overview.asOf;
+          const dateShort = dayLabel(date, false);
+          return (
+            <li key={p.provider} className="holder-alert-item" data-provider={p.provider}>
+              <span className="holder-key">{providerLabel(p.provider)}</span>
+              <span className="holder-alert-flow">
+                {seats(p.allocatedSeats)} fixed → {seatLabel(p.activeSeats)} active
+              </span>
+              <strong className="holder-alert-cut">−{seatLabel(p.overAllocatedSeats)}</strong>
+              {p.overAllocatedSince && <span className="holder-alert-since">since {dateShort}</span>}
+              {onBackdate && (
+                <button type="button" className="holder-alert-link" onClick={() => onBackdate(p.provider, date)}>
+                  Backdate to {dateShort}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -286,7 +364,17 @@ function HolderRow({
   );
 }
 
-export function PoolOverview({ overview }: { overview: HolderOverview }) {
+export function PoolOverview({
+  overview,
+  settingsHref,
+  onBackdate,
+  daysInMonth,
+}: {
+  overview: HolderOverview;
+  settingsHref?: string;
+  onBackdate?: (provider: string, date: string) => void;
+  daysInMonth?: number;
+}) {
   const { pools, holders } = overview;
   const unbalanced = pools.some(
     (p) => p.overAllocatedSeats > 0 || (!overview.remainderHolderName && p.remainderSeats > 0),
@@ -316,24 +404,145 @@ export function PoolOverview({ overview }: { overview: HolderOverview }) {
           </div>
         )}
       </div>
+      <BillingAlert overview={overview} settingsHref={settingsHref} onBackdate={onBackdate} daysInMonth={daysInMonth} />
       <Cancellations pools={pools} />
     </>
   );
 }
 
-export function HoldersLedger({ overview }: { overview: HolderOverview }) {
+export function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
+  const [selectedMonth, setSelectedMonth] = useState(months[0]?.month ?? "");
+  const billing = months.find((m) => m.month === selectedMonth) ?? months[0];
+  if (!billing?.holders.length) return null;
+  const invoiceLabel = dayLabel(billing.nextInvoiceDate, false);
+  const monthStartLabel = dayLabel(`${billing.month}-01`, false);
+
+  return (
+    <section className="holder-billing" aria-label="Monthly prorated billing">
+      <div className="holder-billing-head">
+        <div>
+          <h3>
+            <Icon name="wallet" />
+            Monthly billing
+          </h3>
+          <small>
+            Prorated across {billing.days} days · Next invoice {invoiceLabel}
+            {billing.overAllocatedDays > 0 && (
+              <span className="holder-over-pill">
+                {billing.overAllocatedDays} {billing.overAllocatedDays === 1 ? "day" : "days"} over-allocated
+              </span>
+            )}
+          </small>
+        </div>
+        <div className="holder-billing-controls">
+          {months.length > 1 ? (
+            <label className="sp-select holder-month-select">
+              <span className="sr-only">Billing month</span>
+              <select
+                aria-label="Billing month"
+                value={billing.month}
+                onChange={(e) => setSelectedMonth(e.currentTarget.value)}
+              >
+                {months.map((m) => (
+                  <option key={m.month} value={m.month}>
+                    {monthLabel(m.month)}
+                  </option>
+                ))}
+              </select>
+              <Icon name="chevron" />
+            </label>
+          ) : (
+            <span className="holder-month-label">{monthLabel(billing.month)}</span>
+          )}
+          <strong title={`Total to bill on ${invoiceLabel} (advance + prorated adjustments)`}>
+            {signedDollars(billing.totalNextInvoiceUsd)}
+          </strong>
+        </div>
+      </div>
+      <div className="holder-billing-row holder-billing-cols" aria-hidden="true">
+        <span>Holder</span>
+        <span>Periods</span>
+        <span>Month prorated</span>
+        <span>Bill {invoiceLabel}</span>
+      </div>
+      <ul className="holder-billing-rows">
+        {billing.holders.map((entry) => {
+          const hasAdjustment = Math.abs(entry.adjustmentUsd) >= 0.01;
+          const sign = entry.adjustmentUsd < 0 ? "down" : "up";
+          const adjustmentLabel =
+            entry.adjustmentUsd < 0 ? `−${dollars(Math.abs(entry.adjustmentUsd))}` : `+${dollars(entry.adjustmentUsd)}`;
+          const invoiceTitle = hasAdjustment
+            ? `${dollars(entry.endCostUsd)} (${invoiceLabel} advance) ${entry.adjustmentUsd < 0 ? "−" : "+"} ${dollars(Math.abs(entry.adjustmentUsd))} (${monthLabel(billing.month)} adj.) = ${signedDollars(entry.nextInvoiceUsd)}`
+            : `${dollars(entry.endCostUsd)} (${invoiceLabel} advance)`;
+          return (
+            <li key={entry.holderId} className="holder-billing-row">
+              <span className="holder-billing-name">
+                <b>{entry.holderName}</b>
+                <small>
+                  {seatLabel(round2(entry.avgTotalSeats))} avg
+                  {entry.isRemainder && " · Remainder"}
+                </small>
+              </span>
+              <div className="holder-billing-periods">
+                {entry.providers.map((p) => {
+                  const fullMonth = p.segments.length === 1 && p.segments[0]!.days === billing.days;
+                  return (
+                    <span
+                      key={p.provider}
+                      className="holder-period"
+                      data-provider={p.provider}
+                      title={`${providerLabel(p.provider)}: ${dollars(p.proratedCostUsd)} prorated · ${signedDollars(p.nextInvoiceUsd)} on ${invoiceLabel}`}
+                    >
+                      <span className="holder-key">{providerLabel(p.provider)}</span>
+                      {fullMonth ? (
+                        <span>{seatLabel(p.endSeats)}</span>
+                      ) : (
+                        <span>{p.segments.map((seg) => `${segmentRange(seg)} (${seats(seg.seats)})`).join(" · ")}</span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+              <span className="holder-billing-prorated">
+                <span>{dollars(entry.proratedCostUsd)}</span>
+                {hasAdjustment && (
+                  <small
+                    className="holder-delta"
+                    data-sign={sign}
+                    title={`${adjustmentLabel} vs ${dollars(entry.startCostUsd)} pre-billed on ${monthStartLabel}`}
+                  >
+                    {adjustmentLabel}
+                  </small>
+                )}
+              </span>
+              <span className="holder-billing-amount" title={invoiceTitle}>
+                <strong data-credit={entry.nextInvoiceUsd < 0 || undefined}>
+                  {signedDollars(entry.nextInvoiceUsd)}
+                </strong>
+                {entry.nextInvoiceUsd < 0 && <small className="holder-credit-label">credit</small>}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export function HoldersLedger({ overview, isAdmin }: { overview: HolderOverview; isAdmin?: boolean }) {
   const [unit, setUnit] = useState<Unit>("Seats");
   const { pools, holders, recentChanges } = overview;
   const hasColumns = pools.length === 2 || pools.length === 3;
   // Leave unassigned spend visible in the track and cap combined shares at 100% when over-allocated.
   const denominator = Math.max(overview.totalMonthlyCostUsd, overview.allocatedMonthlyCostUsd);
+  const settingsHref = isAdmin ? hrefFor({ settings: true }) : undefined;
   return (
     <div
       className="sp-holders"
       data-columns={hasColumns || undefined}
       style={{ "--pools": pools.length } as CSSProperties}
     >
-      <PoolOverview overview={overview} />
+      <PoolOverview overview={overview} settingsHref={settingsHref} />
 
       <div className="holder-grid holder-head">
         <div>
