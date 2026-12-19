@@ -198,7 +198,7 @@ function AccountQuotas({ pool, timezone }: { pool: PoolStatus; timezone: string 
 function PoolCard({ pool, now, timezone }: { pool: PoolStatus; now: number; timezone: string }) {
   const ratio = pool.capacity ? Math.min(1, Math.max(0, pool.remaining / pool.capacity)) : 0;
   const clock = clockFor(timezone);
-  const urgent = ratio <= 0.12 || (pool.emptyAt && Date.parse(pool.emptyAt) <= now + DAY / 2);
+  const urgent = ratio <= 0.12;
   return (
     <article className="panel u-pool" data-provider={pool.provider}>
       <div className="u-heading">
