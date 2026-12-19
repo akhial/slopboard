@@ -11,12 +11,15 @@ import {
   attributeAccountEventsWithState,
   billingCycleFor,
   buildWeightSchedule,
+  canonicalPlan,
+  defaultPlanMonthlyCost,
   extractTierSegments,
   fitModelWeights,
   isPlanTierChange,
   listSubscriptions,
   recomputeSubscriptionCosts,
   resolveEffectiveBillingDay,
+  resolveEffectivePlanOverride,
   resolveWeightsAt,
   setSubscriptionCancelled,
   subscriptionEndsAtMs,
@@ -2109,5 +2112,173 @@ describe("end-to-end subscription sync, board and CLI", () => {
     } finally {
       await fake.stop();
     }
+  });
+
+  test("Codex Pro -> Pro 500 (promax) mid-cycle upgrade prorates Dec 4-19 against stored billing day, preserves prior early resets, and supersedes stale pre-upgrade overrides", async () => {
+    expect(canonicalPlan("codex", "pro_max")).toBe("promax");
+    expect(canonicalPlan("codex", "Pro500")).toBe("promax");
+    expect(canonicalPlan("codex", "pro-lite")).toBe("prolite");
+    expect(defaultPlanMonthlyCost("codex", "promax")).toBe(500);
+    expect(defaultPlanMonthlyCost("codex", "pro_max")).toBe(500);
+    expect(defaultPlanMonthlyCost("codex", "prolite")).toBe(100);
+    expect(isPlanTierChange("pro", "promax", "codex")).toBe(true);
+    expect(isPlanTierChange("promax", "pro_max", "codex")).toBe(false);
+
+    await db.sql`truncate events, sessions, models, quota_samples, subscriptions, meta, model_prices, model_price_overrides restart identity cascade`;
+    await db.sql`
+      insert into model_prices (id, provider, mode, input_cost_per_token, output_cost_per_token, cache_read_input_token_cost, raw)
+      values ('gpt-6.3-astra', 'openai', 'chat', 0.00001, 0.00001, 0.00001, '{}'::jsonb)
+    `;
+
+    // Stored pre-upgrade row saved on Nov 26 with plan='pro', cost=$200, billing_day=4.
+    const savedAt = "2026-11-26T19:47:14.000Z";
+    await db.sql`
+      insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, ignored, updated_at)
+      values ('codex', 'codex-up@example.com', 'pro', 200, 4, false, ${savedAt}::timestamptz)
+    `;
+
+    // Quota history:
+    //  - Oct 27 -> Dec 4: Pro ($200) with an early reset on Nov 12 (reset_at shifted 2 days early -> +2/7 bonus week)
+    //  - Dec 4 -> Dec 19 06:51Z: Pro ($200), hits 100% before upgrade
+    //  - Dec 19 07:13:58Z onward: Pro 500 ('promax', $500), fresh 7-day window ending Dec 26 07:01:29Z
+    const novReset1 = Date.parse("2026-11-14T12:00:00.000Z");
+    const novEarlyReset = Date.parse("2026-11-19T12:00:00.000Z"); // 2 days before novReset1 + 7d
+    const decReset = Date.parse("2026-12-21T20:04:52.000Z");
+    const promaxReset = Date.parse("2026-12-26T07:01:29.000Z");
+    const upgradeTs = Date.parse("2026-12-19T07:13:58.000Z");
+
+    const samples: [string, number, number, string][] = [
+      ["2026-10-27T10:00:00.000Z", 10, Date.parse("2026-11-03T10:00:00.000Z"), "pro"],
+      ["2026-11-10T12:00:00.000Z", 100, novReset1, "pro"],
+      ["2026-11-12T12:00:00.000Z", 0, novEarlyReset, "pro"], // early reset (+2/7 wk bonus in Nov 4 -> Dec 4)
+      ["2026-11-12T18:00:00.000Z", 20, novEarlyReset, "pro"],
+      ["2026-12-05T10:00:00.000Z", 0, decReset, "pro"],
+      ["2026-12-10T10:00:00.000Z", 50, decReset, "pro"],
+      ["2026-12-19T06:51:52.000Z", 100, decReset, "pro"],
+      ["2026-12-19T07:13:58.000Z", 0, promaxReset, "promax"],
+      ["2026-12-19T12:00:00.000Z", 10, promaxReset, "promax"],
+    ];
+    for (const [ts, used, resetMs, plan] of samples) {
+      await db.sql`
+        insert into quota_samples (provider, source, window_id, ts, used_pct, reset_at, plan)
+        values ('codex', 'codex-up@example.com', 'seven_day', ${ts}::timestamptz, ${used}, ${new Date(resetMs).toISOString()}::timestamptz, ${plan})
+      `;
+    }
+
+    const usage = { input: 100_000, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 };
+    const codexHdr = (pct: number, resetMs: number) => ({
+      "X-Codex-Primary-Used-Percent": [String(pct)],
+      "X-Codex-Primary-Window-Minutes": ["10080"],
+      "X-Codex-Primary-Reset-At": [String(Math.floor(resetMs / 1000))],
+      "X-Codex-Active-Limit": ["premium"],
+    });
+    await insertEvents(db.sql, [
+      // Nov 4 -> Dec 4 cycle: 20% quota burned (0% -> 20% after early reset)
+      {
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date("2026-11-12T15:00:00.000Z"),
+            apiKey: KEY_ADA,
+            model: "gpt-6.3-astra",
+            source: "codex-up@example.com",
+            usage,
+            responseHeaders: codexHdr(20, novEarlyReset),
+          }),
+        )!,
+        event_id: "codex-nov-1",
+      },
+      // Dec 4 -> Dec 19 partial Pro cycle: 50% -> 100%
+      {
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date("2026-12-15T10:00:00.000Z"),
+            apiKey: KEY_ADA,
+            model: "gpt-6.3-astra",
+            source: "codex-up@example.com",
+            usage,
+            responseHeaders: codexHdr(100, decReset),
+          }),
+        )!,
+        event_id: "codex-dec-pro-1",
+      },
+      // Dec 19+ Pro 500 cycle: 0% -> 10%
+      {
+        ...normalizeRecord(
+          usageRecord({
+            kind: "codex",
+            at: new Date("2026-12-19T12:00:00.000Z"),
+            apiKey: KEY_ADA,
+            model: "gpt-6.3-astra",
+            source: "codex-up@example.com",
+            usage,
+            responseHeaders: codexHdr(10, promaxReset),
+          }),
+        )!,
+        event_id: "codex-dec-promax-1",
+      },
+    ]);
+
+    const segs = extractTierSegments(
+      samples.map(([ts, usedPct, resetAtMs, plan]) => ({ tsMs: Date.parse(ts), usedPct, resetAtMs, plan })),
+      "codex",
+    );
+    expect(segs.map((s) => [s.plan, s.isUpgrade])).toEqual([
+      ["pro", false],
+      ["promax", true],
+    ]);
+    expect(resolveEffectivePlanOverride("pro", 200, Date.parse(savedAt), segs)).toEqual({
+      explicitPlan: null,
+      explicitMonthlyCost: null,
+    });
+    expect(resolveEffectivePlanOverride("promax", 450, upgradeTs + 60_000, segs)).toEqual({
+      explicitPlan: "promax",
+      explicitMonthlyCost: 450,
+    });
+
+    await recomputeSubscriptionCosts(db.sql);
+
+    const listed = await listSubscriptions(db.sql, Date.parse("2026-12-19T14:00:00.000Z"));
+    const acc = listed.find((a) => a.source === "codex-up@example.com")!;
+    expect(acc.plan).toBe("promax");
+    expect(acc.monthlyCostUsd).toBe(500);
+    expect(acc.billingDay).toBe(19);
+    expect(acc.billingDayInferred).toBe(true);
+    expect(acc.tierHistory).toEqual([
+      {
+        startMs: Date.parse("2026-10-27T10:00:00.000Z"),
+        endMs: upgradeTs,
+        plan: "pro",
+        monthlyCostUsd: 200,
+      },
+      {
+        startMs: upgradeTs,
+        endMs: null,
+        plan: "promax",
+        monthlyCostUsd: 500,
+      },
+    ]);
+
+    const evRows = await db.sql<{ event_id: string; quota_weeks: number; sub_cost_usd: number }[]>`
+      select event_id, quota_weeks::float8 as quota_weeks, sub_cost_usd::float8 as sub_cost_usd
+      from events order by event_id`;
+    const byId = new Map(evRows.map((r) => [r.event_id, r]));
+
+    // 1. Nov 4 -> Dec 4 (30 days + 2/7 early-reset bonus week): cost/wk = 200 / (32/7) = $43.75 (NOT $46.67!)
+    const novEv = byId.get("codex-nov-1")!;
+    expect(novEv.quota_weeks).toBeCloseTo(0.2, 6);
+    expect(novEv.sub_cost_usd).toBeCloseTo(0.2 * (200 / (32 / 7)), 2);
+
+    // 2. Dec 4 -> Dec 19 07:13:58Z partial Pro cycle (15.301d of 31d = $98.72, 15.301/7 = 2.186w supplied):
+    //    cost/wk = $98.72 / 2.186 = $45.16 -> 0.5w = $22.58
+    const decProEv = byId.get("codex-dec-pro-1")!;
+    expect(decProEv.quota_weeks).toBeCloseTo(0.5, 6);
+    expect(decProEv.sub_cost_usd).toBeCloseTo(0.5 * (200 / (31 / 7)), 1);
+
+    // 3. Dec 19 -> Jan 19 Pro 500 cycle ($500 / (31/7) = $112.90/wk): 10% = $11.29
+    const promaxEv = byId.get("codex-dec-promax-1")!;
+    expect(promaxEv.quota_weeks).toBeCloseTo(0.1, 6);
+    expect(promaxEv.sub_cost_usd).toBeCloseTo(0.1 * (500 / (31 / 7)), 2);
   });
 });

@@ -332,4 +332,83 @@ describe("holders engine", () => {
     });
     expect(dec19Overview.pools.find((p) => p.provider === "claude")!.overAllocatedSince).toBeNull();
   });
+
+  test("Codex Pro -> Pro 500 (promax) upgrade scales supply to 2.5 seats ($500) and prorates monthly billing via tierHistory", () => {
+    expect(accountEquivalentUnits("codex", "promax", 500)).toBe(2.5);
+    expect(accountEquivalentUnits("codex", "pro_max", 500)).toBe(2.5);
+    expect(accountEquivalentUnits("codex", "prolite", 100)).toBe(0.5);
+
+    const upgradeMs = Date.parse("2026-12-19T07:13:58.000Z");
+    const codexSub: AccountSummary = {
+      ...makeSub("codex", "memo.adel.khial@gmail.com", "promax", 500),
+      billingDay: 19,
+      billingDayInferred: true,
+      tierHistory: [
+        { startMs: Date.parse("2026-10-27T00:00:00.000Z"), endMs: upgradeMs, plan: "pro", monthlyCostUsd: 200 },
+        { startMs: upgradeMs, endMs: null, plan: "promax", monthlyCostUsd: 500 },
+      ],
+    };
+
+    const allocations: AllocationRow[] = [
+      { holderId: "memo", provider: "codex", effectiveFrom: "2026-12-01", seats: 0.25, note: null },
+      { holderId: "speed-transfer", provider: "codex", effectiveFrom: "2026-12-01", seats: 0.25, note: null },
+      { holderId: "taalimup", provider: "codex", effectiveFrom: "2026-12-01", seats: 0.25, note: null },
+      { holderId: "memo", provider: "codex", effectiveFrom: "2026-12-19", seats: 1.0, note: "Pro 500 split" },
+      { holderId: "speed-transfer", provider: "codex", effectiveFrom: "2026-12-19", seats: 1.0, note: "Pro 500 split" },
+    ];
+
+    const supplyForDay = (_dayStr: string, dayMs: number) =>
+      summarizePoolSupply([codexSub], dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
+
+    // Live overview on Dec 19 afternoon: 2.5 seats ($500), $200/seat, Wizuit remainder = 0.25.
+    const overview = computeHolderOverview({
+      holders: HOLDERS,
+      allocations,
+      supplyByProvider: summarizePoolSupply([codexSub], Date.parse("2026-12-19T12:00:00Z")),
+      supplyForDay,
+      asOf: "2026-12-19",
+    });
+    const pool = overview.pools.find((p) => p.provider === "codex")!;
+    expect(pool).toMatchObject({
+      activeSeats: 2.5,
+      allocatedSeats: 2.25,
+      remainderSeats: 0.25,
+      overAllocatedSeats: 0,
+      unitMonthlyCostUsd: 200,
+      activeMonthlyCostUsd: 500,
+    });
+
+    // Monthly billing for Dec 2026: 0 over-allocated days; Memo & Speed Transfer 0.25 (18d) -> 1.0 (13d);
+    // Wizuit & TaalimUP steady 0.25 all 31 days.
+    const billing = computeHolderMonthlyBilling({
+      holders: HOLDERS,
+      allocations,
+      supplyForDay,
+      month: "2026-12",
+    });
+    expect(billing.overAllocatedDays).toBe(0);
+    for (const id of ["memo", "speed-transfer"]) {
+      const h = billing.holders.find((e) => e.holderId === id)!;
+      expect(h.startCostUsd).toBe(50);
+      expect(h.endCostUsd).toBe(200);
+      expect(h.proratedCostUsd).toBe(112.9); // (18*50 + 13*200) / 31
+      expect(h.adjustmentUsd).toBe(62.9);
+      expect(h.nextInvoiceUsd).toBe(262.9);
+      expect(h.providers[0]!.segments).toEqual([
+        { startDate: "2026-12-01", endDate: "2026-12-18", days: 18, seats: 0.25 },
+        { startDate: "2026-12-19", endDate: "2026-12-31", days: 13, seats: 1 },
+      ]);
+    }
+    for (const id of ["taalimup", "wizuit"]) {
+      const h = billing.holders.find((e) => e.holderId === id)!;
+      expect(h.startCostUsd).toBe(50);
+      expect(h.endCostUsd).toBe(50);
+      expect(h.proratedCostUsd).toBe(50);
+      expect(h.adjustmentUsd).toBe(0);
+      expect(h.nextInvoiceUsd).toBe(50);
+      expect(h.providers[0]!.segments).toEqual([
+        { startDate: "2026-12-01", endDate: "2026-12-31", days: 31, seats: 0.25 },
+      ]);
+    }
+  });
 });

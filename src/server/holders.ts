@@ -20,7 +20,7 @@ import type {
 import { num, type Db } from "./db.ts";
 import { slugify } from "./format.ts";
 import { UsageError } from "./keys.ts";
-import { defaultPlanMonthlyCost, listSubscriptions, type AccountSummary } from "./subscriptions.ts";
+import { canonicalPlan, defaultPlanMonthlyCost, listSubscriptions, type AccountSummary } from "./subscriptions.ts";
 
 const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
 const PROVIDER_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -38,7 +38,7 @@ const TOP_TIER_PLAN: Record<string, string> = {
 /** Relative account-equivalent units per plan (matches src/server/pools.ts). */
 const PLAN_EQUIVALENT_UNITS: Record<string, Record<string, number>> = {
   claude: { pro: 0.1, max5: 0.5, max20: 1.0, max: 1.0, free: 0 },
-  codex: { plus: 0.1, team: 0.15, pro: 1.0, free: 0 },
+  codex: { plus: 0.1, team: 0.15, prolite: 0.5, pro: 1.0, promax: 2.5, free: 0 },
   antigravity: { pro: 0.1, ultra: 1.0, free: 0 },
 };
 
@@ -139,13 +139,17 @@ export function todayInTz(nowMs: number, timeZone: string): string {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
-/** Account-equivalent weight for one upstream subscription (1.0 = top tier for that provider). */
+/** Account-equivalent weight for one upstream subscription (1.0 = standard $200-tier seat for that provider). */
 export function accountEquivalentUnits(provider: string, plan: string | null, monthlyCostUsd: number | null): number {
   const p = provider.trim().toLowerCase();
-  const pl = plan?.trim().toLowerCase() ?? "";
+  const pl = canonicalPlan(p, plan);
   const map = PLAN_EQUIVALENT_UNITS[p];
   if (map && pl && map[pl] !== undefined) return map[pl]!;
   if (monthlyCostUsd !== null && monthlyCostUsd <= 0) return 0;
+  if (monthlyCostUsd !== null && monthlyCostUsd > 0) {
+    const unitCost = defaultUnitMonthlyCost(p);
+    if (unitCost > 0) return round4(monthlyCostUsd / unitCost);
+  }
   return 1.0;
 }
 
@@ -156,8 +160,27 @@ export function defaultUnitMonthlyCost(provider: string): number {
   return defaultPlanMonthlyCost(p, topPlan) ?? 200;
 }
 
+function resolveTierAt(s: AccountSummary, atMs: number): { plan: string | null; monthlyCostUsd: number | null } {
+  const history = s.tierHistory;
+  if (!history || history.length <= 1) {
+    return { plan: s.plan, monthlyCostUsd: s.monthlyCostUsd };
+  }
+  for (const span of history) {
+    if (span.endMs === null || atMs < span.endMs) {
+      return { plan: span.plan, monthlyCostUsd: span.monthlyCostUsd };
+    }
+  }
+  const last = history[history.length - 1]!;
+  return { plan: last.plan, monthlyCostUsd: last.monthlyCostUsd };
+}
+
 /** Aggregates live upstream subscription supply per provider at `nowMs`. */
-export function summarizePoolSupply(subs: readonly AccountSummary[], nowMs: number): Map<string, ProviderSupply> {
+export function summarizePoolSupply(
+  subs: readonly AccountSummary[],
+  nowMs: number,
+  opts?: { tierAtMs?: number },
+): Map<string, ProviderSupply> {
+  const tierAtMs = opts?.tierAtMs ?? nowMs;
   const byProvider = new Map<
     string,
     {
@@ -173,11 +196,12 @@ export function summarizePoolSupply(subs: readonly AccountSummary[], nowMs: numb
   for (const s of subs) {
     if (s.ignored) continue;
     const provider = s.provider.trim().toLowerCase();
-    const cost = s.monthlyCostUsd ?? 0;
+    const { plan, monthlyCostUsd } = resolveTierAt(s, tierAtMs);
+    const cost = monthlyCostUsd ?? 0;
     const endsMs = s.endsAt !== null ? Date.parse(s.endsAt) : null;
     const active = cost > 0 && (endsMs === null || nowMs < endsMs);
     if (!active) continue;
-    const units = accountEquivalentUnits(provider, s.plan, s.monthlyCostUsd);
+    const units = accountEquivalentUnits(provider, plan, monthlyCostUsd);
     if (units <= 0) continue;
 
     let entry = byProvider.get(provider);
@@ -977,7 +1001,8 @@ export async function buildHolderOverview(
   const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
   const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
-  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) =>
+    summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
   return computeHolderOverview({
     holders,
     allocations,
@@ -998,7 +1023,8 @@ export async function buildHolderMonthlyBilling(
   const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
   const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
-  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) =>
+    summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
   return recentBillingMonths(asOf, allocations).map((month) =>
     computeHolderMonthlyBilling({
       holders,
@@ -1020,7 +1046,8 @@ export async function buildHolderMonthReport(
   const nowMs = opts.nowMs ?? Date.now();
   const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
-  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) =>
+    summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
   return computeHolderMonthSummary({
     holders,
     allocations,
