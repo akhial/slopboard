@@ -978,7 +978,7 @@ export async function buildHolderOverview(
   const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
   const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
-  const overview = computeHolderOverview({
+  return computeHolderOverview({
     holders,
     allocations,
     supplyByProvider,
@@ -986,7 +986,20 @@ export async function buildHolderOverview(
     asOf,
     providersFilter: opts.providers ?? null,
   });
-  const monthlyBilling = recentBillingMonths(asOf, allocations).map((month) =>
+}
+
+export async function buildHolderMonthlyBilling(
+  sql: Db,
+  opts: { nowMs?: number; tz?: string; asOf?: string | null; providers?: readonly string[] | null } = {},
+): Promise<HolderMonthlyBilling[]> {
+  const holders = await listHoldersRaw(sql);
+  if (holders.length === 0) return [];
+  const nowMs = opts.nowMs ?? Date.now();
+  const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
+  const [allocations, subs] = await Promise.all([listAllocationsRaw(sql), listSubscriptions(sql, nowMs)]);
+  const supplyByProvider = summarizePoolSupply(subs, nowMs);
+  const supplyForDay = (_dayStr: string, dayMs: number) => summarizePoolSupply(subs, dayMs);
+  return recentBillingMonths(asOf, allocations).map((month) =>
     computeHolderMonthlyBilling({
       holders,
       allocations,
@@ -996,7 +1009,6 @@ export async function buildHolderOverview(
       providersFilter: opts.providers ?? null,
     }),
   );
-  return { ...overview, monthlyBilling };
 }
 
 export async function buildHolderMonthReport(

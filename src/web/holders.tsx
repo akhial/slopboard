@@ -147,59 +147,53 @@ function BillingAlert({
   overview,
   settingsHref,
   onBackdate,
+  daysInMonth,
 }: {
   overview: HolderOverview;
   settingsHref?: string;
   onBackdate?: (provider: string, date: string) => void;
+  daysInMonth?: number;
 }) {
   const over = overview.pools.filter((p) => p.overAllocatedSeats > 0);
   if (!over.length) return null;
   const excessUsd = round2(over.reduce((sum, p) => sum + p.overAllocatedSeats * p.unitMonthlyCostUsd, 0));
-  const daysInMonth = overview.monthlyBilling?.[0]?.days ?? 30;
-  const excessPerDay = round2(excessUsd / daysInMonth);
+  const excessPerDay = daysInMonth ? round2(excessUsd / daysInMonth) : null;
 
   return (
     <div className="holder-alert" role="alert">
       <div className="holder-alert-head">
         <b>
           <Icon name="alert" />
-          Billing over-allocated · +{dollars(excessUsd)}/mo
+          Over-allocated · +{dollars(excessUsd)}/mo
+          {excessPerDay !== null && <span className="holder-alert-rate">({dollars(excessPerDay)}/day)</span>}
         </b>
-        {onBackdate ? (
-          <span className="holder-alert-actions">
-            {over.map((p) => {
-              const date = p.overAllocatedSince ?? overview.asOf;
-              return (
-                <button
-                  key={p.provider}
-                  type="button"
-                  className="holder-alert-link"
-                  onClick={() => onBackdate(p.provider, date)}
-                >
-                  Backdate {providerLabel(p.provider)} to {dayLabel(date, false)}
-                </button>
-              );
-            })}
-          </span>
-        ) : (
-          settingsHref && (
-            <a className="holder-alert-link" href={settingsHref} onClick={go}>
-              Adjust seats
-            </a>
-          )
+        {!onBackdate && settingsHref && (
+          <a className="holder-alert-link" href={settingsHref} onClick={go}>
+            Adjust seats
+          </a>
         )}
       </div>
-      <p>
-        Fixed holder bills ({dollars(overview.allocatedMonthlyCostUsd)}/mo) exceed active pool cost (
-        {dollars(overview.totalMonthlyCostUsd)}/mo) by {dollars(excessUsd)}/mo ({dollars(excessPerDay)}/day):{" "}
-        {over
-          .map((p) => {
-            const since = p.overAllocatedSince ? ` · since ${dayLabel(p.overAllocatedSince, false)}` : "";
-            return `${providerLabel(p.provider)} ${seats(p.allocatedSeats)} fixed vs ${seatLabel(p.activeSeats)} active (over by ${seats(p.overAllocatedSeats)}${since})`;
-          })
-          .join(" · ")}
-        . Lower a holder’s seats with an effective date to prorate their monthly bill.
-      </p>
+      <ul className="holder-alert-items">
+        {over.map((p) => {
+          const date = p.overAllocatedSince ?? overview.asOf;
+          const dateShort = dayLabel(date, false);
+          return (
+            <li key={p.provider} className="holder-alert-item" data-provider={p.provider}>
+              <span className="holder-key">{providerLabel(p.provider)}</span>
+              <span className="holder-alert-flow">
+                {seats(p.allocatedSeats)} fixed → {seatLabel(p.activeSeats)} active
+              </span>
+              <strong className="holder-alert-cut">−{seatLabel(p.overAllocatedSeats)}</strong>
+              {p.overAllocatedSince && <span className="holder-alert-since">since {dateShort}</span>}
+              {onBackdate && (
+                <button type="button" className="holder-alert-link" onClick={() => onBackdate(p.provider, date)}>
+                  Backdate to {dateShort}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -374,10 +368,12 @@ export function PoolOverview({
   overview,
   settingsHref,
   onBackdate,
+  daysInMonth,
 }: {
   overview: HolderOverview;
   settingsHref?: string;
   onBackdate?: (provider: string, date: string) => void;
+  daysInMonth?: number;
 }) {
   const { pools, holders } = overview;
   const unbalanced = pools.some(
@@ -408,13 +404,13 @@ export function PoolOverview({
           </div>
         )}
       </div>
-      <BillingAlert overview={overview} settingsHref={settingsHref} onBackdate={onBackdate} />
+      <BillingAlert overview={overview} settingsHref={settingsHref} onBackdate={onBackdate} daysInMonth={daysInMonth} />
       <Cancellations pools={pools} />
     </>
   );
 }
 
-function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
+export function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
   const [selectedMonth, setSelectedMonth] = useState(months[0]?.month ?? "");
   const billing = months.find((m) => m.month === selectedMonth) ?? months[0];
   if (!billing?.holders.length) return null;
@@ -535,7 +531,7 @@ function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
 
 export function HoldersLedger({ overview, isAdmin }: { overview: HolderOverview; isAdmin?: boolean }) {
   const [unit, setUnit] = useState<Unit>("Seats");
-  const { pools, holders, recentChanges, monthlyBilling } = overview;
+  const { pools, holders, recentChanges } = overview;
   const hasColumns = pools.length === 2 || pools.length === 3;
   // Leave unassigned spend visible in the track and cap combined shares at 100% when over-allocated.
   const denominator = Math.max(overview.totalMonthlyCostUsd, overview.allocatedMonthlyCostUsd);
@@ -576,7 +572,6 @@ export function HoldersLedger({ overview, isAdmin }: { overview: HolderOverview;
           <HolderRow key={holder.id} holder={holder} pools={pools} total={denominator} unit={unit} />
         ))}
       </ul>
-      {monthlyBilling && monthlyBilling.length > 0 && <MonthlyBilling months={monthlyBilling} />}
       {recentChanges.length > 0 && (
         <details className="holder-changes">
           <summary>

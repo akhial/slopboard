@@ -4,14 +4,14 @@ import { adminRequest } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
 import { dayLabel } from "./format.ts";
-import { HolderIcon, PoolOverview } from "./holders.tsx";
+import { HolderIcon, MonthlyBilling, PoolOverview } from "./holders.tsx";
 import { field, Provider, Rename, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
 
 type Props = { holders: AdminHoldersState; save: Save };
 type AllocationPrefill = { provider: string; date: string; seq: number };
 
 export function HolderSettings({ holders, save }: Props) {
-  const { overview, history } = holders;
+  const { overview, monthlyBilling, history } = holders;
   const [prefill, setPrefill] = useState<AllocationPrefill | null>(null);
   const add = submit((data, form) =>
     save(async () => {
@@ -34,8 +34,16 @@ export function HolderSettings({ holders, save }: Props) {
           <div className="sp-holders">
             <PoolOverview
               overview={overview}
+              daysInMonth={monthlyBilling[0]?.days}
               onBackdate={(provider, date) => setPrefill((prev) => ({ provider, date, seq: (prev?.seq ?? 0) + 1 }))}
             />
+          </div>
+        </section>
+      )}
+      {monthlyBilling.length > 0 && (
+        <section className="panel settings-pools" aria-label="Monthly billing">
+          <div className="sp-holders">
+            <MonthlyBilling months={monthlyBilling} />
           </div>
         </section>
       )}

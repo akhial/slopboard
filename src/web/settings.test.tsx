@@ -37,7 +37,13 @@ const state: AdminState = {
     },
   ],
   paymentCards: [],
-  holders: { overview: board.holders, history: board.holders?.recentChanges ?? [], today: "2026-12-16", providers },
+  holders: {
+    overview: board.holders,
+    monthlyBilling: [],
+    history: board.holders?.recentChanges ?? [],
+    today: "2026-12-16",
+    providers,
+  },
   people: [{ id: "alice", name: "Alice", keyCount: 1, activeKeyCount: 1, events: 123, lastSeenAt: null }],
   keys: [
     {
@@ -560,13 +566,54 @@ test("payment cards can be added, filtered, assigned per account, and bulk-assig
   });
 });
 
-test("holders alert backdate button prefills provider and effective date in Seat allocations", async () => {
+test("holders settings show monthly billing, compact alert, and 1-click backdate prefill", async () => {
   const overview = state.holders.overview!;
   await using page = await settings({
     ...state,
     holders: {
       ...state.holders,
       today: "2026-12-22",
+      monthlyBilling: [
+        {
+          month: "2026-12",
+          nextInvoiceDate: "2027-01-01",
+          days: 31,
+          overAllocatedDays: 12,
+          totalProratedCostUsd: 1387.1,
+          totalNextInvoiceUsd: 1287.1,
+          holders: [
+            {
+              holderId: "memo",
+              holderName: "Memo",
+              isRemainder: false,
+              avgTotalSeats: 3.9355,
+              startCostUsd: 800,
+              proratedCostUsd: 787.1,
+              endCostUsd: 800,
+              adjustmentUsd: -12.9,
+              nextInvoiceUsd: 787.1,
+              providers: [
+                {
+                  provider: "claude",
+                  startSeats: 4,
+                  avgSeats: 3.9355,
+                  endSeats: 4,
+                  startCostUsd: 800,
+                  proratedCostUsd: 787.1,
+                  endCostUsd: 800,
+                  adjustmentUsd: -12.9,
+                  nextInvoiceUsd: 787.1,
+                  segments: [
+                    { startDate: "2026-12-01", endDate: "2026-12-17", days: 17, seats: 4 },
+                    { startDate: "2026-12-18", endDate: "2026-12-19", days: 2, seats: 3 },
+                    { startDate: "2026-12-20", endDate: "2026-12-31", days: 12, seats: 4 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
       overview: {
         ...overview,
         allocatedMonthlyCostUsd: 1600,
@@ -589,10 +636,20 @@ test("holders alert backdate button prefills provider and effective date in Seat
   });
 
   await page.click("Holders & seats");
+  expect(document.body.textContent).toContain("Over-allocated · +$200/mo");
+  expect(document.body.textContent).toContain("$6.45/day");
+  expect(document.body.textContent).toContain("7 fixed → 6 seats active");
+  expect(document.body.textContent).toContain("−1 seat");
   expect(document.body.textContent).toContain("since 20 Dec");
+  expect(document.body.textContent).toContain("Monthly billing");
+  expect(document.body.textContent).toContain("Bill 1 Jan");
+  expect(document.body.textContent).toContain("$787.10");
+  expect(document.body.textContent).toContain("−$12.90");
+  expect(document.body.textContent).toContain("1–17 Dec (4) · 18–19 Dec (3) · 20–31 Dec (4)");
+
   // Switch to Transfer seats first to ensure Backdate flips back to Set seats cleanly.
   await page.click("Transfer seats");
-  await page.click("Backdate Claude to 20 Dec");
+  await page.click("Backdate to 20 Dec");
 
   const providerSelect = document.querySelector<HTMLSelectElement>('select[name="provider"]')!;
   const dateInput = document.querySelector<HTMLInputElement>('input[name="effectiveFrom"]')!;

@@ -107,7 +107,7 @@ function Ledger({
 }) {
   const isSub = board.costMode === "subscription";
   const isHolders = section === "holders" && board.holders !== null;
-  const holdersAlert = board.holders?.pools.some((p) => p.overAllocatedSeats > 0) ?? false;
+  const holdersAlert = Boolean(isAdmin) && (board.holders?.pools.some((p) => p.overAllocatedSeats > 0) ?? false);
   const services = section === "models" || section === "providers";
   const valueLabel = isSub ? "Spend" : "API value";
   const total = month ? month.costUsd : board.totals.costUsd;

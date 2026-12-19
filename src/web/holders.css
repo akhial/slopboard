@@ -120,9 +120,9 @@
 }
 .holder-alert {
   display: grid;
-  gap: 0.45rem;
+  gap: 0.6rem;
   margin: 0 var(--pad) 1rem;
-  padding: 0.85rem 1rem;
+  padding: 0.8rem 1rem;
   border-radius: var(--r-m);
   background: color-mix(in srgb, var(--red) 10%, var(--card));
   border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line));
@@ -137,7 +137,7 @@
 .holder-alert-head b {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.48rem;
   color: var(--red);
   font-weight: 700;
 }
@@ -146,29 +146,61 @@
   height: 1.05rem;
   flex: none;
 }
-.holder-alert-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  flex-wrap: wrap;
-}
-.holder-alert-link {
-  color: var(--fg);
+.holder-alert-rate {
+  color: var(--muted);
+  font-weight: 550;
   font-size: 0.82rem;
+}
+.holder-alert-items {
+  display: grid;
+  gap: 0.45rem;
+}
+.holder-alert-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem 0.9rem;
+  flex-wrap: wrap;
+  padding-top: 0.45rem;
+  border-top: 1px solid color-mix(in srgb, var(--red) 18%, var(--line));
+  font-size: 0.84rem;
+}
+.holder-alert-item .holder-key {
+  color: var(--fg);
+  font-weight: 660;
+}
+.holder-alert-flow {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.holder-alert-cut {
+  padding: 0.14rem 0.5rem;
+  border-radius: 1rem;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, var(--card));
+  font-size: 0.78rem;
+  font-weight: 680;
+}
+.holder-alert-since {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.holder-alert-item .holder-alert-link {
+  margin-left: auto;
+}
+.holder-alert-link,
+.settings-body .holder-alert-link {
+  color: var(--fg);
+  font-size: 0.81rem;
   font-weight: 650;
-  padding: 0.3rem 0.7rem;
-  min-height: 0;
+  padding: 0.3rem 0.75rem;
+  min-height: 2.05rem;
   border-radius: var(--r-s);
   background: var(--card-2);
   border: 1px solid var(--line-2);
 }
-.holder-alert-link:hover {
+.holder-alert-link:hover,
+.settings-body .holder-alert-link:hover:enabled {
   border-color: var(--red);
-}
-.holder-alert p {
-  color: var(--fg);
-  font-size: 0.84rem;
-  line-height: 1.45;
 }
 .holder-ending {
   flex-wrap: wrap;
@@ -280,6 +312,24 @@
 }
 .holder-billing {
   border-top: 1px solid var(--line);
+}
+.settings-pools .sp-holders {
+  border-radius: 1rem;
+}
+.settings-pools .holder-billing {
+  border-top: 0;
+}
+.holder-month-select {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+}
+.settings .holder-month-select select {
+  width: auto;
+  min-height: 2.2rem;
+  padding: 0.3rem 2rem 0.3rem 0.7rem;
+  font-size: 0.84rem;
+  background: var(--card-2);
 }
 .holder-billing-head {
   display: flex;

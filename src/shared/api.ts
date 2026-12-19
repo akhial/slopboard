@@ -466,8 +466,6 @@ export interface HolderOverview {
   holders: HolderSummary[];
   /** Recent allocation changes and swaps (newest first, at most 20). */
   recentChanges: HolderChangeEvent[];
-  /** Day-by-day prorated billing for the current and recent calendar months (newest first). */
-  monthlyBilling?: HolderMonthlyBilling[];
 }
 
 export interface MonthlyPersonSpend {
@@ -820,6 +818,7 @@ export interface AdminKey {
 
 export interface AdminHoldersState {
   overview: HolderOverview | null;
+  monthlyBilling: HolderMonthlyBilling[];
   history: HolderChangeEvent[];
   providers: string[];
   today: string;

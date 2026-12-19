@@ -119,7 +119,7 @@ function BoardPage({ url, isAdmin }: { url: UrlState; isAdmin: boolean }) {
 
   const { board } = boardState;
   const plan = useQuotaPlan(board);
-  const billingUrgent = board?.holders?.pools.some((p) => p.overAllocatedSeats > 0) ?? false;
+  const billingUrgent = isAdmin && (board?.holders?.pools.some((p) => p.overAllocatedSeats > 0) ?? false);
   const { detail } = personState;
 
   const leader = board ? contenders(board)[0]?.name : undefined;
