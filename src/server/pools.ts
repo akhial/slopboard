@@ -62,7 +62,6 @@ export interface PoolAccountInput {
   source: string;
   /** Explicit plan from `subscriptions`, or null. */
   explicitPlan: string | null;
-  ignored: boolean;
   /** Explicit billing day (1..31) from `subscriptions`, or null. */
   billingDay?: number | null;
   /** Timestamp (ms) when the subscription was cancelled, or null. */
@@ -534,7 +533,6 @@ function preparePools(
   >();
 
   for (const acc of inputs) {
-    if (acc.ignored) continue;
     const provider = acc.provider.trim().toLowerCase();
     if (!provider) continue;
     if (filterSet && !filterSet.has(provider)) continue;

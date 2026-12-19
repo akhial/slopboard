@@ -337,7 +337,6 @@ export async function buildAdminState(
       source: s.source,
       plan: s.plan,
       configured: s.configured,
-      ignored: s.ignored,
       cancelledAt: s.cancelledAt,
       endsAt: s.endsAt,
       monthlyCostUsd: s.monthlyCostUsd,

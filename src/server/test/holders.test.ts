@@ -31,7 +31,6 @@ function makeSub(
   plan: string,
   monthlyCostUsd: number,
   endsAt: string | null = null,
-  ignored = false,
 ): AccountSummary {
   return {
     provider,
@@ -40,7 +39,6 @@ function makeSub(
     monthlyCostUsd,
     billingDay: 1,
     billingDayInferred: false,
-    ignored,
     configured: true,
     cancelledAt: endsAt ? "2026-12-10T00:00:00.000Z" : null,
     endsAt,
@@ -68,14 +66,13 @@ describe("holders engine", () => {
     expect(() => parseIsoDate("15/12/2026")).toThrow();
   });
 
-  test("summarizePoolSupply separates active vs continuing seats and ignores expired/ignored", () => {
+  test("summarizePoolSupply separates active vs continuing seats and ignores expired accounts", () => {
     const nowMs = Date.parse("2026-12-15T12:00:00Z");
     const subs = [
       makeSub("claude", "a1", "max20", 200, null),
       makeSub("claude", "a2", "max20", 200, "2026-12-18T00:00:00Z"), // cancelling
       makeSub("claude", "a3", "max5", 100, null),
       makeSub("claude", "a4", "max20", 200, "2026-12-10T00:00:00Z"), // already expired
-      makeSub("claude", "a5", "max20", 200, null, true), // ignored
       makeSub("codex", "c1", "pro", 200, null),
     ];
     const supply = summarizePoolSupply(subs, nowMs);

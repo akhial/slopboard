@@ -209,7 +209,7 @@ describe("admin HTTP API", () => {
     expect(reverted.targets.effective).toEqual({ claude: { min: 5, max: 6 } });
   });
 
-  test("subscriptions upsert, cancel/uncancel, ignore, sync, and delete", async () => {
+  test("subscriptions upsert, cancel/uncancel, sync, and delete", async () => {
     const up = await api("/api/admin/subscriptions", {
       method: "PUT",
       body: {
@@ -232,13 +232,7 @@ describe("admin HTTP API", () => {
     expect(cancelJson.cancelledAt).toBeTruthy();
     expect(cancelJson.endsAt).toBeTruthy();
 
-    const ignoreRes = await api("/api/admin/subscriptions/ignore", {
-      method: "POST",
-      body: { provider: "claude", source: "alice@example.com", ignored: true },
-    });
-    expect(ignoreRes.status).toBe(200);
-
-    // Updating metadata without passing `ignored` preserves ignored=true.
+    // Updating only the note keeps the cancellation.
     const editNote = await api("/api/admin/subscriptions", {
       method: "PUT",
       body: { provider: "claude", source: "alice@example.com", note: "updated note" },
@@ -247,7 +241,6 @@ describe("admin HTTP API", () => {
 
     const state = (await (await api("/api/admin/state")).json()) as AdminState;
     const acc = state.subscriptions.find((s) => s.source === "alice@example.com");
-    expect(acc?.ignored).toBe(true);
     expect(acc?.note).toBe("updated note");
     expect(acc?.cancelledAt).toBeTruthy();
 

@@ -31,11 +31,10 @@ function isLapsed(endsAt: string | null) {
 }
 
 function isActive(sub: AdminSubscription) {
-  return !sub.ignored && !isLapsed(sub.endsAt);
+  return !isLapsed(sub.endsAt);
 }
 
 function statusOf(sub: AdminSubscription) {
-  if (sub.ignored) return "Ignored";
   if (isLapsed(sub.endsAt)) return "Lapsed";
   return sub.cancelledAt ? "Cancelling" : "Active";
 }

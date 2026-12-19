@@ -22,7 +22,6 @@ import {
   resolveEffectivePlanOverride,
   resolveWeightsAt,
   setSubscriptionCancelled,
-  setSubscriptionIgnored,
   subscriptionEndsAtMs,
   SubscriptionSyncEngine,
   syncQuotaHistory,
@@ -93,7 +92,6 @@ describe("billing cycles and reset detection", () => {
       billingDay: 18,
       explicitMonthlyCost: 200,
       explicitPlan: "max20",
-      ignored: false,
     });
     const c = cycles.get("2026-11-18")!;
     expect(c.cycle.days).toBe(30);
@@ -112,7 +110,7 @@ describe("billing cycles and reset detection", () => {
         { tsMs: Date.UTC(2026, 10, 14, 0, 0), usedPct: 99, resetAtMs: reset1, plan: "max5" },
         { tsMs: Date.UTC(2026, 10, 14, 23, 0), usedPct: 0, resetAtMs: reset1, plan: "max20" },
       ],
-      { provider: "claude", billingDay: 15, explicitMonthlyCost: 200, explicitPlan: null, ignored: false },
+      { provider: "claude", billingDay: 15, explicitMonthlyCost: 200, explicitPlan: null },
     );
     expect(upgraded.get("2026-10-15")!.bonusWeeks).toBe(0);
 
@@ -131,7 +129,7 @@ describe("billing cycles and reset detection", () => {
         { tsMs: Date.UTC(2026, 11, 2, 10, 2, 0), usedPct: 0, resetAtMs: reset2, plan: null },
         { tsMs: Date.UTC(2026, 11, 2, 10, 5, 0), usedPct: 0, resetAtMs: reset2, plan: "max20" },
       ],
-      { provider: "claude", billingDay: 30, explicitMonthlyCost: null, explicitPlan: null, ignored: false },
+      { provider: "claude", billingDay: 30, explicitMonthlyCost: null, explicitPlan: null },
     );
     const upCycle = upgradeBeforePoll.get("2026-11-30")!;
     const expectedUpgradeBonus = 1 - (reset2 - upgradeTs) / (7 * DAY);
@@ -178,7 +176,6 @@ describe("billing cycles and reset detection", () => {
       billingDay: 7,
       explicitMonthlyCost: null,
       explicitPlan: null,
-      ignored: false,
     });
     const dec7 = cycles.get("2026-12-07")!;
     const expectedBonus = 1 - (resetAt - max20Start) / (7 * DAY);
@@ -197,7 +194,7 @@ describe("billing cycles and reset detection", () => {
         { tsMs: lateUpgrade, usedPct: 0, resetAtMs: nov18Reset, plan: "max20" },
         { tsMs: Date.UTC(2026, 10, 15, 12, 0), usedPct: 50, resetAtMs: nov18Reset, plan: "max20" },
       ],
-      { provider: "claude", billingDay: 15, explicitMonthlyCost: 200, explicitPlan: "max20", ignored: false },
+      { provider: "claude", billingDay: 15, explicitMonthlyCost: 200, explicitPlan: "max20" },
     );
     expect(midnightCycles.get("2026-10-15")?.bonusWeeks ?? 0).toBe(0);
     expect(midnightCycles.get("2026-11-15")!.bonusWeeks).toBeCloseTo(1 - (nov18Reset - lateUpgrade) / (7 * DAY), 6);
@@ -221,7 +218,6 @@ describe("billing cycles and reset detection", () => {
       billingDay: 1,
       explicitMonthlyCost: 200,
       explicitPlan: "pro",
-      ignored: false,
     });
     const c = cycles.get("2026-11-01")!;
     expect(c.resets).toHaveLength(1);
@@ -484,7 +480,6 @@ describe("empirical model weighting and tick attribution", () => {
     const res = attributeAccountEvents(events, [], {
       weights: { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() },
       costPerWeekAt: () => 50, // $50 / week
-      ignored: false,
     });
 
     // Tick 1 exact split: 0.01 wk total = $0.50
@@ -537,7 +532,6 @@ describe("empirical model weighting and tick attribution", () => {
     const res = attributeAccountEvents(events, samples, {
       weights: { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() },
       costPerWeekAt: () => 50,
-      ignored: false,
     });
     // 50% of a $50 week = $25 total, split 1:3 -> $6.25 and $18.75!
     expect(res.get("a")!.quotaWeeks).toBeCloseTo(0.125, 10);
@@ -587,7 +581,6 @@ describe("empirical model weighting and tick attribution", () => {
     const headerRes = attributeAccountEvents(headerEvents, [], {
       weights: { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() },
       costPerWeekAt: () => 50,
-      ignored: false,
     });
     expect(headerRes.get("new1")!.quotaWeeks).toBeCloseTo(0.1, 10);
     expect(headerRes.get("new2")!.quotaWeeks).toBeCloseTo(0.1, 10);
@@ -635,7 +628,6 @@ describe("empirical model weighting and tick attribution", () => {
     const pollRes = attributeAccountEvents(pollEvents, pollSamples, {
       weights: { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() },
       costPerWeekAt: () => 50,
-      ignored: false,
     });
     expect(pollRes.get("post1")!.quotaWeeks).toBeCloseTo(0.03, 10);
     expect(pollRes.get("post2")!.quotaWeeks).toBeCloseTo(0.09, 10);
@@ -677,7 +669,6 @@ describe("empirical model weighting and tick attribution", () => {
     const res = attributeAccountEvents(events, samples, {
       weights: { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() },
       costPerWeekAt: () => 50,
-      ignored: false,
     });
     expect(res.get("unpriced")!.quotaWeeks).toBeCloseTo(0.15, 10);
     expect(res.get("priced")!.quotaWeeks).toBeCloseTo(0.05, 10);
@@ -777,7 +768,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
 
     // Proxy quota history:
     // - Claude Max20x account had a mid-window full reset (100% -> 0%) earlier in the same billing cycle!
-    // - Claude Pro $20 account (will be ignored via CLI)
+    // - Claude Pro $20 account (comped to $0 via CLI)
     // - Codex Pro $200 account (no bonus resets)
     const earlierInCycle = t0 - 10 * 60_000;
     proxy.quotaHistory = {
@@ -876,7 +867,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
           responseHeaders: claudeHeaders(0.5),
         }),
       )!,
-      // Bob burns 50% of the Claude Pro ($20) quota (will be ignored -> $0)
+      // Bob burns 50% of the Claude Pro ($20) quota (comped -> $0)
       normalizeRecord(
         usageRecord({
           kind: "claude",
@@ -942,7 +933,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(syncRes.enabled).toBe(true);
     expect(syncRes.accounts).toBe(3);
 
-    // Configure exact billing day for Claude Max20x via CLI and ignore the $20 Pro account via CLI.
+    // Configure exact billing day for Claude Max20x via CLI and price the comped Pro account at $0 via CLI.
     const billingDay = new Date(t0).getUTCDate();
     const setRes = await cli([
       "subscriptions",
@@ -957,14 +948,14 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(setRes.code).toBe(0);
     expect(setRes.stdout).toContain("ultra@example.com");
 
-    const ignoreRes = await cli(["subscriptions", "ignore", "claude", "pro@example.com"]);
-    expect(ignoreRes.code).toBe(0);
-    expect(ignoreRes.stdout).toContain("Ignored claude pro@example.com");
+    const compRes = await cli(["subscriptions", "set", "claude", "pro@example.com", "--cost", "0"]);
+    expect(compRes.code).toBe(0);
+    expect(compRes.stdout).toContain("Saved claude pro@example.com: $0.00/mo");
 
     // Verify expected exact dollar math:
     // - Claude ultra: cycle starting on `billingDay` has `ultraCycle.days / 7 + 1.0` effective weeks (from the +1.00 bonus reset!).
     //   Ada burned 0.50 weeks -> `0.50 * 200 / (days/7 + 1)`.
-    // - Claude pro: ignored -> $0.00.
+    // - Claude pro: $0/mo -> $0.00.
     // - Codex pro: auto-discovered $200/mo, default billing day 1 -> `0.25 * 200 / (calDays/7)`.
     // - Antigravity: unpriced (null).
     const ultraCycle = billingCycleFor(t0, billingDay);
@@ -1001,7 +992,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(listRes.code).toBe(0);
     expect(listRes.stdout).toContain("ultra@example.com");
     expect(listRes.stdout).toContain("pro@example.com");
-    expect(listRes.stdout).toContain("ignored");
+    expect(listRes.stdout).toContain("configured");
     expect(listRes.stdout).toContain("codex@example.com");
 
     // Verify upsertSubscription + deleteSubscription + recompute via CLI.
@@ -1017,15 +1008,11 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(recomputeRes.accounts).toBeGreaterThanOrEqual(3);
   });
 
-  test("ignore-before-sync restores auto plan default on unignore, preserves ms ordering, and meters Antigravity via quota_samples", async () => {
+  test("preserves ms ordering and meters Antigravity via quota_samples", async () => {
     const now = Date.now();
     // Anchor on a clean whole second 1 hour ago so sub-second offsets stay inside one second.
     const baseSec = Math.floor((now - HOUR) / 1000) * 1000;
     const reset = baseSec + 6 * DAY;
-
-    // 1) Ignore a brand-new Claude account BEFORE any quota_samples exist, then sync, then unignore.
-    const preIgnore = await cli(["subscriptions", "ignore", "claude", "late@example.com"]);
-    expect(preIgnore.code).toBe(0);
 
     proxy.quotaHistory = {
       enabled: true,
@@ -1129,15 +1116,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const client = new ProxyClient(proxy.url, proxy.managementKey);
     await syncQuotaHistory(db.sql, client);
 
-    // While ignored, late@example.com events cost $0.
-    const ignoredRows = await db.sql<{ sub_cost_usd: string | null }[]>`
-      select sub_cost_usd from events where provider = 'claude' and source = 'late@example.com'`;
-    expect(ignoredRows.every((r) => Number(r.sub_cost_usd) === 0)).toBe(true);
-
-    // Unignoring restores auto-discovered max20 ($200/mo) instead of pinning $0!
-    const unignore = await cli(["subscriptions", "unignore", "claude", "late@example.com"]);
-    expect(unignore.code).toBe(0);
-    expect(unignore.stdout).toContain("auto plan default");
+    await recomputeSubscriptionCosts(db.sql);
 
     const cycle = billingCycleFor(baseSec, 1);
     const lateRows = await db.sql<{ event_id: string; quota_weeks: string | null; sub_cost_usd: string | null }[]>`
@@ -1329,7 +1308,6 @@ describe("end-to-end subscription sync, board and CLI", () => {
       billingDay: 22,
       explicitMonthlyCost: 200,
       explicitPlan: "ultra",
-      ignored: false,
     });
     const c = cycles.get("2026-11-22")!;
     expect(c.resets).toHaveLength(0);
@@ -1364,7 +1342,6 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const attr = attributeAccountEvents(events, samples, {
       weights: { baselineRate: 0, tokenBaselineRate: 0, multipliers: new Map() },
       costPerWeekAt: () => c.costPerWeek,
-      ignored: false,
     });
     const totalQuota = (attr.get("e-before")?.quotaWeeks ?? 0) + (attr.get("e-after")?.quotaWeeks ?? 0);
     // Real delta from 35.98% -> 36.40% = 0.0042 weekly quota (not dropped as stale!)
@@ -1902,18 +1879,16 @@ describe("end-to-end subscription sync, board and CLI", () => {
         quotaResetAtMs: reset,
       },
     ];
-    const full = attributeAccountEvents(evs, [], { weights, costPerWeekAt: () => 50, ignored: false });
+    const full = attributeAccountEvents(evs, [], { weights, costPerWeekAt: () => 50 });
     const part1 = attributeAccountEventsWithState(evs.slice(0, 2), [], {
       weights,
       costPerWeekAt: () => 50,
-      ignored: false,
       nowMs: t0 + 600_000,
     });
     expect(part1.checkpoint).not.toBeNull();
     const part2 = attributeAccountEventsWithState(evs, [], {
       weights,
       costPerWeekAt: () => 50,
-      ignored: false,
       initial: part1.checkpoint,
       nowMs: t0 + 600_000,
     });
@@ -2134,8 +2109,8 @@ describe("end-to-end subscription sync, board and CLI", () => {
     // Stored pre-upgrade row saved on Nov 26 with plan='pro', cost=$200, billing_day=4.
     const savedAt = "2026-11-26T19:47:14.000Z";
     await db.sql`
-      insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, ignored, updated_at)
-      values ('codex', 'codex-up@example.com', 'pro', 200, 4, false, ${savedAt}::timestamptz)
+      insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, updated_at)
+      values ('codex', 'codex-up@example.com', 'pro', 200, 4, ${savedAt}::timestamptz)
     `;
 
     // Quota history:
@@ -2282,23 +2257,14 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(promaxEv.quota_weeks).toBeCloseTo(0.1, 6);
     expect(promaxEv.sub_cost_usd).toBeCloseTo(0.1 * (500 / (31 / 7)), 2);
 
-    // 4. Toggling ignore off/on must not bump updated_at or revive stale pre-upgrade pro/$200 overrides.
-    const engine = new SubscriptionSyncEngine(db.sql);
-    await engine.syncFull({ nowMs: Date.parse("2026-12-19T14:00:00.000Z") });
-    await setSubscriptionIgnored(db.sql, "codex", "codex-up@example.com", true);
-    await engine.syncDirtyAccounts([], { nowMs: Date.parse("2026-12-19T14:01:00.000Z") });
-    const [ignoredEv] = await db.sql<{ sub_cost_usd: number }[]>`
-      select sub_cost_usd::float8 as sub_cost_usd from events where event_id = 'codex-dec-promax-1'`;
-    expect(ignoredEv!.sub_cost_usd).toBe(0);
-
-    await setSubscriptionIgnored(db.sql, "codex", "codex-up@example.com", false);
-    const afterUnignore = (await listSubscriptions(db.sql, Date.parse("2026-12-19T14:02:00.000Z"))).find(
+    // 4. The stale pre-upgrade pro/$200 override must not leak into the current listing.
+    const current = (await listSubscriptions(db.sql, Date.parse("2026-12-19T14:02:00.000Z"))).find(
       (a) => a.source === "codex-up@example.com",
     )!;
-    expect(afterUnignore.plan).toBe("promax");
-    expect(afterUnignore.monthlyCostUsd).toBe(500);
-    expect(afterUnignore.billingDay).toBe(19);
-    expect(afterUnignore.billingDayInferred).toBe(true);
+    expect(current.plan).toBe("promax");
+    expect(current.monthlyCostUsd).toBe(500);
+    expect(current.billingDay).toBe(19);
+    expect(current.billingDayInferred).toBe(true);
   });
 
   test("listSubscriptions empty-cycle fallback honors a newer explicit plan override over older samples", async () => {

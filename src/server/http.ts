@@ -61,7 +61,6 @@ import {
   listSubscriptions,
   recomputeSubscriptionCosts,
   setSubscriptionCancelled,
-  setSubscriptionIgnored,
   syncQuotaHistory,
   syncSubscriptionEndDatesToProxy,
   upsertSubscription,
@@ -350,21 +349,12 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     const plan = typeof body.plan === "string" ? body.plan : null;
     const note = typeof body.note === "string" ? body.note : null;
     try {
-      let ignored: boolean;
-      if (typeof body.ignored === "boolean") {
-        ignored = body.ignored;
-      } else {
-        const existing = await deps.sql<{ ignored: boolean }[]>`
-          select ignored from subscriptions where provider = ${provider} and source = ${source} limit 1`;
-        ignored = existing[0]?.ignored === true;
-      }
       await upsertSubscription(deps.sql, {
         provider,
         source,
         monthlyCostUsd,
         billingDay,
         plan,
-        ignored,
         note,
       });
       await recomputeSubscriptionCosts(deps.sql);
@@ -447,25 +437,6 @@ export function startServer(deps: ServerDeps): Server<undefined> {
       } satisfies AdminCancelSubscriptionResult);
     } catch (error) {
       return adminErrorResponse(error, "admin subscription cancel");
-    }
-  }
-
-  async function adminSubscriptionIgnore(req: Request): Promise<Response> {
-    const denied = requireAdmin(req);
-    if (denied) return denied;
-    const body = await readJsonBody(req);
-    if (!body) return fail("JSON body is required", 400);
-    const provider = typeof body.provider === "string" ? body.provider.trim().toLowerCase() : "";
-    const source = typeof body.source === "string" ? body.source.trim() : "";
-    if (!provider || !source) return fail("provider and source are required", 400);
-    if (typeof body.ignored !== "boolean") return fail("ignored (boolean) is required", 400);
-    try {
-      await setSubscriptionIgnored(deps.sql, provider, source, body.ignored);
-      await recomputeSubscriptionCosts(deps.sql);
-      invalidateCaches();
-      return json({ ok: true });
-    } catch (error) {
-      return adminErrorResponse(error, "admin subscription ignore");
     }
   }
 
@@ -843,7 +814,6 @@ export function startServer(deps: ServerDeps): Server<undefined> {
       [`${ADMIN_PATH}/targets`]: { PUT: adminTargetsPut },
       [`${ADMIN_PATH}/subscriptions`]: { PUT: adminSubscriptionUpsert, DELETE: adminSubscriptionDelete },
       [`${ADMIN_PATH}/subscriptions/cancel`]: { POST: adminSubscriptionCancel },
-      [`${ADMIN_PATH}/subscriptions/ignore`]: { POST: adminSubscriptionIgnore },
       [`${ADMIN_PATH}/subscriptions/card`]: { POST: adminSubscriptionCard },
       [`${ADMIN_PATH}/subscriptions/sync`]: { POST: adminSubscriptionSync },
       [`${ADMIN_PATH}/payment-cards`]: { POST: adminPaymentCardCreate },

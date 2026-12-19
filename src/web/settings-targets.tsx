@@ -139,7 +139,6 @@ export function Targets({ state, save }: { state: AdminState; save: Save }) {
   // Cancelling accounts still count as active until their paid period ends; lapsed accounts remain rotation slots.
   const now = Date.now();
   for (const sub of subscriptions) {
-    if (sub.ignored) continue;
     const provider = sub.provider.trim().toLowerCase();
     total.set(provider, (total.get(provider) ?? 0) + 1);
     if (sub.endsAt && Date.parse(sub.endsAt) <= now) continue;

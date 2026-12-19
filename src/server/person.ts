@@ -153,7 +153,7 @@ export async function buildPersonDetail(
       `select now() as now,
               to_char((now() at time zone $1)::date, 'YYYY-MM-DD') as today,
               to_char(date_trunc('month', now() at time zone $1), 'YYYY-MM') as current_month,
-              (exists (select 1 from subscriptions where not ignored and monthly_cost_usd is not null)
+              (exists (select 1 from subscriptions where monthly_cost_usd is not null)
                or exists (select 1 from events_bucket_rollup where has_sub_cost)) as has_sub,
               exists (
                 select 1 from events_bucket_rollup r

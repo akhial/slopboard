@@ -194,7 +194,6 @@ export function summarizePoolSupply(
   >();
 
   for (const s of subs) {
-    if (s.ignored) continue;
     const provider = s.provider.trim().toLowerCase();
     const { plan, monthlyCostUsd } = resolveTierAt(s, tierAtMs);
     const cost = monthlyCostUsd ?? 0;

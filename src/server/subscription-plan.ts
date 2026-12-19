@@ -1794,7 +1794,7 @@ export async function buildSubscriptionPlans(
 
   const subRows = await sql<Record<string, unknown>[]>`
     select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd,
-           billing_day, ignored, cancelled_at, updated_at
+           billing_day, cancelled_at, updated_at
     from subscriptions`;
 
   const sampleRows = await sql<Record<string, unknown>[]>`
@@ -1863,7 +1863,6 @@ export async function buildSubscriptionPlans(
   for (const key of allKeys) {
     const [provider, source] = key.split("\0") as [string, string];
     const sub = subsByKey.get(key);
-    if (sub && sub.ignored === true) continue;
 
     const rawSamples = samplesByKey.get(key) ?? [];
     const clean = filterGlitchSamples(rawSamples);
@@ -1951,7 +1950,6 @@ export async function buildSubscriptionPlans(
       provider,
       source,
       explicitPlan: sub?.plan ? String(sub.plan) : null,
-      ignored: sub?.ignored === true,
       billingDay: sub && sub.billing_day !== null && sub.billing_day !== undefined ? num(sub.billing_day) : null,
       cancelledAtMs: sub ? toMsOrNull(sub.cancelled_at) : null,
       subUpdatedAtMs: sub ? toMsOrNull(sub.updated_at) : null,

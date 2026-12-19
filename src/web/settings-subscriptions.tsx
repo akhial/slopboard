@@ -20,8 +20,7 @@ function isLapsed(endsAt: string | null) {
   return endsAt !== null && Date.parse(endsAt) <= Date.now();
 }
 
-function statusOf({ ignored, endsAt, cancelledAt }: AdminSubscription) {
-  if (ignored) return "Ignored";
+function statusOf({ endsAt, cancelledAt }: AdminSubscription) {
   if (isLapsed(endsAt)) return "Lapsed";
   return cancelledAt ? "Cancelling" : "Active";
 }
@@ -149,7 +148,7 @@ export function Subscriptions({
             onChange={(event) => setStatus(event.currentTarget.value)}
           >
             <option value="">All statuses</option>
-            {["Active", "Cancelling", "Lapsed", "Ignored"].map((name) => (
+            {["Active", "Cancelling", "Lapsed"].map((name) => (
               <option key={name}>{name}</option>
             ))}
           </SettingsSelect>
@@ -391,7 +390,7 @@ function Account({
   save: Save;
 }) {
   const [editing, setEditing] = useState(false);
-  const { provider, source, currentCycle, cancelledAt, endsAt, ignored, billingDay, monthlyCostUsd } = sub;
+  const { provider, source, currentCycle, cancelledAt, endsAt, billingDay, monthlyCostUsd } = sub;
   const account = { provider, source };
   const lapsed = isLapsed(endsAt);
   const status = statusOf(sub);
@@ -542,17 +541,6 @@ function Account({
             {!cancelledAt ? "Mark cancelled" : lapsed ? "Mark resubscribed" : "Undo cancellation"}
           </button>
         )}
-        <button
-          type="button"
-          onClick={() =>
-            save(async () => {
-              await adminRequest("/subscriptions/ignore", "POST", { ...account, ignored: !ignored });
-              return ignored ? `Included ${source}.` : `Ignored ${source}.`;
-            })
-          }
-        >
-          {ignored ? "Unignore" : "Ignore"}
-        </button>
         <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>
           <Icon name={editing ? "close" : "edit"} /> {editing ? "Close" : "Edit"}
         </button>
