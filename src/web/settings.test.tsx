@@ -21,7 +21,6 @@ const state: AdminState = {
       source: "alice@example.org",
       configured: true,
       plan: "max",
-      ignored: false,
       cancelledAt: null,
       endsAt: null,
       monthlyCostUsd: 200,
@@ -330,7 +329,7 @@ test("sync feedback preserves partial proxy errors and recompute counts", async 
   expect(document.querySelector(".settings-feedback")).toBeNull();
 });
 
-test("the planner counts paid-through cancellations and excludes ignored and expired accounts", async () => {
+test("the planner counts paid-through cancellations and excludes expired accounts", async () => {
   const sub = state.subscriptions[0]!;
   await using page = await settings({
     ...state,
@@ -338,7 +337,6 @@ test("the planner counts paid-through cancellations and excludes ignored and exp
       sub,
       { ...sub, source: "ending", cancelledAt: new Date().toISOString(), endsAt: "2099-01-01T00:00:00Z" },
       { ...sub, source: "expired", endsAt: "2020-01-01T00:00:00Z" },
-      { ...sub, source: "ignored", ignored: true },
     ],
   });
   expect(document.querySelector('[data-provider="claude"]')?.textContent).toContain("2 active now");
@@ -392,10 +390,19 @@ test("account search and status filters combine without requesting new data", as
   const sub = state.subscriptions[0]!;
   await using page = await settings({
     ...state,
-    subscriptions: [sub, { ...sub, provider: "codex", source: "bob@example.org", ignored: true }],
+    subscriptions: [
+      sub,
+      {
+        ...sub,
+        provider: "codex",
+        source: "bob@example.org",
+        cancelledAt: new Date().toISOString(),
+        endsAt: "2099-01-01T00:00:00Z",
+      },
+    ],
   });
   await page.click("Subscriptions");
-  await act(async () => page.input("status", "Ignored"));
+  await act(async () => page.input("status", "Cancelling"));
   expect(document.body.textContent).not.toContain(sub.source);
   expect(document.body.textContent).toContain("bob@example.org");
   const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;

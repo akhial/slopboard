@@ -210,7 +210,7 @@ export interface PoolPoint {
 export interface PoolStatus {
   /** Provider id, e.g. "claude", "codex", "antigravity". */
   provider: string;
-  /** Active non-ignored accounts contributing to this pool. */
+  /** Active accounts contributing to this pool. */
   accounts: number;
   /** Available weekly quota per active account (0..100), before plan weighting. */
   accountRemainingPct: number[];
@@ -344,7 +344,7 @@ export interface HolderSummary {
 /** Supply vs allocation reconciliation for one provider pool. */
 export interface HolderPoolBalance {
   provider: string;
-  /** Currently active account-equivalent seats across non-ignored upstream subscriptions. */
+  /** Currently active account-equivalent seats across upstream subscriptions. */
   activeSeats: number;
   /** Account-equivalent seats continuing after pending cancellations expire. */
   continuingSeats: number;
@@ -776,7 +776,6 @@ export interface AdminSubscription {
   source: string;
   plan: string | null;
   configured: boolean;
-  ignored: boolean;
   cancelledAt: string | null;
   endsAt: string | null;
   monthlyCostUsd: number | null;

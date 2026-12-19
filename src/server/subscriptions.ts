@@ -574,7 +574,6 @@ export function analyzeBillingCycles(
     billingDay: number | null;
     explicitMonthlyCost: number | null;
     explicitPlan: string | null;
-    ignored: boolean;
   },
 ): Map<string, CyclePricing> {
   const sorted = filterGlitchSamples(points);
@@ -716,11 +715,8 @@ export function analyzeBillingCycles(
     const bonusWeeks = entry.resets.reduce((s, r) => s + r.bonusWeeks, 0);
     const effectiveWeeks = entry.cycle.scheduledWeeks + bonusWeeks;
     const plan = canonicalPlan(opts.provider, opts.explicitPlan) || entry.plan || resolvedFallback;
-    const monthlyCostUsd = opts.ignored
-      ? 0
-      : opts.explicitMonthlyCost !== null
-        ? opts.explicitMonthlyCost
-        : defaultPlanMonthlyCost(opts.provider, plan);
+    const monthlyCostUsd =
+      opts.explicitMonthlyCost !== null ? opts.explicitMonthlyCost : defaultPlanMonthlyCost(opts.provider, plan);
     const costPerWeek = monthlyCostUsd !== null && effectiveWeeks > 0 ? monthlyCostUsd / effectiveWeeks : null;
     out.set(key, {
       cycle: entry.cycle,
@@ -1262,7 +1258,6 @@ export function attributeAccountEventsWithState(
     /** Optional per-timestamp rolling weight resolver (defaults to `opts.weights`). */
     weightsAt?: (tsMs: number) => ModelWeights;
     costPerWeekAt: (tsMs: number) => number | null;
-    ignored: boolean;
     initial?: AttributionCheckpoint | null;
     samplesAlreadyCleaned?: boolean;
     /** Current wall-clock ms used to keep checkpoints behind `CHECKPOINT_SAFETY_MS`. */
@@ -1332,7 +1327,6 @@ export function attributeAccountEventsWithState(
   };
 
   const priceOf = (tsMs: number, quotaWeeks: number | null): number | null => {
-    if (opts.ignored) return 0;
     if (quotaWeeks === null) return null;
     const cpw = opts.costPerWeekAt(tsMs);
     return cpw === null ? null : quotaWeeks * cpw;
@@ -1430,7 +1424,7 @@ export function attributeAccountEventsWithState(
       } else {
         if (!isOpenTail) recordSettledBatch(batch);
         for (const ev of batch) {
-          out.set(ev.eventId, { quotaWeeks: null, subCostUsd: opts.ignored ? 0 : null });
+          out.set(ev.eventId, { quotaWeeks: null, subCostUsd: null });
         }
         batch = [];
       }
@@ -1540,7 +1534,6 @@ export function attributeAccountEvents(
     weights: ModelWeights;
     weightsAt?: (tsMs: number) => ModelWeights;
     costPerWeekAt: (tsMs: number) => number | null;
-    ignored: boolean;
   },
 ): Map<string, AttrResult> {
   return attributeAccountEventsWithState(events, samples, opts).results;
@@ -1849,7 +1842,6 @@ export interface SubscriptionRow {
   plan: string | null;
   monthly_cost_usd: number | null;
   billing_day: number | null;
-  ignored: boolean;
   cancelled_at: string | null;
   cancelled_at_ms?: number | null;
   note: string | null;
@@ -1874,7 +1866,6 @@ export interface AccountSummary {
   source: string;
   plan: string | null;
   configured: boolean;
-  ignored: boolean;
   cancelledAt: string | null;
   endsAt: string | null;
   monthlyCostUsd: number | null;
@@ -1999,7 +1990,6 @@ function parseSubscriptions(rows: readonly Record<string, unknown>[]): Map<strin
       plan: r.plan ? String(r.plan) : null,
       monthly_cost_usd: numOrNull(r.monthly_cost_usd),
       billing_day: r.billing_day === null || r.billing_day === undefined ? null : num(r.billing_day),
-      ignored: r.ignored === true,
       cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
       cancelled_at_ms: cancelledAtMs,
       note: r.note ? String(r.note) : null,
@@ -2163,7 +2153,6 @@ function buildAccountCostFn(
 ): {
   cycles: Map<string, CyclePricing>;
   costPerWeekAt: (tsMs: number) => number | null;
-  ignored: boolean;
   upgradeSig: string;
   segments: TierSegment[];
 } {
@@ -2177,7 +2166,6 @@ function buildAccountCostFn(
     sub?.updated_at_ms ?? null,
     segments,
   );
-  const ignored = sub?.ignored ?? false;
   const endsAtMs = subscriptionEndsAtMs(sub?.cancelled_at_ms ?? null, billingDay);
 
   const cycles = analyzeBillingCycles(sortedMerged, {
@@ -2185,15 +2173,11 @@ function buildAccountCostFn(
     billingDay,
     explicitMonthlyCost,
     explicitPlan,
-    ignored,
   });
 
   const fallbackPlan = explicitPlan ?? discoveredPlan ?? null;
-  const fallbackMonthly = ignored
-    ? 0
-    : explicitMonthlyCost !== null
-      ? explicitMonthlyCost
-      : defaultPlanMonthlyCost(provider, fallbackPlan);
+  const fallbackMonthly =
+    explicitMonthlyCost !== null ? explicitMonthlyCost : defaultPlanMonthlyCost(provider, fallbackPlan);
 
   // Build time-prorated pricing for any pre-upgrade tier segments cut short by
   // a higher-tier upgrade (matches Stripe/Anthropic/OpenAI linear proration).
@@ -2232,7 +2216,6 @@ function buildAccountCostFn(
               billingDay: anchorDay,
               explicitMonthlyCost: tierMonthly,
               explicitPlan: seg.plan,
-              ignored: false,
             },
           )
         : new Map<string, CyclePricing>();
@@ -2269,7 +2252,6 @@ function buildAccountCostFn(
   };
 
   const costPerWeekAt = (tsMs: number): number | null => {
-    if (ignored) return 0;
     if (endsAtMs !== null && tsMs >= endsAtMs) return 0;
     if (proratedSegments.length > 0 && tsMs < proratedSegments[proratedSegments.length - 1]!.endMs) {
       let matched = proratedSegments[0]!;
@@ -2308,7 +2290,7 @@ function buildAccountCostFn(
   };
 
   const upgradeSig = `${billingDay ?? ""}|${endsAtMs ?? ""}|${segments.map((s) => `${s.plan}:${s.startMs}:${s.endMs ?? ""}`).join(",")}`;
-  return { cycles, costPerWeekAt, ignored, upgradeSig, segments };
+  return { cycles, costPerWeekAt, upgradeSig, segments };
 }
 
 async function applyEventCostUpdates(
@@ -2350,7 +2332,7 @@ async function applyEventCostUpdates(
 export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResult> {
   const [subRows, sampleRows, rates, eventRows] = await Promise.all([
     sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note, updated_at
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note, updated_at
       from subscriptions`,
     sql<Record<string, unknown>[]>`
       select provider, source, ts, used_pct, reset_at, plan
@@ -2410,7 +2392,7 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
     const sub = subs.get(key) ?? null;
     const samples = samplesByAccount.get(key) ?? [];
     const eventQuotaPoints = compactEventQuotaPoints(evs);
-    const { costPerWeekAt, ignored, segments } = buildAccountCostFn(
+    const { costPerWeekAt, segments } = buildAccountCostFn(
       provider,
       sub,
       samples,
@@ -2429,7 +2411,6 @@ export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResu
       weights,
       weightsAt,
       costPerWeekAt,
-      ignored,
     });
 
     for (const ev of evs) {
@@ -2456,7 +2437,6 @@ export async function upsertSubscription(
     monthlyCostUsd: number | null;
     billingDay?: number | null;
     plan?: string | null;
-    ignored?: boolean;
     note?: string | null;
   },
 ): Promise<SubscriptionRow> {
@@ -2472,20 +2452,18 @@ export async function upsertSubscription(
     throw new Error("billing day must be an integer between 1 and 31");
   }
   const plan = canonicalPlan(provider, input.plan) || null;
-  const ignored = input.ignored ?? false;
   const note = input.note?.trim() || null;
 
   const [row] = await sql<Record<string, unknown>[]>`
-    insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, ignored, note, updated_at)
-    values (${provider}, ${source}, ${plan}, ${input.monthlyCostUsd}, ${billingDay}, ${ignored}, ${note}, now())
+    insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, note, updated_at)
+    values (${provider}, ${source}, ${plan}, ${input.monthlyCostUsd}, ${billingDay}, ${note}, now())
     on conflict (provider, source) do update set
       plan = coalesce(excluded.plan, subscriptions.plan),
       monthly_cost_usd = coalesce(excluded.monthly_cost_usd, subscriptions.monthly_cost_usd),
       billing_day = coalesce(excluded.billing_day, subscriptions.billing_day),
-      ignored = excluded.ignored,
       note = coalesce(excluded.note, subscriptions.note),
       updated_at = now()
-    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
+    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note`;
 
   const cancelledAtMs = toMsOrNull(row!.cancelled_at);
   return {
@@ -2494,47 +2472,10 @@ export async function upsertSubscription(
     plan: row!.plan ? String(row!.plan) : null,
     monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
     billing_day: row!.billing_day === null ? null : num(row!.billing_day),
-    ignored: row!.ignored === true,
     cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
     cancelled_at_ms: cancelledAtMs,
     note: row!.note ? String(row!.note) : null,
   };
-}
-
-export async function setSubscriptionIgnored(
-  sql: Db,
-  provider: string,
-  source: string,
-  ignored: boolean,
-): Promise<SubscriptionRow> {
-  const p = provider.trim().toLowerCase();
-  const s = source.trim();
-  if (!p || !s) throw new Error("provider and account are required");
-  const existing = await sql<Record<string, unknown>[]>`
-    select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note
-    from subscriptions where provider = ${p} and source = ${s}`;
-  if (existing.length > 0) {
-    // Keep `updated_at` untouched so toggling ignore does not revive a stale
-    // pre-upgrade plan/cost override or override an upgrade-inferred billing day.
-    const [row] = await sql<Record<string, unknown>[]>`
-      update subscriptions set ignored = ${ignored}
-      where provider = ${p} and source = ${s}
-      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
-    const cancelledAtMs = toMsOrNull(row!.cancelled_at);
-    return {
-      provider: String(row!.provider),
-      source: String(row!.source),
-      plan: row!.plan ? String(row!.plan) : null,
-      monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
-      billing_day: row!.billing_day === null ? null : num(row!.billing_day),
-      ignored: row!.ignored === true,
-      cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
-      cancelled_at_ms: cancelledAtMs,
-      note: row!.note ? String(row!.note) : null,
-    };
-  }
-  // Leave monthly_cost_usd null so unignoring later automatically resolves the discovered plan default.
-  return await upsertSubscription(sql, { provider: p, source: s, monthlyCostUsd: null, ignored });
 }
 
 /**
@@ -2575,7 +2516,7 @@ export async function setSubscriptionCancelled(
     const [row] = await sql<Record<string, unknown>[]>`
       update subscriptions set cancelled_at = ${cancelledAt}
       where provider = ${p} and source = ${s}
-      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
+      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note`;
     const cancelledAtMs = toMsOrNull(row!.cancelled_at);
     return {
       provider: String(row!.provider),
@@ -2583,7 +2524,6 @@ export async function setSubscriptionCancelled(
       plan: row!.plan ? String(row!.plan) : null,
       monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
       billing_day: row!.billing_day === null ? null : num(row!.billing_day),
-      ignored: row!.ignored === true,
       cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
       cancelled_at_ms: cancelledAtMs,
       note: row!.note ? String(row!.note) : null,
@@ -2592,7 +2532,7 @@ export async function setSubscriptionCancelled(
   const [row] = await sql<Record<string, unknown>[]>`
     insert into subscriptions (provider, source, cancelled_at, updated_at)
     values (${p}, ${s}, ${cancelledAt}, now())
-    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note`;
+    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note`;
   const cancelledAtMs = toMsOrNull(row!.cancelled_at);
   return {
     provider: String(row!.provider),
@@ -2600,7 +2540,6 @@ export async function setSubscriptionCancelled(
     plan: row!.plan ? String(row!.plan) : null,
     monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
     billing_day: row!.billing_day === null ? null : num(row!.billing_day),
-    ignored: row!.ignored === true,
     cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
     cancelled_at_ms: cancelledAtMs,
     note: row!.note ? String(row!.note) : null,
@@ -2620,7 +2559,7 @@ export async function deleteSubscription(sql: Db, provider: string, source: stri
 export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<AccountSummary[]> {
   const [subRows, sampleRows, eventAggRows] = await Promise.all([
     sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, updated_at
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, updated_at
       from subscriptions`,
     sql<Record<string, unknown>[]>`
       select provider, source, ts, used_pct, reset_at, plan
@@ -2646,7 +2585,6 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       plan: string | null;
       cost: number | null;
       billingDay: number | null;
-      ignored: boolean;
       cancelledAtMs: number | null;
       updatedAtMs: number | null;
     }
@@ -2663,7 +2601,6 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       plan: r.plan ? String(r.plan) : null,
       cost: numOrNull(r.monthly_cost_usd),
       billingDay: r.billing_day === null ? null : num(r.billing_day),
-      ignored: r.ignored === true,
       cancelledAtMs: toMsOrNull(r.cancelled_at),
       updatedAtMs: toMsOrNull(r.updated_at),
     });
@@ -2725,18 +2662,13 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       billingDay,
       explicitMonthlyCost,
       explicitPlan,
-      ignored: sub?.ignored ?? false,
     });
     const curCycleKey = billingCycleFor(nowMs, billingDay).key;
     let currentCycle = cycles.get(curCycleKey) ?? null;
     if (!currentCycle) {
       const cycle = billingCycleFor(nowMs, billingDay);
       const plan = canonicalPlan(provider, explicitPlan) || resolvePlanTimeline(samples, null, provider);
-      const monthly = sub?.ignored
-        ? 0
-        : explicitMonthlyCost !== null
-          ? explicitMonthlyCost
-          : defaultPlanMonthlyCost(provider, plan);
+      const monthly = explicitMonthlyCost !== null ? explicitMonthlyCost : defaultPlanMonthlyCost(provider, plan);
       currentCycle = {
         cycle,
         plan,
@@ -2752,11 +2684,7 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
         ? segments.map((seg, idx) => {
             const isLatest = idx === segments.length - 1;
             const spanPlan = isLatest ? (currentCycle.plan ?? seg.plan) : seg.plan;
-            const spanCost = sub?.ignored
-              ? 0
-              : isLatest
-                ? currentCycle.monthlyCostUsd
-                : defaultPlanMonthlyCost(provider, seg.plan);
+            const spanCost = isLatest ? currentCycle.monthlyCostUsd : defaultPlanMonthlyCost(provider, seg.plan);
             return {
               startMs: seg.startMs,
               endMs: seg.endMs,
@@ -2772,7 +2700,6 @@ export async function listSubscriptions(sql: Db, nowMs = Date.now()): Promise<Ac
       source,
       plan: currentCycle.plan,
       configured: sub !== undefined,
-      ignored: sub?.ignored ?? false,
       cancelledAt: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
       endsAt: endsAtMs !== null ? new Date(endsAtMs).toISOString() : null,
       monthlyCostUsd: currentCycle.monthlyCostUsd,
@@ -2960,20 +2887,10 @@ export class SubscriptionSyncEngine {
         (select count(*) from subscriptions) as sub_n,
         (select to_char(max(cancelled_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscriptions) as sub_cancel_at,
         (select count(cancelled_at) from subscriptions) as sub_cancel_n,
-        (select string_agg(provider || ':' || source, ',' order by provider, source) filter (where ignored) from subscriptions) as sub_ignored,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_prices) as price_at,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_price_overrides) as ovr_at,
         (select count(*) from model_price_overrides) as ovr_n`;
-    return [
-      row?.sub_at,
-      row?.sub_n,
-      row?.sub_cancel_at,
-      row?.sub_cancel_n,
-      row?.sub_ignored,
-      row?.price_at,
-      row?.ovr_at,
-      row?.ovr_n,
-    ]
+    return [row?.sub_at, row?.sub_n, row?.sub_cancel_at, row?.sub_cancel_n, row?.price_at, row?.ovr_at, row?.ovr_n]
       .map((v) => String(v ?? ""))
       .join("|");
   }
@@ -2988,7 +2905,7 @@ export class SubscriptionSyncEngine {
     const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw] = await Promise.all([
       this.fetchConfigStamp(),
       this.sql<Record<string, unknown>[]>`
-        select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, ignored, cancelled_at, note, updated_at
+        select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note, updated_at
         from subscriptions`,
       this.sql<Record<string, unknown>[]>`
         select provider, source, ts, used_pct, reset_at, plan
@@ -3086,7 +3003,7 @@ export class SubscriptionSyncEngine {
       const sub = this.subs.get(key) ?? null;
       const cleanSamples = this.cleanSamplesByAccount.get(key) ?? [];
       const eventQuotaPoints = compactEventQuotaPoints(evs);
-      const { cycles, costPerWeekAt, ignored, upgradeSig, segments } = buildAccountCostFn(
+      const { cycles, costPerWeekAt, upgradeSig, segments } = buildAccountCostFn(
         provider,
         sub,
         cleanSamples,
@@ -3105,7 +3022,6 @@ export class SubscriptionSyncEngine {
         weights,
         weightsAt,
         costPerWeekAt,
-        ignored,
         samplesAlreadyCleaned: true,
         nowMs,
       });
@@ -3372,7 +3288,6 @@ export class SubscriptionSyncEngine {
         weights,
         weightsAt,
         costPerWeekAt: costFn.costPerWeekAt,
-        ignored: costFn.ignored,
         initial: initialCheckpoint,
         samplesAlreadyCleaned: true,
         nowMs,

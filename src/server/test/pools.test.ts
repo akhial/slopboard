@@ -33,7 +33,6 @@ describe("filterGlitchSamples", () => {
       billingDay: 22,
       explicitMonthlyCost: 200,
       explicitPlan: "ultra",
-      ignored: false,
     });
     const cycle = cycles.get("2026-11-22")!;
     expect(cycle.resets).toHaveLength(0);
@@ -70,7 +69,6 @@ describe("filterGlitchSamples", () => {
       {
         weights: { baselineRate: 0, tokenBaselineRate: 1e-9, multipliers: new Map() },
         costPerWeekAt: () => 200 / (30 / 7),
-        ignored: false,
       },
     );
     expect(attributed.get("e1")!.quotaWeeks).toBeCloseTo((36.4 - 35.98) / 100, 6);
@@ -116,7 +114,6 @@ describe("buildPoolStatuses", () => {
       provider: "claude",
       source,
       explicitPlan: plan,
-      ignored: false,
       samples: [
         { tsMs: now - 6 * HOUR, usedPct: used6hAgo, resetAtMs, plan },
         { tsMs: now - 1 * HOUR, usedPct: used1hAgo, resetAtMs, plan },
@@ -133,7 +130,6 @@ describe("buildPoolStatuses", () => {
       mk("m5", "max20", 70, 85, 91, resetMon),
       mk("mid", "max5", 0, 0, 0, resetSat), // 50% pool remaining
       mk("pro", "pro", 100, 100, 100, resetMon), // 0% pool remaining
-      { ...mk("ignored", "max20", 0, 0, 0, resetMon), ignored: true },
     ];
     const pools = buildPoolStatuses(inputs, now);
 
@@ -157,7 +153,6 @@ describe("buildPoolStatuses", () => {
     expect(live.get("m1")).toBeCloseTo(claude.burnPerHour!, 2);
     expect(live.get("mid")).toBeCloseTo(claude.burnPerHour! * 2, 1);
     expect(live.get("pro")).toBeCloseTo(claude.burnPerHour! * 10, 0);
-    expect(live.has("ignored")).toBe(false);
     expect(claude.nextResetAt).toBe(new Date(resetSat).toISOString());
     expect(claude.recorded.length).toBeGreaterThanOrEqual(2);
     expect(claude.recorded.length).toBeLessThanOrEqual(48);
@@ -175,7 +170,6 @@ describe("buildPoolStatuses", () => {
           provider: "antigravity",
           source: "ag-1",
           explicitPlan: "ultra",
-          ignored: false,
           samples: [
             { tsMs: now - 1 * HOUR, usedPct: 36.0, resetAtMs: resetReal },
             { tsMs: now - 22 * MIN, usedPct: 36.25, resetAtMs: resetReal },
@@ -207,7 +201,6 @@ describe("buildPoolStatuses", () => {
           provider: "codex",
           source: "c1",
           explicitPlan: "pro",
-          ignored: false,
           samples: [
             { tsMs: now - 3 * HOUR, usedPct: 45, resetAtMs: reset },
             { tsMs: now - 5 * MIN, usedPct: 46, resetAtMs: reset },
@@ -217,14 +210,12 @@ describe("buildPoolStatuses", () => {
           provider: "codex",
           source: "retired",
           explicitPlan: "pro",
-          ignored: false,
           samples: [{ tsMs: now - 10 * DAY, usedPct: 10, resetAtMs: now - 3 * DAY }],
         },
         {
           provider: "claude",
           source: "cl1",
           explicitPlan: "max20",
-          ignored: false,
           samples: [{ tsMs: now - 10 * MIN, usedPct: 50, resetAtMs: reset }],
         },
       ],
@@ -256,7 +247,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "cancelling",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 15,
           cancelledAtMs: cancelledAt,
           samples: [{ tsMs: beforeExpiry - 10 * MIN, usedPct: 20, resetAtMs: dec16Reset }],
@@ -265,7 +255,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "active",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 26,
           samples: [{ tsMs: beforeExpiry - 10 * MIN, usedPct: 40, resetAtMs: dec17Reset }],
         },
@@ -296,7 +285,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "cancelling",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 15,
           cancelledAtMs: cancelledAt,
           samples: [{ tsMs: Date.parse("2026-12-14T23:00:00.000Z"), usedPct: 90, resetAtMs: dec16Reset }],
@@ -305,7 +293,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "active",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 26,
           samples: [{ tsMs: afterExpiry - 10 * MIN, usedPct: 40, resetAtMs: dec17Reset }],
         },
@@ -336,7 +323,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "expiring",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 15,
           cancelledAtMs: cancelledAt,
           samples: [
@@ -348,7 +334,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "active",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 26,
           samples: [
             { tsMs: now - 1 * HOUR, usedPct: 10, resetAtMs: dec17Reset, plan: "max20" },
@@ -376,7 +361,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "expiring-idle",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 15,
           cancelledAtMs: cancelledAt,
           samples: [
@@ -388,7 +372,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "active-30m-later",
           explicitPlan: "max20",
-          ignored: false,
           billingDay: 26,
           samples: [
             { tsMs: now - 1 * HOUR, usedPct: 10, resetAtMs: dec15Plus30m, plan: "max20" },
@@ -416,7 +399,6 @@ describe("buildPoolStatuses", () => {
         source: "codex-promax",
         explicitPlan: "pro", // stale pre-upgrade explicit plan from Nov 26
         subUpdatedAtMs: Date.parse("2026-11-26T19:47:14.000Z"),
-        ignored: false,
         samples: [
           { tsMs: Date.parse("2026-12-18T10:00:00.000Z"), usedPct: 80, resetAtMs: proReset, plan: "pro" },
           { tsMs: Date.parse("2026-12-19T06:51:52.000Z"), usedPct: 100, resetAtMs: proReset, plan: "pro" },
@@ -452,7 +434,6 @@ describe("buildPoolStatuses", () => {
           provider: "codex",
           source: "codex-plus",
           explicitPlan: "plus",
-          ignored: false,
           samples: [{ tsMs: now - 5 * MIN, usedPct: 20, resetAtMs: promaxReset, plan: "plus" }],
         },
       ],

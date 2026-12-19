@@ -45,7 +45,6 @@ import {
   listSubscriptions,
   recomputeSubscriptionCosts,
   setSubscriptionCancelled,
-  setSubscriptionIgnored,
   subscriptionEndsAtMs,
   syncQuotaHistory,
   syncSubscriptionEndDatesToProxy,
@@ -76,10 +75,6 @@ const USAGE = `slopboard admin
                              5-reset (~$40/reset) cycles within your target active count.
   subscriptions set <provider> <account> --cost <usd> [--billing-day <1-31>] [--plan <plan>] [--note <text>]
                              Set monthly cost and billing day for an account, then recompute.
-  subscriptions ignore <provider> <account>
-                             Exclude an account from real spend ($0) and recompute.
-  subscriptions unignore <provider> <account>
-                             Include an ignored account in real spend again and recompute.
   subscriptions cancel <provider> <account> [--at <iso-timestamp>]
                              Record cancellation time (default: now); expires at cycle end.
   subscriptions uncancel <provider> <account>
@@ -539,7 +534,6 @@ async function run(argv: string[]): Promise<number> {
         const rows = await listSubscriptions(sql, nowMs);
         const fmtMoney = (v: number | null) => (v === null ? "-" : `$${v.toFixed(2)}`);
         const fmtStatus = (r: (typeof rows)[number]) => {
-          if (r.ignored) return "ignored";
           if (r.endsAt !== null) {
             const endDate = r.endsAt.slice(0, 10);
             return nowMs >= Date.parse(r.endsAt) ? `expired ${endDate}` : `cancels ${endDate}`;
@@ -649,7 +643,6 @@ async function run(argv: string[]): Promise<number> {
           billingDay,
           plan: planRaw,
           note: options.get("--note"),
-          ignored: false,
         });
         const res = await recomputeSubscriptionCosts(sql);
         const costLabel =
@@ -660,21 +653,6 @@ async function run(argv: string[]): Promise<number> {
             `. Recomputed ${res.eventsUpdated} event(s).`,
         );
         await maybeSyncEndDatesToProxy([{ provider: sub.provider, source: sub.source }]);
-        return 0;
-      }
-      case "subscriptions ignore": {
-        needArgs(args, 2, "subscriptions ignore <provider> <account>");
-        const sub = await setSubscriptionIgnored(sql, args[0]!, args[1]!, true);
-        const res = await recomputeSubscriptionCosts(sql);
-        out(`Ignored ${sub.provider} ${sub.source} ($0 spend). Recomputed ${res.eventsUpdated} event(s).`);
-        return 0;
-      }
-      case "subscriptions unignore": {
-        needArgs(args, 2, "subscriptions unignore <provider> <account>");
-        const sub = await setSubscriptionIgnored(sql, args[0]!, args[1]!, false);
-        const res = await recomputeSubscriptionCosts(sql);
-        const label = sub.monthly_cost_usd !== null ? `$${sub.monthly_cost_usd.toFixed(2)}/mo` : "auto plan default";
-        out(`Included ${sub.provider} ${sub.source} (${label}). Recomputed ${res.eventsUpdated} event(s).`);
         return 0;
       }
       case "subscriptions cancel": {

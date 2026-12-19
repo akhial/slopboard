@@ -338,7 +338,7 @@ export async function buildBoard(
               (b.today - make_interval(days => 2 * $2::int + 1)) at time zone $1 as prev_since,
               (select coalesce(string_agg(key_hash || ':' || person_id, ',' order by key_hash), '') from api_keys) as keys_sig,
               (select max(ts) from events) as last_event_at,
-              (exists (select 1 from subscriptions where not ignored and monthly_cost_usd is not null)
+              (exists (select 1 from subscriptions where monthly_cost_usd is not null)
                or exists (select 1 from events_bucket_rollup where has_sub_cost)) as has_sub
        from (select date_trunc('day', now() at time zone $1) as today) b`,
       [tz, days],
@@ -858,7 +858,7 @@ export async function buildBoard(
     ),
     query(
       sql,
-      `select lower(provider) as provider, source, plan, ignored, billing_day, cancelled_at, updated_at
+      `select lower(provider) as provider, source, plan, billing_day, cancelled_at, updated_at
        from subscriptions ${whereP(1)}`,
       withP([]),
     ),
@@ -1189,7 +1189,6 @@ export async function buildBoard(
     string,
     {
       plan: string | null;
-      ignored: boolean;
       billingDay: number | null;
       cancelledAtMs: number | null;
       updatedAtMs: number | null;
@@ -1202,7 +1201,6 @@ export async function buildBoard(
     const updatedDate = date(r.updated_at);
     poolSubs.set(`${provider}\0${source}`, {
       plan: r.plan ? String(r.plan) : null,
-      ignored: r.ignored === true,
       billingDay: r.billing_day === null || r.billing_day === undefined ? null : num(r.billing_day),
       cancelledAtMs: cancelledDate ? cancelledDate.getTime() : null,
       updatedAtMs: updatedDate ? updatedDate.getTime() : null,
@@ -1220,7 +1218,6 @@ export async function buildBoard(
         provider,
         source,
         explicitPlan: sub?.plan ?? null,
-        ignored: sub?.ignored ?? false,
         billingDay: sub?.billingDay ?? null,
         cancelledAtMs: sub?.cancelledAtMs ?? null,
         subUpdatedAtMs: sub?.updatedAtMs ?? null,
