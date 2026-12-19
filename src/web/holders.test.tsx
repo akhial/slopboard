@@ -149,25 +149,33 @@ test("over-allocation shows a billing alert, tab indicator, and prorated monthly
       monthlyBilling: [
         {
           month: "2026-12",
+          nextInvoiceDate: "2027-01-01",
           days: 31,
           overAllocatedDays: 2,
           totalProratedCostUsd: 1387.1,
+          totalNextInvoiceUsd: 1287.1,
           holders: [
             {
               holderId: "memo",
               holderName: "Memo",
               isRemainder: false,
               avgTotalSeats: 3.9355,
+              startCostUsd: 800,
               proratedCostUsd: 787.1,
               endCostUsd: 800,
-              deltaUsd: -12.9,
+              adjustmentUsd: -12.9,
+              nextInvoiceUsd: 787.1,
               providers: [
                 {
                   provider: "claude",
+                  startSeats: 4,
                   avgSeats: 3.9355,
                   endSeats: 4,
+                  startCostUsd: 800,
                   proratedCostUsd: 787.1,
                   endCostUsd: 800,
+                  adjustmentUsd: -12.9,
+                  nextInvoiceUsd: 787.1,
                   segments: [
                     { startDate: "2026-12-01", endDate: "2026-12-17", days: 17, seats: 4 },
                     { startDate: "2026-12-18", endDate: "2026-12-19", days: 2, seats: 3 },
@@ -189,6 +197,7 @@ test("over-allocation shows a billing alert, tab indicator, and prorated monthly
   expect(adminHtml).toContain("$6.45/day");
   expect(adminHtml).toContain("Adjust seats");
   expect(adminHtml).toContain("Monthly billing");
+  expect(adminHtml).toContain("Bill 1 Jan");
   expect(adminHtml).toContain("2 days over-allocated");
   expect(adminHtml).toContain("$787.10");
   expect(adminHtml).toContain("−$12.90");

@@ -342,10 +342,21 @@
 }
 .holder-billing-row {
   display: grid;
-  grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr) auto;
+  grid-template-columns: minmax(9.5rem, 1fr) minmax(0, 1.85fr) minmax(6.5rem, auto) minmax(6.5rem, auto);
   align-items: center;
   gap: 0.55rem 1.25rem;
   padding: 0.85rem var(--pad);
+}
+.holder-billing-cols {
+  border-top: 1px solid var(--line);
+  padding-block: 0.48rem;
+  font-size: 0.78rem;
+  font-weight: 620;
+  color: var(--muted);
+}
+.holder-billing-cols > :nth-child(3),
+.holder-billing-cols > :nth-child(4) {
+  text-align: right;
 }
 .holder-billing-name {
   display: grid;
@@ -374,6 +385,7 @@
   color: var(--fg);
   font-weight: 600;
 }
+.holder-billing-prorated,
 .holder-billing-amount {
   display: flex;
   flex-direction: column;
@@ -382,10 +394,23 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.holder-billing-prorated > span {
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
 .holder-billing-amount strong {
   color: var(--fg);
-  font-size: 0.98rem;
-  font-weight: 690;
+  font-size: 1rem;
+  font-weight: 710;
+}
+.holder-billing-amount strong[data-credit] {
+  color: var(--green);
+}
+.holder-credit-label {
+  font-size: 0.72rem;
+  font-weight: 640;
+  color: var(--green);
 }
 .holder-delta {
   font-size: 0.76rem;
@@ -665,8 +690,11 @@
     grid-column: 2 / -1;
   }
   .holder-billing-row {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 0.45rem 0.75rem;
+  }
+  .holder-billing-cols > :nth-child(2) {
+    display: none;
   }
   .holder-billing-periods {
     grid-column: 1 / -1;

@@ -1693,12 +1693,17 @@ export function mockBoard(
   const mPad = (n: number) => String(n).padStart(2, "0");
   const monthStart = `${currentMonth}-01`;
   const monthEnd = `${currentMonth}-${mPad(monthDays)}`;
+  const nextInvoiceYear = currentMonthNum === 12 ? currentYear + 1 : currentYear;
+  const nextInvoiceMonth = currentMonthNum === 12 ? 1 : currentMonthNum + 1;
+  const nextInvoiceDate = `${nextInvoiceYear}-${mPad(nextInvoiceMonth)}-01`;
   const mockMonthlyBilling = [
     {
       month: currentMonth,
+      nextInvoiceDate,
       days: monthDays,
       overAllocatedDays: 0,
       totalProratedCostUsd: mockHoldersList.reduce((s, h) => s + h.monthlyCostUsd, 0),
+      totalNextInvoiceUsd: mockHoldersList.reduce((s, h) => s + h.monthlyCostUsd, 0),
       holders: mockHoldersList
         .filter((h) => h.monthlyCostUsd > 0)
         .map((h) => ({
@@ -1706,15 +1711,21 @@ export function mockBoard(
           holderName: h.name,
           isRemainder: h.isRemainder,
           avgTotalSeats: h.totalSeats,
+          startCostUsd: h.monthlyCostUsd,
           proratedCostUsd: h.monthlyCostUsd,
           endCostUsd: h.monthlyCostUsd,
-          deltaUsd: 0,
+          adjustmentUsd: 0,
+          nextInvoiceUsd: h.monthlyCostUsd,
           providers: h.providers.map((p) => ({
             provider: p.provider,
+            startSeats: p.seats,
             avgSeats: p.seats,
             endSeats: p.seats,
+            startCostUsd: p.monthlyCostUsd,
             proratedCostUsd: p.monthlyCostUsd,
             endCostUsd: p.monthlyCostUsd,
+            adjustmentUsd: 0,
+            nextInvoiceUsd: p.monthlyCostUsd,
             segments: [{ startDate: monthStart, endDate: monthEnd, days: monthDays, seats: p.seats }],
           })),
         })),

@@ -240,15 +240,18 @@ describe("holders engine", () => {
     });
 
     expect(billing.days).toBe(31);
+    expect(billing.nextInvoiceDate).toBe("2027-01-01");
     // Dec 20-31: active=6, fixed=7 -> 12 over-allocated days.
     expect(billing.overAllocatedDays).toBe(12);
 
     const memo = billing.holders.find((h) => h.holderId === "memo")!;
-    // 29 days @ 4 + 2 days @ 3 = 122 / 31 -> $787.10 (-$12.90 vs $800/mo)
+    // 29 days @ 4 + 2 days @ 3 = 122 / 31 -> $787.10 (-$12.90 vs $800 billed on Dec 1 -> $787.10 next invoice)
     expect(memo.avgTotalSeats).toBeCloseTo(122 / 31, 4);
+    expect(memo.startCostUsd).toBe(800);
     expect(memo.proratedCostUsd).toBe(787.1);
     expect(memo.endCostUsd).toBe(800);
-    expect(memo.deltaUsd).toBe(-12.9);
+    expect(memo.adjustmentUsd).toBe(-12.9);
+    expect(memo.nextInvoiceUsd).toBe(787.1);
     expect(memo.providers[0]!.segments).toEqual([
       { startDate: "2026-12-01", endDate: "2026-12-17", days: 17, seats: 4 },
       { startDate: "2026-12-18", endDate: "2026-12-19", days: 2, seats: 3 },
@@ -258,11 +261,54 @@ describe("holders engine", () => {
     // Wizuit (remainder): 1 seat Dec 1-17 (8-7) + 1 seat Dec 18-19 (7-6) = 19 days @ 1, then 0 Dec 20-31.
     const wizuit = billing.holders.find((h) => h.holderId === "wizuit")!;
     expect(wizuit.avgTotalSeats).toBeCloseTo(19 / 31, 4);
+    expect(wizuit.startCostUsd).toBe(200);
     expect(wizuit.proratedCostUsd).toBe(122.58);
     expect(wizuit.endCostUsd).toBe(0);
+    expect(wizuit.adjustmentUsd).toBe(-77.42);
+    expect(wizuit.nextInvoiceUsd).toBe(-77.42);
     expect(wizuit.providers[0]!.segments).toEqual([
       { startDate: "2026-12-01", endDate: "2026-12-19", days: 19, seats: 1 },
     ]);
+
+    // Permanent mid-month drop & upgrade in Feb (28 days): advance-billing carry-over settles exactly.
+    const febSupply = summarizePoolSupply(
+      [
+        makeSub("claude", "c1", "max20", 200),
+        makeSub("claude", "c2", "max20", 200),
+        makeSub("claude", "c3", "max20", 200),
+      ],
+      Date.parse("2027-02-15T12:00:00Z"),
+    );
+    const febBilling = computeHolderMonthlyBilling({
+      holders: HOLDERS,
+      allocations: [
+        // Memo: $400 on Feb 1 -> drops to $200 on Feb 15 -> prorated $300, adj -$100, Mar 1 bill = $200 - $100 = $100
+        { holderId: "memo", provider: "claude", effectiveFrom: "2027-02-01", seats: 2, note: null },
+        { holderId: "memo", provider: "claude", effectiveFrom: "2027-02-15", seats: 1, note: null },
+        // Speed Transfer: $200 on Feb 1 -> upgrades to $400 on Feb 15 -> prorated $300, adj +$100, Mar 1 bill = $400 + $100 = $500
+        { holderId: "speed-transfer", provider: "claude", effectiveFrom: "2027-02-01", seats: 1, note: null },
+        { holderId: "speed-transfer", provider: "claude", effectiveFrom: "2027-02-15", seats: 2, note: null },
+      ],
+      supplyByProvider: febSupply,
+      month: "2027-02",
+    });
+    expect(febBilling.nextInvoiceDate).toBe("2027-03-01");
+    const febMemo = febBilling.holders.find((h) => h.holderId === "memo")!;
+    expect(febMemo).toMatchObject({
+      startCostUsd: 400,
+      proratedCostUsd: 300,
+      endCostUsd: 200,
+      adjustmentUsd: -100,
+      nextInvoiceUsd: 100,
+    });
+    const febSpeed = febBilling.holders.find((h) => h.holderId === "speed-transfer")!;
+    expect(febSpeed).toMatchObject({
+      startCostUsd: 200,
+      proratedCostUsd: 300,
+      endCostUsd: 400,
+      adjustmentUsd: 100,
+      nextInvoiceUsd: 500,
+    });
 
     // Checking overview on Dec 22 identifies Dec 20 as the first contiguous over-allocated day.
     const dec22Overview = computeHolderOverview({

@@ -487,10 +487,15 @@ export function computeHolderMonthlyBilling(input: {
 }): HolderMonthlyBilling {
   const { year, monthNum, days } = monthRange(input.month);
   const pad = (n: number) => String(n).padStart(2, "0");
+  const nextMonthYear = monthNum === 12 ? year + 1 : year;
+  const nextMonthNum = monthNum === 12 ? 1 : monthNum + 1;
+  const nextInvoiceDate = `${nextMonthYear}-${pad(nextMonthNum)}-01`;
   const fallbackSupply = input.supplyByProvider ?? new Map<string, ProviderSupply>();
 
   const seatSum = new Map<string, number>();
   const costDaySum = new Map<string, number>();
+  const startSeatsMap = new Map<string, number>();
+  const startCostMap = new Map<string, number>();
   const endSeatsMap = new Map<string, number>();
   const endCostMap = new Map<string, number>();
   const segmentsMap = new Map<string, HolderSeatSegment[]>();
@@ -522,6 +527,10 @@ export function computeHolderMonthlyBilling(input: {
         const key = `${h.id}\0${p.provider}`;
         seatSum.set(key, (seatSum.get(key) ?? 0) + p.seats);
         costDaySum.set(key, (costDaySum.get(key) ?? 0) + p.monthlyCostUsd);
+        if (d === 1) {
+          startSeatsMap.set(key, p.seats);
+          startCostMap.set(key, p.monthlyCostUsd);
+        }
         if (d === days) {
           endSeatsMap.set(key, p.seats);
           endCostMap.set(key, p.monthlyCostUsd);
@@ -542,45 +551,61 @@ export function computeHolderMonthlyBilling(input: {
 
   const providers = [...providersSeen].sort(compareProviders);
   let totalProratedCostUsd = 0;
+  let totalNextInvoiceUsd = 0;
   const holderEntries: HolderMonthlyBillingEntry[] = [];
 
   for (const h of input.holders) {
     const providerEntries: HolderProviderBilling[] = [];
     for (const provider of providers) {
       const key = `${h.id}\0${provider}`;
+      const startSeats = round4(startSeatsMap.get(key) ?? 0);
       const avgSeats = round4((seatSum.get(key) ?? 0) / days);
       const endSeats = round4(endSeatsMap.get(key) ?? 0);
-      if (avgSeats <= EPSILON && endSeats <= EPSILON) continue;
+      if (startSeats <= EPSILON && avgSeats <= EPSILON && endSeats <= EPSILON) continue;
+      const startCostUsd = round2(startCostMap.get(key) ?? 0);
       const proratedCostUsd = round2((costDaySum.get(key) ?? 0) / days);
       const endCostUsd = round2(endCostMap.get(key) ?? 0);
+      const adjustmentUsd = round2(proratedCostUsd - startCostUsd);
+      const nextInvoiceUsd = round2(endCostUsd + adjustmentUsd);
       providerEntries.push({
         provider,
+        startSeats,
         avgSeats,
         endSeats,
+        startCostUsd,
         proratedCostUsd,
         endCostUsd,
+        adjustmentUsd,
+        nextInvoiceUsd,
         segments: segmentsMap.get(key) ?? [],
       });
     }
     const avgTotalSeats = round4(providerEntries.reduce((sum, p) => sum + p.avgSeats, 0));
+    const startCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.startCostUsd, 0));
     const proratedCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.proratedCostUsd, 0));
     const endCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.endCostUsd, 0));
-    if (avgTotalSeats <= EPSILON && endCostUsd <= EPSILON) continue;
+    if (avgTotalSeats <= EPSILON && startCostUsd <= EPSILON && endCostUsd <= EPSILON) continue;
+    const adjustmentUsd = round2(proratedCostUsd - startCostUsd);
+    const nextInvoiceUsd = round2(endCostUsd + adjustmentUsd);
     totalProratedCostUsd += proratedCostUsd;
+    totalNextInvoiceUsd += nextInvoiceUsd;
     holderEntries.push({
       holderId: h.id,
       holderName: h.name,
       isRemainder: h.isRemainder,
       avgTotalSeats,
+      startCostUsd,
       proratedCostUsd,
       endCostUsd,
-      deltaUsd: round2(proratedCostUsd - endCostUsd),
+      adjustmentUsd,
+      nextInvoiceUsd,
       providers: providerEntries,
     });
   }
 
   holderEntries.sort(
     (a, b) =>
+      b.nextInvoiceUsd - a.nextInvoiceUsd ||
       b.proratedCostUsd - a.proratedCostUsd ||
       Number(a.isRemainder) - Number(b.isRemainder) ||
       a.holderName.localeCompare(b.holderName),
@@ -588,9 +613,11 @@ export function computeHolderMonthlyBilling(input: {
 
   return {
     month: input.month.trim(),
+    nextInvoiceDate,
     days,
     overAllocatedDays,
     totalProratedCostUsd: round2(totalProratedCostUsd),
+    totalNextInvoiceUsd: round2(totalNextInvoiceUsd),
     holders: holderEntries,
   };
 }

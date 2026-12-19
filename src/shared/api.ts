@@ -391,14 +391,22 @@ export interface HolderSeatSegment {
 /** Prorated monthly billing breakdown for one holder on one provider. */
 export interface HolderProviderBilling {
   provider: string;
+  /** Seats held on the 1st of the month (pre-billed advance basis). */
+  startSeats: number;
   /** Day-weighted average seats across the calendar month. */
   avgSeats: number;
-  /** Seats at the end of the month. */
+  /** Seats at the end of the month (next month's advance basis). */
   endSeats: number;
+  /** Full-month rate pre-billed on the 1st of this month. */
+  startCostUsd: number;
   /** Prorated monthly USD bill for the calendar month. */
   proratedCostUsd: number;
-  /** Full-month run-rate USD at end-of-month seats. */
+  /** Full-month run-rate USD at end-of-month seats (next month's advance). */
   endCostUsd: number;
+  /** Advance-billing carry-over (`proratedCostUsd - startCostUsd`; negative = credit, positive = catch-up). */
+  adjustmentUsd: number;
+  /** Amount to bill on the 1st of the next month (`endCostUsd + adjustmentUsd`). */
+  nextInvoiceUsd: number;
   /** Continuous positive-seat periods within the month. */
   segments: HolderSeatSegment[];
 }
@@ -410,12 +418,16 @@ export interface HolderMonthlyBillingEntry {
   isRemainder: boolean;
   /** Sum of day-weighted average seats across included providers. */
   avgTotalSeats: number;
+  /** Total pre-billed on the 1st of this month across included providers. */
+  startCostUsd: number;
   /** Total prorated USD bill for the calendar month. */
   proratedCostUsd: number;
-  /** Full-month run-rate USD at end-of-month seats. */
+  /** Full-month run-rate USD at end-of-month seats (next month's advance). */
   endCostUsd: number;
-  /** Adjustment vs end-of-month run-rate (`proratedCostUsd - endCostUsd`; negative = discount). */
-  deltaUsd: number;
+  /** Advance-billing carry-over (`proratedCostUsd - startCostUsd`; negative = credit, positive = catch-up). */
+  adjustmentUsd: number;
+  /** Exact amount to bill on the 1st of the next month (`endCostUsd + adjustmentUsd`). */
+  nextInvoiceUsd: number;
   /** Per-provider prorated breakdown (canonical provider order). */
   providers: HolderProviderBilling[];
 }
@@ -424,13 +436,17 @@ export interface HolderMonthlyBillingEntry {
 export interface HolderMonthlyBilling {
   /** Calendar month ("YYYY-MM"). */
   month: string;
+  /** ISO date ("YYYY-MM-01") of the next invoice date (1st of the following month). */
+  nextInvoiceDate: string;
   /** Calendar days in this month (28..31). */
   days: number;
   /** Calendar days in this month where any provider pool was over-allocated (fixed > active). */
   overAllocatedDays: number;
   /** Total prorated monthly USD across all holders. */
   totalProratedCostUsd: number;
-  /** Per-holder prorated bills, sorted by proratedCostUsd desc. */
+  /** Total USD to bill on `nextInvoiceDate` across all holders. */
+  totalNextInvoiceUsd: number;
+  /** Per-holder prorated bills, sorted by nextInvoiceUsd desc then proratedCostUsd desc. */
   holders: HolderMonthlyBillingEntry[];
 }
 

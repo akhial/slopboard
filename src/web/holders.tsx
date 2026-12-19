@@ -30,6 +30,10 @@ function round2(value: number) {
   return Math.round(value * 100) / 100;
 }
 
+function signedDollars(value: number) {
+  return value < 0 ? `−${dollars(Math.abs(value))}` : dollars(value);
+}
+
 function segmentRange(segment: HolderSeatSegment) {
   const startDay = Number(segment.startDate.slice(8, 10));
   const endDay = Number(segment.endDate.slice(8, 10));
@@ -414,6 +418,8 @@ function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
   const [selectedMonth, setSelectedMonth] = useState(months[0]?.month ?? "");
   const billing = months.find((m) => m.month === selectedMonth) ?? months[0];
   if (!billing?.holders.length) return null;
+  const invoiceLabel = dayLabel(billing.nextInvoiceDate, false);
+  const monthStartLabel = dayLabel(`${billing.month}-01`, false);
 
   return (
     <section className="holder-billing" aria-label="Monthly prorated billing">
@@ -424,7 +430,7 @@ function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
             Monthly billing
           </h3>
           <small>
-            Prorated across {billing.days} days
+            Prorated across {billing.days} days · Next invoice {invoiceLabel}
             {billing.overAllocatedDays > 0 && (
               <span className="holder-over-pill">
                 {billing.overAllocatedDays} {billing.overAllocatedDays === 1 ? "day" : "days"} over-allocated
@@ -452,15 +458,26 @@ function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
           ) : (
             <span className="holder-month-label">{monthLabel(billing.month)}</span>
           )}
-          <strong title="Total prorated monthly billing">{dollars(billing.totalProratedCostUsd)}</strong>
+          <strong title={`Total to bill on ${invoiceLabel} (advance + prorated adjustments)`}>
+            {signedDollars(billing.totalNextInvoiceUsd)}
+          </strong>
         </div>
+      </div>
+      <div className="holder-billing-row holder-billing-cols" aria-hidden="true">
+        <span>Holder</span>
+        <span>Periods</span>
+        <span>Month prorated</span>
+        <span>Bill {invoiceLabel}</span>
       </div>
       <ul className="holder-billing-rows">
         {billing.holders.map((entry) => {
-          const hasDelta = Math.abs(entry.deltaUsd) >= 0.01;
-          const sign = entry.deltaUsd < 0 ? "down" : "up";
-          const deltaLabel =
-            entry.deltaUsd < 0 ? `−${dollars(Math.abs(entry.deltaUsd))}` : `+${dollars(entry.deltaUsd)}`;
+          const hasAdjustment = Math.abs(entry.adjustmentUsd) >= 0.01;
+          const sign = entry.adjustmentUsd < 0 ? "down" : "up";
+          const adjustmentLabel =
+            entry.adjustmentUsd < 0 ? `−${dollars(Math.abs(entry.adjustmentUsd))}` : `+${dollars(entry.adjustmentUsd)}`;
+          const invoiceTitle = hasAdjustment
+            ? `${dollars(entry.endCostUsd)} (${invoiceLabel} advance) ${entry.adjustmentUsd < 0 ? "−" : "+"} ${dollars(Math.abs(entry.adjustmentUsd))} (${monthLabel(billing.month)} adj.) = ${signedDollars(entry.nextInvoiceUsd)}`
+            : `${dollars(entry.endCostUsd)} (${invoiceLabel} advance)`;
           return (
             <li key={entry.holderId} className="holder-billing-row">
               <span className="holder-billing-name">
@@ -478,7 +495,7 @@ function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
                       key={p.provider}
                       className="holder-period"
                       data-provider={p.provider}
-                      title={`${providerLabel(p.provider)}: ${dollars(p.proratedCostUsd)} prorated (${seatLabel(round2(p.avgSeats))} avg)`}
+                      title={`${providerLabel(p.provider)}: ${dollars(p.proratedCostUsd)} prorated · ${signedDollars(p.nextInvoiceUsd)} on ${invoiceLabel}`}
                     >
                       <span className="holder-key">{providerLabel(p.provider)}</span>
                       {fullMonth ? (
@@ -490,17 +507,23 @@ function MonthlyBilling({ months }: { months: HolderMonthlyBilling[] }) {
                   );
                 })}
               </div>
-              <span className="holder-billing-amount">
-                <strong>{dollars(entry.proratedCostUsd)}</strong>
-                {hasDelta && (
+              <span className="holder-billing-prorated">
+                <span>{dollars(entry.proratedCostUsd)}</span>
+                {hasAdjustment && (
                   <small
                     className="holder-delta"
                     data-sign={sign}
-                    title={`Prorated adjustment vs ${dollars(entry.endCostUsd)}/mo end-of-month rate`}
+                    title={`${adjustmentLabel} vs ${dollars(entry.startCostUsd)} pre-billed on ${monthStartLabel}`}
                   >
-                    {deltaLabel}
+                    {adjustmentLabel}
                   </small>
                 )}
+              </span>
+              <span className="holder-billing-amount" title={invoiceTitle}>
+                <strong data-credit={entry.nextInvoiceUsd < 0 || undefined}>
+                  {signedDollars(entry.nextInvoiceUsd)}
+                </strong>
+                {entry.nextInvoiceUsd < 0 && <small className="holder-credit-label">credit</small>}
               </span>
             </li>
           );
