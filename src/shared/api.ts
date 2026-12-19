@@ -74,9 +74,13 @@ export interface PersonRow {
 
 export type CodexSpeed = "standard" | "fast" | "ultrafast" | "flex" | "auto" | "other" | "unknown";
 
-/** Successful Codex turns only. Sum timings and sample counts before computing a mean. */
+/** Successful Codex turns grouped by the combination of tiers on each turn. */
 export interface SpeedUsage {
+  /** Resolved speed, including fallbacks when Codex didn't report a tier. */
   speed: CodexSpeed;
+  requested: CodexSpeed;
+  forwarded: CodexSpeed;
+  reported: CodexSpeed;
   requests: number;
   tokens: number;
   confirmed: number;

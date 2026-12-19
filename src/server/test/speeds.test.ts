@@ -87,6 +87,7 @@ describe("Codex service tiers", () => {
         await db.sql`insert into events ${db.sql(legacy)}`;
         await db.sql`delete from events_dirty_bucket_log`;
         await db.sql.unsafe(await Bun.file(`${dir}/013_codex_speed.sql`).text());
+        await db.sql.unsafe(await Bun.file(`${dir}/014_codex_tiers.sql`).text());
         const rows = await db.sql<
           { speed: string | null }[]
         >`select speed, service_tier, effective_service_tier, response_service_tier, upstream_service_tier from events_v order by event_id`;
@@ -99,8 +100,77 @@ describe("Codex service tiers", () => {
         });
         const board = await buildBoard(db.sql, "UTC", "all", 0);
         const stats = board.models[0]!.codexSpeeds;
-        expect(stats.find((s) => s.speed === "fast")).toMatchObject({ requests: 4, tokens: 40, confirmed: 1 });
-        expect(stats.find((s) => s.speed === "unknown")).toMatchObject({ requests: 2, tokens: 20, confirmed: 0 });
+        expect(stats.filter((s) => s.speed === "fast").reduce((sum, s) => sum + s.requests, 0)).toBe(4);
+        expect(stats.filter((s) => s.speed === "unknown").reduce((sum, s) => sum + s.requests, 0)).toBe(2);
+        expect(stats.find((s) => s.requested === "ultrafast")).toMatchObject({
+          forwarded: "fast",
+          reported: "standard",
+          speed: "standard",
+          tokens: 10,
+          confirmed: 1,
+        });
+      } finally {
+        await db.close();
+      }
+    },
+    SETUP_TIMEOUT,
+  );
+
+  test(
+    "refreshes clean historical buckets when Fast and Auto both received Standard",
+    async () => {
+      const dir = `${import.meta.dir}/../migrations`;
+      const db = await createTestDb("tier_upgrade", async (sql) => {
+        for (const file of (await readdir(dir)).sort()) {
+          if (file.endsWith(".sql") && file < "014") await sql.unsafe(await Bun.file(`${dir}/${file}`).text());
+        }
+      });
+      try {
+        const at = new Date(Date.now() - 3600000);
+        const events = ["priority", "auto"].map(
+          (serviceTier) =>
+            normalizeRecord(
+              usageRecord({
+                kind: "codex",
+                model: "astra",
+                apiKey: "alice",
+                at,
+                requestId: "persistent",
+                serviceTier,
+                effectiveServiceTier: serviceTier === "priority" ? serviceTier : undefined,
+                responseServiceTier: "default",
+                ttftMs: serviceTier === "priority" ? 200 : 700,
+              }),
+            )!,
+        );
+        await insertEvents(db.sql, events);
+        await db.sql`delete from events_dirty_bucket_log`;
+        await db.sql`insert into events_bucket_rollup (
+          bucket_utc, key_hash, provider, model, requested_model, speed,
+          is_subagent, has_unclassified, has_sub_cost, has_quota,
+          total_events, ok_events, rate_limits, input_tokens, cache_read_tokens, cache_write_tokens,
+          cache_write_1h_tokens, output_tokens, reasoning_tokens, unclassified_tokens, total_tokens,
+          ttft_sum_ms, ttft_count, max_prompt_tokens, first_ts, last_ts
+        ) select events_rollup_bucket_utc(ts), key_hash, provider, model, requested_model, speed,
+          false, false, false, false, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 900, 2, 0, ts, ts
+          from events limit 1`;
+        await db.sql.unsafe(await Bun.file(`${dir}/014_codex_tiers.sql`).text());
+        const board = await buildBoard(db.sql, "UTC", "all", 0);
+        const stats = board.models[0]!.codexSpeeds;
+        expect(stats).toHaveLength(2);
+        expect(stats.find((s) => s.requested === "fast")).toMatchObject({
+          forwarded: "fast",
+          reported: "standard",
+          speed: "standard",
+          requests: 1,
+          firstTokenMs: 200,
+        });
+        expect(stats.find((s) => s.requested === "auto")).toMatchObject({
+          forwarded: "unknown",
+          reported: "standard",
+          requests: 1,
+          firstTokenMs: 700,
+        });
       } finally {
         await db.close();
       }
@@ -155,16 +225,26 @@ describe("Codex service tiers", () => {
           assertBoard(board);
           expect(board.costMode).toBe(mode);
           const stats = board.models[0]!.codexSpeeds;
-          expect(stats).toHaveLength(3);
-          expect(stats.find((s) => s.speed === "fast")).toEqual({
+          expect(stats).toHaveLength(5);
+          expect(stats.find((s) => s.reported === "fast")).toEqual({
             speed: "fast",
-            requests: 2,
-            tokens: 200,
+            requested: "fast",
+            forwarded: "unknown",
+            reported: "fast",
+            requests: 1,
+            tokens: 100,
             confirmed: 1,
             timedRequests: 1,
             firstTokenMs: 500,
           });
-          expect(stats.find((s) => s.speed === "ultrafast")?.requests).toBe(2);
+          expect(stats.find((s) => s.speed === "fast" && s.reported === "unknown")).toMatchObject({
+            requested: "fast",
+            requests: 1,
+            tokens: 100,
+            confirmed: 0,
+            timedRequests: 0,
+          });
+          expect(stats.filter((s) => s.reported === "ultrafast")).toHaveLength(2);
           expect(board.recent[0]?.codex).toEqual({
             speed: "standard",
             requested: "ultrafast",
@@ -177,7 +257,9 @@ describe("Codex service tiers", () => {
           assertPersonDetail(person);
           expect(person.recent[0]?.codex).toEqual(board.recent[0]?.codex);
           expect(person.models[0]?.codexSpeeds.find((s) => s.speed === "ultrafast")?.requests).toBe(1);
-          expect(person.models[0]?.codexSpeeds.find((s) => s.speed === "fast")?.requests).toBe(3);
+          expect(
+            person.models[0]!.codexSpeeds.filter((s) => s.requested === "fast").reduce((sum, s) => sum + s.requests, 0),
+          ).toBe(3);
         }
         const claude = await buildBoard(db.sql, "UTC", "all", 1, ["claude"]);
         expect(claude.models[0]?.codexSpeeds).toEqual([]);

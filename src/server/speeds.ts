@@ -5,24 +5,35 @@ import { codexSpeed } from "../shared/codex.ts";
 // Use successes, not distinct traces: one Codex connection can span many turns.
 export const CODEX_SPEEDS_SQL = `
   coalesce((
-    select json_agg(t order by model, speed) from (
+    select json_agg(t order by model, speed, requested, forwarded, reported) from (
       select requested_model as model, coalesce(nullif(speed, ''), 'unknown') as speed,
+             requested_tier as requested, forwarded_tier as forwarded, reported_tier as reported,
              sum(ok_events) as requests, sum(ok_tokens) as tokens,
              sum(confirmed_events) as confirmed, sum(ttft_sum_ms) as "firstTokenMs",
              sum(ttft_count) as "timedRequests"
       from base
       where provider_lower = 'codex' and ok_events > 0
-      group by 1, 2
+      group by 1, 2, 3, 4, 5
     ) t
   ), '[]'::json)`;
 
-export type ModelSpeedUsage = SpeedUsage & { model: string };
+export type ModelSpeedUsage = Omit<SpeedUsage, "requested" | "forwarded" | "reported"> & {
+  model: string;
+  requested: string;
+  forwarded: string;
+  reported: string;
+};
 
 export function speedsByModel(rows: ModelSpeedUsage[]): Map<string, SpeedUsage[]> {
   const byModel = new Map<string, SpeedUsage[]>();
   for (const { model, ...usage } of rows) {
     const group = byModel.get(model) ?? [];
-    group.push(usage);
+    group.push({
+      ...usage,
+      requested: codexSpeed(usage.requested),
+      forwarded: codexSpeed(usage.forwarded),
+      reported: codexSpeed(usage.reported),
+    });
     byModel.set(model, group);
   }
   return byModel;

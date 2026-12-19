@@ -8,7 +8,7 @@ Expand a row for a breakdown, including columns hidden on [mobile](docs/mobile.p
 
 Use **Quick find** (⌘K or Ctrl+K) to jump to a teammate or report. **Usage**, **Spending** and **Awards** keep your date range and provider filters. You can bookmark a specific report, month or profile tab.
 
-Open **Usage → Models** or a teammate’s **Models** tab to compare Standard, Fast and Ultrafast Codex requests. The report shows each speed’s share of successful requests, token volume and average time to first token where measured. Filter by speed under **Usage → Requests**. Expand a speed badge there or in a teammate’s **Activity** to see what the client requested, what the proxy forwarded and what Codex reported.
+Open **Usage → Models** or a teammate’s **Models** tab to compare Standard, Fast and Ultrafast Codex requests. The gauge starts with **Requested**, the tier the client chose. Switch to **Forwarded** to see what the proxy sent or **Reported** to see what Codex returned. A Fast request can come back as Standard. Each view shows the share of successful requests, token volume and average time to first token where measured. Missing tiers appear as **Unknown**. Filter by requested speed or badge under **Usage → Requests**. Expand a speed badge there or in a teammate’s **Activity** to see what the client requested, what the proxy forwarded and what Codex reported.
 
 Pause the [race animation](src/web/race.mp4) in the banner or use **Compact leaderboard** to hide it and shorten the rows. Your browser remembers both settings. With reduced motion enabled, the board shows a still image and only loads the animation if you press play.
 
@@ -214,7 +214,7 @@ The columns you will reach for most often are:
 - **Codex speed** uses `service_tier` for the client’s choice, `effective_service_tier` for what the proxy forwarded, and `response_service_tier` or `upstream_service_tier` for what the provider reported. Each attempt has its own `speed`, even when several turns share a WebSocket connection.
 - **Tokens:** the token columns described below
 
-For Codex, `speed` uses the response tier first, then the upstream tier. Without either, Slopboard falls back to the proxy’s explicit speed, then the forwarded tier, then the requested tier. The UI marks these fallback values **Unconfirmed**. Both `priority` and `fast` count as Fast, `ultrafast` counts separately, and `auto` stays Auto unless a more specific tier is available. On upgrade, Slopboard recovers historical tiers from saved records. Attempts with no speed information appear as **Unknown**.
+For Codex, `speed` uses the response tier first, then the upstream tier. Without either, Slopboard falls back to the proxy’s explicit speed, then the forwarded tier, then the requested tier. Request badges mark these fallback values **Unconfirmed**. The speed report keeps the three stages separate, so a fallback never counts as a tier reported by Codex. Both `priority` and `fast` count as Fast, `ultrafast` counts separately, and `auto` stays Auto unless a more specific tier is available. On upgrade, Slopboard recovers historical tiers from saved records. Attempts with no speed information appear as **Unknown**.
 
 ### Token counting
 

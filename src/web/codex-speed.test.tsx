@@ -9,8 +9,11 @@ import { renderPage } from "./test-dom.ts";
 
 const fast: SpeedUsage = {
   speed: "fast",
+  requested: "fast",
+  forwarded: "fast",
+  reported: "fast",
   requests: 6,
-  confirmed: 5,
+  confirmed: 6,
   tokens: 300,
   firstTokenMs: 1500,
   timedRequests: 5,
@@ -18,15 +21,26 @@ const fast: SpeedUsage = {
 const astra = {
   model: "astra",
   displayName: "Astra",
-  codexSpeeds: [fast, { ...fast, speed: "standard" as const, confirmed: 6 }],
+  codexSpeeds: [
+    fast,
+    { ...fast, speed: "standard", requested: "standard", forwarded: "standard", reported: "standard" },
+  ] satisfies SpeedUsage[],
 };
 const sol = {
   model: "sol",
   displayName: "Sol",
   codexSpeeds: [
     { ...fast, requests: 2, confirmed: 2, firstTokenMs: 600, timedRequests: 1 },
-    { ...fast, speed: "ultrafast" as const, confirmed: 6, timedRequests: 0, firstTokenMs: 0 },
-  ],
+    {
+      ...fast,
+      speed: "ultrafast",
+      requested: "ultrafast",
+      forwarded: "ultrafast",
+      reported: "ultrafast",
+      timedRequests: 0,
+      firstTokenMs: 0,
+    },
+  ] satisfies SpeedUsage[],
 };
 
 async function choose(label: string, value: string) {
@@ -49,7 +63,7 @@ test("the model picker recomputes the share and averages only requests with timi
   expect(document.querySelector(".speed-dial")!.textContent).toContain("70%");
   expect(document.querySelector('[data-speed="fast"]')!.textContent).toContain("350 ms");
   expect(document.querySelector('[data-speed="ultrafast"]')!.textContent).toContain("—");
-  expect(document.querySelector(".speed-note")!.textContent).toContain("19 of 20");
+  expect(document.querySelector(".speed-note")!.textContent).toContain("20 of 20");
   await choose("Codex model", "astra");
   expect(document.querySelector(".speed-dial")!.textContent).toContain("50%");
   expect(document.querySelector('[data-speed="fast"]')!.textContent).toContain("300 ms");
@@ -60,10 +74,49 @@ test("the model picker recomputes the share and averages only requests with timi
   expect(page.calls).toEqual([]);
 });
 
+test("Fast usage stays visible when Codex reports Standard and missing reports stay unknown", async () => {
+  const model = {
+    ...astra,
+    codexSpeeds: [
+      { ...fast, speed: "standard", reported: "standard" },
+      { ...fast, speed: "standard", requested: "auto", forwarded: "unknown", reported: "standard" },
+      { ...fast, requested: "ultrafast", forwarded: "standard", speed: "standard", reported: "unknown", confirmed: 0 },
+    ] satisfies SpeedUsage[],
+  };
+  await using page = await renderPage(<CodexSpeeds models={[model]} profile />, () => null);
+  const dial = () => document.querySelector(".speed-dial")!.textContent;
+  expect(dial()).toContain("12 of 18");
+  expect(document.querySelector(".speed-note")!.textContent).toContain("Codex reported Standard for 6 of 12");
+  await page.click("Forwarded");
+  expect(dial()).toContain("6 of 18");
+  await page.click("Reported");
+  expect(dial()).toContain("0 of 18");
+  expect(document.querySelector('[data-speed="standard"]')!.textContent).toContain("12 requests");
+  expect(document.querySelector('[data-speed="unknown"]')!.textContent).toContain("6 requests");
+  expect(page.calls).toEqual([]);
+});
+
 test("no Codex traffic hides the report and missing tier data is never presented as Standard", async () => {
   expect(renderToStaticMarkup(<CodexSpeeds models={[{ ...astra, codexSpeeds: [] }]} />)).toBe("");
   await using page = await renderPage(
-    <CodexSpeeds models={[{ ...astra, codexSpeeds: [{ ...fast, speed: "unknown", confirmed: 0 }] }]} profile />,
+    <CodexSpeeds
+      models={[
+        {
+          ...astra,
+          codexSpeeds: [
+            {
+              ...fast,
+              speed: "unknown",
+              requested: "unknown",
+              forwarded: "unknown",
+              reported: "unknown",
+              confirmed: 0,
+            },
+          ],
+        },
+      ]}
+      profile
+    />,
     () => null,
     "https://example.org/people/mira?profile=models&month=2026-10",
   );
@@ -73,7 +126,7 @@ test("no Codex traffic hides the report and missing tier data is never presented
   const html = document.body.textContent;
   expect(page.calls).toEqual([]);
   expect(html).toContain("No speed reported");
-  expect(html).toContain("no usable speed information");
+  expect(html).toContain("No requested tier");
   expect(html).not.toContain("Standard");
   const badge = renderToStaticMarkup(
     <RequestSpeed codex={{ requested: "priority", effective: null, reported: null, speed: "fast" }} />,
@@ -113,6 +166,9 @@ test("recent speed badges disclose a downgrade and the speed filter works with r
   expect(stages.hidden).toBe(false);
   expect(stages.textContent).toContain("priority");
   expect(stages.textContent).toContain("default");
+  await choose("Filter by Codex speed", "requested-ultrafast");
+  expect(document.querySelectorAll("li")).toHaveLength(1);
+  expect(document.querySelector(".request-speed")!.textContent).toContain("Ultrafast requested");
   await choose("Filter by Codex speed", "fast");
   expect(document.querySelectorAll("li")).toHaveLength(1);
   expect(document.querySelector("li")!.textContent).toContain("Subagent");

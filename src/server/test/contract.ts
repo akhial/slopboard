@@ -18,6 +18,9 @@ const TOKENS = {
 const CODEX_SPEEDS = [
   {
     speed: "speed",
+    requested: "speed",
+    forwarded: "speed",
+    reported: "speed",
     requests: "int",
     tokens: "int",
     confirmed: "int",

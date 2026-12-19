@@ -477,9 +477,24 @@ function addSpeed(rows: SpeedUsage[], e: Ev) {
   const codex = mockCodex(e);
   if (!codex || e.failed) return;
   const { speed } = codex;
-  let row = rows.find((r) => r.speed === speed);
+  const requested = codexSpeed(codex.requested);
+  const forwarded = codexSpeed(codex.effective);
+  const reported = codexSpeed(codex.reported);
+  let row = rows.find(
+    (r) => r.speed === speed && r.requested === requested && r.forwarded === forwarded && r.reported === reported,
+  );
   if (!row) {
-    row = { speed, requests: 0, tokens: 0, confirmed: 0, firstTokenMs: 0, timedRequests: 0 };
+    row = {
+      speed,
+      requested,
+      forwarded,
+      reported,
+      requests: 0,
+      tokens: 0,
+      confirmed: 0,
+      firstTokenMs: 0,
+      timedRequests: 0,
+    };
     rows.push(row);
   }
   row.requests++;

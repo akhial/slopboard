@@ -34,26 +34,58 @@ function SpeedMark({ speed }: { speed: CodexSpeed }) {
   );
 }
 
-function sumSpeeds(models: SpeedModel[]) {
-  const groups = new Map<CodexSpeed, SpeedUsage>();
-  for (const model of models) {
-    for (const row of model.codexSpeeds) {
-      const group = groups.get(row.speed);
-      if (!group) {
-        groups.set(row.speed, { ...row });
-        continue;
-      }
-      group.requests += row.requests;
-      group.tokens += row.tokens;
-      group.confirmed += row.confirmed;
-      group.firstTokenMs += row.firstTokenMs;
-      group.timedRequests += row.timedRequests;
-    }
+const stages = [
+  ["requested", "Requested"],
+  ["forwarded", "Forwarded"],
+  ["reported", "Reported"],
+] as const;
+type Stage = (typeof stages)[number][0];
+type SpeedTotal = Pick<SpeedUsage, "speed" | "requests" | "tokens" | "firstTokenMs" | "timedRequests">;
+
+function sumSpeeds(usage: SpeedUsage[], stage: Stage) {
+  const groups = new Map<CodexSpeed, SpeedTotal>();
+  for (const row of usage) {
+    const speed = row[stage];
+    const group = groups.get(speed) ?? { speed, requests: 0, tokens: 0, firstTokenMs: 0, timedRequests: 0 };
+    group.requests += row.requests;
+    group.tokens += row.tokens;
+    group.firstTokenMs += row.firstTokenMs;
+    group.timedRequests += row.timedRequests;
+    groups.set(speed, group);
   }
   return modes.flatMap((speed) => groups.get(speed) ?? []);
 }
 
-function FirstToken({ row }: { row: SpeedUsage }) {
+function speedNote(usage: SpeedUsage[], stage: Stage, total: number) {
+  if (usage.every((row) => row[stage] === "unknown")) {
+    return {
+      requested: "No requested tier was recorded.",
+      forwarded: "The proxy recorded no forwarded tier.",
+      reported: "Codex reported no tier.",
+    }[stage];
+  }
+  let priority = 0;
+  let standard = 0;
+  let reported = 0;
+  for (const row of usage) {
+    reported += row.confirmed;
+    if (row.requested === "fast" || row.requested === "ultrafast") {
+      priority += row.requests;
+      if (row.reported === "standard") standard += row.requests;
+    }
+  }
+  if (standard === priority && priority > 1) {
+    return `Codex reported Standard for all ${full(priority)} Fast or Ultrafast requests.`;
+  }
+  if (standard) {
+    return priority === 1
+      ? "Codex reported Standard for the only Fast or Ultrafast request."
+      : `Codex reported Standard for ${full(standard)} of ${full(priority)} Fast or Ultrafast requests.`;
+  }
+  return `Fast is the priority tier. Codex reported a tier for ${full(reported)} of ${full(total)} requests.`;
+}
+
+function FirstToken({ row }: { row: SpeedTotal }) {
   if (!row.timedRequests) return <span title="No first token timing">—</span>;
   const ms = row.firstTokenMs / row.timedRequests;
   return (
@@ -65,11 +97,11 @@ function FirstToken({ row }: { row: SpeedUsage }) {
 
 const ticks = Array.from({ length: 61 }, (_, i) => -120 + i * 4);
 
-function SpeedDial({ rows, total }: { rows: SpeedUsage[]; total: number }) {
+function SpeedDial({ rows, total }: { rows: SpeedTotal[]; total: number }) {
   const fast = rows.find((r) => r.speed === "fast")?.requests ?? 0;
   const ultra = rows.find((r) => r.speed === "ultrafast")?.requests ?? 0;
   const share = (fast + ultra) / total;
-  const known = rows.some((r) => ["standard", "fast", "ultrafast", "flex"].includes(r.speed));
+  const known = rows.some((r) => ["standard", "fast", "ultrafast", "flex", "auto"].includes(r.speed));
   return (
     <div className="speed-dial">
       <svg viewBox="0 0 200 158" aria-hidden="true">
@@ -123,13 +155,13 @@ function SpeedDial({ rows, total }: { rows: SpeedUsage[]; total: number }) {
 
 export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[]; profile?: boolean }) {
   const [modelId, setModelId] = useState("");
+  const [stage, setStage] = useState<Stage>("requested");
   const available = models.filter((m) => m.codexSpeeds.length > 0);
   const selected = available.find((m) => m.model === modelId);
-  const rows = sumSpeeds(selected ? [selected] : available);
+  const usage = selected ? selected.codexSpeeds : available.flatMap((model) => model.codexSpeeds);
+  const rows = sumSpeeds(usage, stage);
   const total = rows.reduce((sum, r) => sum + r.requests, 0);
   if (!total) return null;
-  const confirmed = rows.reduce((sum, r) => sum + r.confirmed, 0);
-  const allUnknown = rows.every((row) => row.speed === "unknown");
   return (
     <section className="panel speed-report" aria-label="Codex speed">
       <header>
@@ -159,6 +191,13 @@ export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[];
           <b className="speed-model">{available[0]?.displayName}</b>
         )}
       </header>
+      <div className="u-mode" role="group" aria-label="Codex service tier">
+        {stages.map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={stage === id} onClick={() => setStage(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="speed-body">
         <SpeedDial rows={rows} total={total} />
         <div className="speed-breakdown">
@@ -173,7 +212,7 @@ export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[];
             const fraction = row.requests / total;
             return (
               <div className="speed-grid speed-row" data-speed={row.speed} key={row.speed}>
-                <b title={`Codex confirmed ${full(row.confirmed)} of ${full(row.requests)} tiers`}>
+                <b>
                   <SpeedMark speed={row.speed} />
                   {SPEED_LABELS[row.speed]}
                 </b>
@@ -202,13 +241,7 @@ export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[];
         </div>
       </div>
       <div className="speed-note">
-        <p>
-          {allUnknown
-            ? "The proxy recorded no usable speed information for these requests."
-            : confirmed === total
-              ? "Fast is the priority tier. All tiers confirmed by Codex."
-              : `Fast is the priority tier. Codex confirmed ${full(confirmed)} of ${full(total)} tiers. The rest use request data where available.`}
-        </p>
+        <p>{speedNote(usage, stage, total)}</p>
         <a
           href={hrefFor(
             profile
