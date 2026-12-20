@@ -138,6 +138,7 @@ values ('house-model', 3e-6, 15e-6, 0.3e-6);
 ### How costs are calculated
 
 - **Subscription spend (primary when active):** For each upstream subscription account (Claude, Codex, etc.), Slopboard divides its monthly subscription fee by the effective weekly quotas supplied during its billing cycle (`days_in_cycle / 7` plus any mid-window bonus resets or early resets recorded in quota history). Weekly quota increments observed in upstream response headers and CLIProxyAPI's quota history are split across the events that caused each tick using empirically fitted per-model weights, then multiplied by that billing cycle's `$/week`. Providers without subscription quota data (such as Antigravity) stay `unpriced`.
+- **Codex attribution.** Subscription sync automatically corrects stored usage when the account meter exceeds what proxy traffic can explain. It learns from at least 12 comparable one-point changes for the same account, plan and model, using the forwarded speed. It checks at least five quota points together and excludes significant gaps from developer spend and subsidy calculations. Uncertain intervals keep their usual allocation. Capacity planning still counts the full burn, and holder billing stays unchanged.
 - **Manage subscriptions:** Accounts discovered in CLIProxyAPI's quota history automatically pick up default plan prices (`claude` `max20` $200, `max5` $100, `pro` $20; `codex` `pro` $200, `plus` $20). Set exact billing days and custom fees, or record cancellations, via the CLI:
 
 ```bash
@@ -196,6 +197,7 @@ There is no login in front of `POST /api/sql`; see [Security notes](#security-no
 | `threads_v`             | One row per conversation thread: owner, start time, end time, tokens, cost (`sub_cost_usd`, `api_cost_usd`), subagents, and model.                                |
 | `subscriptions`         | Configured monthly price, billing day of month, and cancellation time per upstream `(provider, source)`.                                                          |
 | `quota_samples`         | Persisted weekly quota history synced from CLIProxyAPI `/v8/management/quota/history`.                                                                            |
+| `codex_quota_gaps`      | Meter points outside proxy event totals, used only for capacity planning.                                                                                         |
 | `people`, `api_keys`    | People and which key hash belongs to whom (`revoked_at` is filled in once a key is revoked).                                                                      |
 | `sessions`              | Session tree: `session_id`, `parent_session_id`, and `thread_id` (the root session of the tree).                                                                  |
 | `model_prices`          | LiteLLM's downloaded price list.                                                                                                                                  |

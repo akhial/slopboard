@@ -10,6 +10,12 @@ import { getMeta, isRowError, setMeta, type Db } from "./db.ts";
 import { insertEvents, normalizeRecord, type EventRow } from "./ingest.ts";
 import { ProxyError, type ProxyClient } from "./proxy.ts";
 
+interface StoredAccount {
+  provider: string;
+  source: string;
+  earliestMs: number;
+}
+
 export interface CollectorOptions {
   sql: Db;
   proxy: ProxyClient;
@@ -19,7 +25,7 @@ export interface CollectorOptions {
   /** Upper bound of records held in memory. */
   maxPending: number;
   /** Called after new events are stored in Postgres, with the affected (provider, source) accounts. */
-  onStored?: (stored: number, accounts?: readonly { provider: string; source: string }[]) => void;
+  onStored?: (stored: number, accounts?: readonly StoredAccount[]) => void;
   log?: (message: string) => void;
 }
 
@@ -127,14 +133,17 @@ export class Collector {
    * committed, or Postgres rejected that very row for its content. Any other
    * failure keeps everything and is retried with back-off.
    */
-  private async flush(): Promise<{ stored: number; accounts: { provider: string; source: string }[] }> {
+  private async flush(): Promise<{ stored: number; accounts: StoredAccount[] }> {
     const before = this.totals.stored;
-    const touched = new Map<string, { provider: string; source: string }>();
+    const touched = new Map<string, StoredAccount>();
     const trackAccounts = (rows: readonly EventRow[]) => {
       for (const r of rows) {
         if (!r.source) continue;
         const k = `${r.provider}\0${r.source}`;
-        if (!touched.has(k)) touched.set(k, { provider: r.provider, source: r.source });
+        const earliestMs = Date.parse(r.ts);
+        const previous = touched.get(k);
+        if (!previous || earliestMs < previous.earliestMs)
+          touched.set(k, { provider: r.provider, source: r.source, earliestMs });
       }
     };
     while (this.pending.length > 0) {

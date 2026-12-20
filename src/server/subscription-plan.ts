@@ -2027,6 +2027,17 @@ export async function buildSubscriptionPlans(
         order by 1`;
     }
 
+    // Count the whole meter for capacity, including quota outside proxy spend.
+    if (provider === "codex") {
+      const gaps = await sql<Record<string, unknown>[]>`
+        select date_trunc('hour', ts at time zone 'UTC') as hr,
+               sum(points) as pct, 0 as tokens, sum(points)/100 as qw
+        from codex_quota_gaps
+        where ts >= ${lookbackStartIso}
+        group by 1`;
+      burnRows.push(...gaps);
+    }
+
     const hourlySeries: number[] = [];
     let totalTokensSum = 0;
     let totalQwSum = 0;
@@ -2042,7 +2053,7 @@ export async function buildSubscriptionPlans(
             : Date.parse(String(r.hr).endsWith("Z") ? String(r.hr) : `${String(r.hr)}Z`);
         if (!Number.isFinite(raw)) continue;
         const h = Math.floor(raw / HOUR_MS) * HOUR_MS;
-        byHr.set(h, num(r.pct));
+        byHr.set(h, (byHr.get(h) ?? 0) + num(r.pct));
         totalTokensSum += num(r.tokens);
         totalQwSum += num(r.qw);
         if (h < minHr) minHr = h;
