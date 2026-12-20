@@ -51,6 +51,7 @@ const subscriptions = scheduleSubscriptionSync(
   sql,
   config.collectorEnabled ? proxyClient : null,
   config.subscriptionSyncSeconds,
+  config.codexAttributionFromMs,
 );
 
 let collector: Collector | null = null;
@@ -86,6 +87,7 @@ const server = startServer({
   sqlMaxRows: config.sqlMaxRows,
   sqlMaxBytes: config.sqlMaxBytes,
   subscriptionTarget: config.subscriptionTarget,
+  codexAttributionFromMs: config.codexAttributionFromMs,
   proxy: proxyClient,
   adminPassword: config.adminPassword,
   development: config.development,

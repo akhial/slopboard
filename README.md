@@ -10,6 +10,8 @@ Use **Quick find** (⌘K or Ctrl+K) to jump to a teammate or report. **Usage**, 
 
 Open **Usage → Models** or a teammate’s **Models** tab to compare the Codex speeds the proxy forwarded. The gauge shows the share of successful requests sent as Fast or Ultrafast. The table includes token volume and average time to first token for each speed. The same speeds appear in **Usage → Requests** and a teammate’s **Activity**. You can filter requests by speed.
 
+Expand **Spending → Codex quota** or search for **Codex quota gaps** in Quick find to see how much of the account meter the proxy can explain, when the largest gaps happened, and how those gaps affect API value per dollar.
+
 Pause the [race animation](src/web/race.mp4) in the banner or use **Compact leaderboard** to hide it and shorten the rows. Your browser remembers both settings. With reduced motion enabled, the board shows a still image and only loads the animation if you press play.
 
 Every attempt sent to an AI provider is saved as its own database row, and you can query all of it with SQL (the standard language for searching databases).
@@ -138,7 +140,7 @@ values ('house-model', 3e-6, 15e-6, 0.3e-6);
 ### How costs are calculated
 
 - **Subscription spend (primary when active):** For each upstream subscription account (Claude, Codex, etc.), Slopboard divides its monthly subscription fee by the effective weekly quotas supplied during its billing cycle (`days_in_cycle / 7` plus any mid-window bonus resets or early resets recorded in quota history). Weekly quota increments observed in upstream response headers and CLIProxyAPI's quota history are split across the events that caused each tick using empirically fitted per-model weights, then multiplied by that billing cycle's `$/week`. Providers without subscription quota data (such as Antigravity) stay `unpriced`.
-- **Manage subscriptions:** Accounts discovered in CLIProxyAPI's quota history automatically pick up default plan prices (`claude` `max20` $200, `max5` $100, `pro` $20; `codex` `pro` $200, `plus` $20). Set exact billing days and custom fees, or record cancellations, via the CLI:
+- Accounts discovered in CLIProxyAPI's quota history automatically pick up default plan prices. Claude defaults include `max20` $200, `max5` $100 and `pro` $20. Codex defaults include `promax` $500, `pro` $200, `prolite` $100, `team` $30 and `plus` $20. Use the CLI to set exact billing days, custom fees and cancellations.
 
 ```bash
 slop subscriptions list
@@ -162,6 +164,18 @@ slop holders history
 
 - **Public API list prices (`api_cost_usd`):** Input tokens, cache reads, cache writes (both 5-minute and 1-hour), and output tokens are each priced at their own LiteLLM rate (with `fast` multiplier where applicable). Used as relative intra-tick weights, shown in tooltips for comparison, and used as the fallback when no subscription data exists.
 - **Pricing limits.** Slopboard does not calculate separate priority premiums (including Codex Fast and Ultrafast), flex or batch discounts, long-context pricing above 200k/272k tokens, or per-image or per-search charges.
+
+### Comparing Codex quota with proxy traffic
+
+The same account can serve CLIProxyAPI and other clients. A rise in the weekly meter can therefore include usage the proxy never saw. **Spending → Codex quota** opens in preview by default. The report uses priced meter changes ending in the selected range. It compares spend and API value per dollar for the same checked requests, so the amounts can differ from the whole Spending page.
+
+- **Proxy estimate** is the share of checked quota that matches the recorded requests. Slopboard learns separate rates for Fast and Auto/Standard from the forwarded speed and token costs before any API speed premium. API list prices stay unchanged.
+- **Unexplained** includes rises with no proxy requests, which already stay outside developer totals. During proxy activity Slopboard compares groups of at least five quota points and flags a shortfall only if it exceeds 6% of the group. One point is 1% of weekly quota. Other clients, delayed readings and missing requests can all cause a gap. The meter cannot identify the app, and continuous outside use can blend into the learned rate.
+- **Unchecked** keeps the usual allocation. Slopboard needs at least 12 comparable one-point changes on the same account, plan and model in the previous 14 days. It skips unstable rates, missing prices, unsupported speeds such as Ultrafast, and incomplete groups. Late requests can revise a previous estimate.
+
+For rollout, leave `CODEX_ATTRIBUTION_FROM` blank and compare the preview with known activity for a week. To apply the estimate, set `CODEX_ATTRIBUTION_FROM=YYYY-MM-DD` in `deploy/.env` using the desired UTC start date. Only checked intervals that start on or after that date and contain no earlier requests qualify. Slopboard then splits proxy spend by the learned rates and excludes the gap from developer spend and subsidy calculations. Capacity planning still counts the full burn. Subscription fees and holder bills stay unchanged.
+
+Run `docker compose -f deploy/compose.yaml up -d --build app` after changing the setting. Startup runs the migration and recomputes from stored data. Run CLI commands in the same container so recomputations use the same date. To restore the original allocation, clear the setting and recreate the app again.
 
 ## Querying with SQL
 
@@ -196,6 +210,7 @@ There is no login in front of `POST /api/sql`; see [Security notes](#security-no
 | `threads_v`             | One row per conversation thread: owner, start time, end time, tokens, cost (`sub_cost_usd`, `api_cost_usd`), subagents, and model.                                |
 | `subscriptions`         | Configured monthly price, billing day of month, and cancellation time per upstream `(provider, source)`.                                                          |
 | `quota_samples`         | Persisted weekly quota history synced from CLIProxyAPI `/v8/management/quota/history`.                                                                            |
+| `codex_quota_periods`   | Priced Codex meter changes by account, including checked, pending, unchecked and idle intervals, estimated gaps and whether they affected spend.                  |
 | `people`, `api_keys`    | People and which key hash belongs to whom (`revoked_at` is filled in once a key is revoked).                                                                      |
 | `sessions`              | Session tree: `session_id`, `parent_session_id`, and `thread_id` (the root session of the tree).                                                                  |
 | `model_prices`          | LiteLLM's downloaded price list.                                                                                                                                  |

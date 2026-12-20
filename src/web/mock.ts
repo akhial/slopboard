@@ -913,6 +913,7 @@ function emptyBoard(range: RangeKey, now: number, registered: boolean, providers
     people,
     models: [],
     providerEconomics: [],
+    codexAttribution: null,
     monthlySpend: [],
     timeline: { unit: win.unit, buckets: win.buckets, series },
     heatmap: [],
@@ -1306,6 +1307,7 @@ export function mockBoard(
     })
     .sort((a, b) => (b.subsidyMultiplier ?? -1) - (a.subsidyMultiplier ?? -1) || b.tokens.total - a.tokens.total);
 
+  const codexSpend = providerEconomics.find((p) => p.provider === "codex")?.subCostUsd;
   const series: Record<string, number[]> = {};
   for (const person of people) series[person.id] = person.spark;
 
@@ -1758,6 +1760,39 @@ export function mockBoard(
     people,
     models,
     providerEconomics,
+    codexAttribution: codexSpend
+      ? {
+          observedUsd: codexSpend * 1.02,
+          modeledUsd: codexSpend * 0.8,
+          apiUsd: codexSpend * 0.8 * 50,
+          unexplainedUsd: codexSpend * 0.05,
+          idleUsd: codexSpend * 0.02,
+          pendingUsd: codexSpend * 0.04,
+          appliedUsd: 0,
+          checkedPoints: ((codexSpend * 0.8) / 45) * 100,
+          appliedPoints: 0,
+          periods: [
+            {
+              start: new Date(cut - 2 * HOUR).toISOString(),
+              end: new Date(cut - 1.5 * HOUR).toISOString(),
+              points: ((codexSpend * 0.2) / 45) * 100,
+              gapPoints: ((codexSpend * 0.05) / 45) * 100,
+              gapUsd: codexSpend * 0.05,
+              idle: false,
+              applied: false,
+            },
+            {
+              start: new Date(cut - HOUR).toISOString(),
+              end: new Date(cut - 0.75 * HOUR).toISOString(),
+              points: ((codexSpend * 0.02) / 45) * 100,
+              gapPoints: ((codexSpend * 0.02) / 45) * 100,
+              gapUsd: codexSpend * 0.02,
+              idle: true,
+              applied: false,
+            },
+          ],
+        }
+      : null,
     monthlySpend,
     timeline: { unit: win.unit, buckets: win.buckets, series },
     heatmap: [...heat.values()],

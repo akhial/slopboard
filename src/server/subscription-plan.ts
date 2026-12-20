@@ -2027,6 +2027,18 @@ export async function buildSubscriptionPlans(
         order by 1`;
     }
 
+    // Capacity planning includes consumption that could not be assigned to
+    // a proxy request. Preview gaps are already in the per-event rollups.
+    if (provider === "codex") {
+      const gaps = await sql<Record<string, unknown>[]>`
+        select date_trunc('hour', ended_at at time zone 'UTC') as hr,
+               sum(gap_points) as pct, 0 as tokens, sum(gap_points)/100 as qw
+        from codex_quota_periods
+        where ended_at >= ${lookbackStartIso} and (applied or status='idle') and gap_points > 0
+        group by 1`;
+      burnRows.push(...gaps);
+    }
+
     const hourlySeries: number[] = [];
     let totalTokensSum = 0;
     let totalQwSum = 0;
@@ -2042,7 +2054,7 @@ export async function buildSubscriptionPlans(
             : Date.parse(String(r.hr).endsWith("Z") ? String(r.hr) : `${String(r.hr)}Z`);
         if (!Number.isFinite(raw)) continue;
         const h = Math.floor(raw / HOUR_MS) * HOUR_MS;
-        byHr.set(h, num(r.pct));
+        byHr.set(h, (byHr.get(h) ?? 0) + num(r.pct));
         totalTokensSum += num(r.tokens);
         totalQwSum += num(r.qw);
         if (h < minHr) minHr = h;

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Board, MonthlySpendMonth } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
+import { CodexAttribution } from "./codex-attribution.tsx";
 import { go, hrefFor, personHref, providerLabel, rangeInfo } from "./data.ts";
 import { multiplier, outputPerDollar, PriceNotes, providerSpend, ServiceDetails, SpendSummary } from "./economics.tsx";
 import type { Service } from "./economics.tsx";
@@ -321,9 +322,10 @@ export function Spending({ board, section, isAdmin }: { board: Board; section: s
         <SpendSummary board={board} />
         {!!months.length && <MonthChart board={board} selected={month?.month} highlight={highlight} />}
       </div>
+      {!month && section !== "holders" && <CodexAttribution board={board} expanded={section === "codex"} />}
       <Ledger
         board={board}
-        section={section}
+        section={section === "codex" ? "providers" : section}
         month={month}
         previous={previous}
         highlight={setHighlight}

@@ -189,7 +189,7 @@ export function Appearance() {
   );
 }
 
-function QuickFind({ people }: { people: PersonRef[] }) {
+function QuickFind({ people, codexQuota }: { people: PersonRef[]; codexQuota: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -241,6 +241,16 @@ function QuickFind({ people }: { people: PersonRef[] }) {
       href: hrefFor({ personId: null, view: "spending", spending: "all" }),
       group: "Spending",
     },
+    ...(codexQuota
+      ? [
+          {
+            name: "Codex quota gaps",
+            icon: <Icon name="gauge" />,
+            href: hrefFor({ personId: null, view: "spending", spending: "codex" }),
+            group: "Spending",
+          },
+        ]
+      : []),
     {
       name: "Quota holders",
       icon: <Icon name="wallet" />,
@@ -380,7 +390,10 @@ export function Masthead({
       <a className="wordmark" aria-label="Slopboard" href={hrefFor({ personId: null, view: "board" })} onClick={go}>
         <Wordmark />
       </a>
-      <QuickFind people={roster} />
+      <QuickFind
+        people={roster}
+        codexQuota={!!(status.meta && "codexAttribution" in status.meta && status.meta.codexAttribution)}
+      />
       <nav className="main-nav" aria-label="Reports">
         {reports.map(({ view, name, icon }) => {
           const urgentLabel =

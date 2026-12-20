@@ -638,6 +638,32 @@ export interface PersonDetail {
   recent: LiveEvent[];
 }
 
+/** Priced Codex meter changes ending in the selected range. No account identifiers. */
+export interface CodexAttributionReport {
+  observedUsd: number;
+  /** Meter cost for intervals with a reliable estimate, before separating any gap. */
+  modeledUsd: number;
+  /** List value for the same intervals. */
+  apiUsd: number;
+  /** Estimated gap during proxy traffic, separate from idleUsd. */
+  unexplainedUsd: number;
+  /** No events to charge, even under the original allocation. */
+  idleUsd: number;
+  pendingUsd: number;
+  appliedUsd: number;
+  checkedPoints: number;
+  appliedPoints: number;
+  periods: {
+    start: string;
+    end: string;
+    points: number;
+    gapPoints: number;
+    gapUsd: number;
+    idle: boolean;
+    applied: boolean;
+  }[];
+}
+
 export interface Board {
   generatedAt: string;
   range: RangeKey;
@@ -677,6 +703,7 @@ export interface Board {
   models: ModelRow[];
   /** Per-provider subscription value & bang-for-buck breakdown in this range. */
   providerEconomics: ProviderEconomics[];
+  codexAttribution: CodexAttributionReport | null;
   /** Per-user spend per calendar month across all recorded months (newest first), regardless of range. */
   monthlySpend: MonthlySpendMonth[];
   timeline: Timeline;

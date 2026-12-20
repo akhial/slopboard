@@ -81,6 +81,7 @@ export interface ServerDeps {
   sqlTimeoutMs: number;
   sqlMaxRows: number;
   sqlMaxBytes: number;
+  codexAttributionFromMs?: number | null;
   /** Optional target active subscription count/range for board reminders & burn sprints. */
   subscriptionTarget?: TargetRange | SubscriptionTargets | null;
   /** Optional proxy client used by admin key management and manual subscription sync. */
@@ -358,7 +359,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
         plan,
         note,
       });
-      await recomputeSubscriptionCosts(deps.sql);
+      await recomputeSubscriptionCosts(deps.sql, deps.codexAttributionFromMs);
       invalidateCaches();
       return json({ ok: true, ...(await syncSubscriptionEndDate(provider, source)) });
     } catch (error) {
@@ -377,7 +378,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     try {
       const deleted = await deleteSubscription(deps.sql, provider, source);
       if (deleted) {
-        await recomputeSubscriptionCosts(deps.sql);
+        await recomputeSubscriptionCosts(deps.sql, deps.codexAttributionFromMs);
         invalidateCaches();
       }
       const sync = deleted ? await syncSubscriptionEndDate(provider, source) : { proxySynced: false, proxyError: null };
@@ -425,7 +426,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
       });
       if (updated instanceof Response) return updated;
       const sync = await syncSubscriptionEndDate(provider, source);
-      await recomputeSubscriptionCosts(deps.sql);
+      await recomputeSubscriptionCosts(deps.sql, deps.codexAttributionFromMs);
       invalidateCaches();
       const summary = (await listSubscriptions(deps.sql, Date.now(), { includeEventStats: false })).find(
         (s) => s.provider.toLowerCase() === provider && s.source === source,
@@ -467,7 +468,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
           errors.push(err instanceof Error ? err.message : String(err));
         }
       }
-      const recomputed = await recomputeSubscriptionCosts(deps.sql);
+      const recomputed = await recomputeSubscriptionCosts(deps.sql, deps.codexAttributionFromMs);
       invalidateCaches();
       return json({
         ok: true,

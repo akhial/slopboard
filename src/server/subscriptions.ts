@@ -1,7 +1,7 @@
 // Subscription-based real cost accounting.
 //
 // Translates flat monthly subscription costs (Claude Max/Pro, Codex Pro/Plus, ...)
-// into exact per-event real USD spend:
+// into per-event subscription spend:
 //
 //   1. Billing-cycle supply: each account's monthly price is divided by the
 //      effective weekly quotas supplied during its billing cycle (exact calendar
@@ -11,10 +11,14 @@
 //      (from per-event response headers merged with CLIProxyAPI's quota history)
 //      are split across the events that caused each tick, weighted by empirical
 //      per-model API cost multipliers fitted from observed 5% quota bins.
+//      For Codex, compare this with the speed-aware proxy estimate and optionally
+//      separate unexplained quota before charging eligible events.
 //   3. Persistence: `quota_weeks` and `sub_cost_usd` are written back onto
 //      `events` so board queries and POST /api/sql stay fast and consistent.
 
 import { canUncancel } from "../shared/api.ts";
+import { CodexAttribution, type CodexAccount, type CodexHistory } from "./codex-attribution.ts";
+import { CodexMeter } from "./codex-meter.ts";
 import { getMeta, num, numOrNull, setMeta, type Db } from "./db.ts";
 import { UsageError } from "./keys.ts";
 import type { ProxyClient, QuotaHistoryAccount, QuotaHistoryResponse } from "./proxy.ts";
@@ -1065,6 +1069,9 @@ export interface AttrEvent {
   tsMs: number;
   model: string;
   apiCostUsd: number | null;
+  /** Before any public API speed premium. The quota model fits its own. */
+  baseApiUsd?: number | null;
+  forwardedSpeed?: string;
   totalTokens: number;
   /** Token cost proxy (input + 0.1*cacheRead + 1.25*cacheWrite + 5*output) for unpriced/mixed batches. */
   effectiveTokens?: number;
@@ -1091,6 +1098,7 @@ export interface AttributionCheckpoint {
   lastMidResetAtMs: number;
   lastPreResetHw: number;
   hasEventHeaders: boolean;
+  codex?: CodexHistory;
 }
 
 export interface StatefulAttributionResult {
@@ -1274,8 +1282,8 @@ export function collectQuotaChunks(events: readonly AttrEvent[], samples: readon
  * to every event of one `(provider, source)` account, optionally resuming from a
  * prior settled `checkpoint` and returning the latest safe checkpoint.
  *
- * Guarantees exact conservation: across any completed tick with jump `Δq`,
- * the attributed `quotaWeeks` of the events in that tick sum to `Δq` identically.
+ * Each completed tick is conserved across its events and any separated
+ * Codex quota. Empty ticks have no corresponding event.
  */
 export function attributeAccountEventsWithState(
   events: readonly AttrEvent[],
@@ -1286,6 +1294,7 @@ export function attributeAccountEventsWithState(
     weightsAt?: (tsMs: number) => ModelWeights;
     costPerWeekAt: (tsMs: number) => number | null;
     initial?: AttributionCheckpoint | null;
+    codex?: CodexAccount;
     samplesAlreadyCleaned?: boolean;
     /** Current wall-clock ms used to keep checkpoints behind `CHECKPOINT_SAFETY_MS`. */
     nowMs?: number;
@@ -1294,7 +1303,7 @@ export function attributeAccountEventsWithState(
   const out = new Map<string, AttrResult>();
   const trailingIds = new Set<string>();
   const initial = opts.initial ?? null;
-  if (events.length === 0) {
+  if (!opts.codex && events.length === 0) {
     return { results: out, trailingIds, checkpoint: initial };
   }
 
@@ -1306,11 +1315,14 @@ export function attributeAccountEventsWithState(
           (ev.tsMs === initial.boundaryTsMs && !initial.settledAtBoundaryIds.has(ev.eventId)),
       )
     : events;
-  if (tailEvents.length === 0) {
+  if (!opts.codex && tailEvents.length === 0) {
     return { results: out, trailingIds, checkpoint: initial };
   }
   const tailSamples = initial ? cleanAllSamples.filter((s) => s.tsMs > initial.boundaryTsMs) : cleanAllSamples;
 
+  const codex = opts.codex
+    ? new CodexAttribution(opts.codex, out, opts.costPerWeekAt, initial?.boundaryTsMs ?? null, initial?.codex)
+    : null;
   const hasEventHeaders = (initial?.hasEventHeaders ?? false) || tailEvents.some((e) => e.quotaUsedPct !== null);
   const items = mergeStream(tailEvents, tailSamples, true);
   let hw: number | null = initial ? initial.hw : null;
@@ -1324,7 +1336,9 @@ export function attributeAccountEventsWithState(
     if (ev.tsMs > latestEventTsMs) latestEventTsMs = ev.tsMs;
   }
   const referenceNowMs = opts.nowMs ?? Math.max(Date.now(), latestEventTsMs);
-  const checkpointCutoffMs = referenceNowMs - CHECKPOINT_SAFETY_MS;
+  // Codex timestamps are request starts. Leave room for long-running turns
+  // before sealing a block and classifying missing traffic.
+  const checkpointCutoffMs = referenceNowMs - (codex ? 10 * 60_000 : CHECKPOINT_SAFETY_MS);
   let checkpoint: AttributionCheckpoint | null = initial;
   const settledIdsByTs = new Map<number, Set<string>>();
   if (initial) {
@@ -1339,8 +1353,14 @@ export function attributeAccountEventsWithState(
     }
   };
 
-  const maybeAdvanceCheckpoint = (atTsMs: number) => {
+  const maybeAdvanceCheckpoint = (index: number) => {
+    const atTsMs = items[index]!.tsMs;
     if (batch.length !== 0 || atTsMs > checkpointCutoffMs) return;
+    // The meter replaces periods strictly after this timestamp. Never
+    // checkpoint between a turn and a poll sharing the same millisecond.
+    if (codex && items[index + 1]?.tsMs === atTsMs) return;
+    const history = codex?.checkpoint();
+    if (history === null) return;
     const idsAtBoundary = settledIdsByTs.get(atTsMs);
     checkpoint = {
       boundaryTsMs: atTsMs,
@@ -1350,6 +1370,7 @@ export function attributeAccountEventsWithState(
       lastMidResetAtMs,
       lastPreResetHw,
       hasEventHeaders,
+      codex: history,
     };
   };
 
@@ -1421,6 +1442,12 @@ export function attributeAccountEventsWithState(
       }
     }
     batch = [];
+  };
+
+  const closeTick = (at: number, points: number, first: boolean) => {
+    const events = batch;
+    distribute(points / 100, true);
+    codex?.observe(at, points, events, first);
   };
 
   const estimateBatchQuota = (evs: readonly AttrEvent[]): number => {
@@ -1501,14 +1528,15 @@ export function attributeAccountEventsWithState(
       batch = preReset;
       flushTrailing(false);
       batch = postReset;
+      codex?.reset(it.usedPct ? Math.min(it.tsMs, boundaryMs) : it.tsMs);
       hw = 0;
       curResetAtMs = it.resetAtMs;
       if (it.kind === "event") batch.push(it.ev);
       if (it.usedPct !== null && it.usedPct > 0) {
-        if (batch.length > 0) distribute(it.usedPct / 100, true);
+        closeTick(it.tsMs, it.usedPct, true);
         hw = it.usedPct;
       }
-      maybeAdvanceCheckpoint(it.tsMs);
+      maybeAdvanceCheckpoint(i);
       continue;
     }
 
@@ -1516,12 +1544,13 @@ export function attributeAccountEventsWithState(
       // Mid-window reset (e.g. full reset or partial Fable giveback): the new floor
       // is the post-reset utilization, not 0%, so remaining non-reset usage is not re-billed.
       flushTrailing(false);
+      codex?.reset(it.tsMs);
       lastMidResetAtMs = it.tsMs;
       lastPreResetHw = hw;
       hw = it.usedPct;
       if (it.resetAtMs !== null) curResetAtMs = it.resetAtMs;
       if (it.kind === "event") batch.push(it.ev);
-      else maybeAdvanceCheckpoint(it.tsMs);
+      else maybeAdvanceCheckpoint(i);
       continue;
     }
 
@@ -1534,12 +1563,12 @@ export function attributeAccountEventsWithState(
         // calibrated baseline rate instead of distorting the first observed interval.
         if (it.kind === "sample" && batch.length > 0) flushTrailing(false);
         hw = it.usedPct;
-        maybeAdvanceCheckpoint(it.tsMs);
+        codex?.reset(it.tsMs);
+        maybeAdvanceCheckpoint(i);
       } else if (it.usedPct > hw) {
-        const dq = (it.usedPct - hw) / 100;
-        distribute(dq, true);
+        closeTick(it.tsMs, it.usedPct - hw, hw === 0);
         hw = it.usedPct;
-        maybeAdvanceCheckpoint(it.tsMs);
+        maybeAdvanceCheckpoint(i);
       }
     }
   }
@@ -1969,6 +1998,7 @@ function parseStoredEvent(r: Record<string, unknown>, rates: ReadonlyMap<string,
   const unclassified = num(r.unclassified_tokens);
 
   let apiCostUsd: number | null = null;
+  let baseApiUsd: number | null = null;
   if (unclassified === 0) {
     const rate = rates.get(model);
     if (rate) {
@@ -1979,6 +2009,7 @@ function parseStoredEvent(r: Record<string, unknown>, rates: ReadonlyMap<string,
         cacheWrite1h * rate.cacheWrite1hCost +
         (output - reasoning) * rate.outputCost +
         reasoning * rate.reasoningCost;
+      baseApiUsd = base;
       apiCostUsd = r.speed === "fast" ? base * rate.fastMultiplier : base;
     }
   }
@@ -1991,6 +2022,7 @@ function parseStoredEvent(r: Record<string, unknown>, rates: ReadonlyMap<string,
     tsMs: toMs(r.ts),
     model,
     apiCostUsd,
+    ...(provider === "codex" ? { baseApiUsd, forwardedSpeed: String(r.forwarded_speed ?? "unknown") } : {}),
     totalTokens: num(r.total_tokens),
     effectiveTokens: input + 0.1 * cacheRead + 1.25 * cacheWrite + 5.0 * output + unclassified,
     failed: r.failed === true,
@@ -2346,12 +2378,14 @@ async function applyEventCostUpdates(
   updateIds: readonly string[],
   updateWeeks: readonly (number | null)[],
   updateCosts: readonly (number | null)[],
+  meter: CodexMeter,
 ): Promise<void> {
-  if (updateIds.length === 0) return;
+  if (updateIds.length === 0 && !meter.dirty) return;
   // Serialize concurrent recomputes (e.g. CLI + daemon) via a transaction-scoped
   // advisory lock so bulk updates never contend on row-level transactionid locks.
   await sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext('slopboard_subscriptions_recompute'))`;
+    await meter.write(tx);
     for (let i = 0; i < updateIds.length; i += 5000) {
       const ids = updateIds.slice(i, i + 5000);
       const weeks = updateWeeks.slice(i, i + 5000);
@@ -2377,102 +2411,8 @@ async function applyEventCostUpdates(
  * sorts per-account slices in memory so Postgres never spills external sort
  * temp files to disk.
  */
-export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResult> {
-  const [subRows, sampleRows, rates, eventRows] = await Promise.all([
-    sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note, updated_at
-      from subscriptions`,
-    sql<Record<string, unknown>[]>`
-      select provider, source, ts, used_pct, reset_at, plan
-      from quota_samples
-      where window_id = ${SEVEN_DAY_WINDOW}
-      order by provider, source, ts`,
-    loadModelRates(sql),
-    sql<Record<string, unknown>[]>`
-      select event_id, provider, source, ts, model, speed,
-             input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
-             output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
-             failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
-      from events
-      where source is not null`,
-  ]);
-
-  const subs = parseSubscriptions(subRows);
-  const { samplesByAccount, planByAccount } = parseQuotaSamples(sampleRows);
-
-  const eventsByAccount = new Map<string, StoredEvent[]>();
-  for (const r of eventRows) {
-    const ev = parseStoredEvent(r, rates);
-    const key = accountKey(ev.provider, ev.source);
-    let list = eventsByAccount.get(key);
-    if (!list) eventsByAccount.set(key, (list = []));
-    list.push(ev);
-  }
-  for (const list of eventsByAccount.values()) sortStoredEvents(list);
-
-  // Identify every account that has events.
-  const accountKeys = [...eventsByAccount.keys()];
-
-  // Step 1: Collect ~5% quota chunks per (provider, planGroup) so empirical model
-  // weights can be pooled across accounts on the same tier (e.g. all 5 Claude Max20x accounts).
-  const chunksByGroup = new Map<string, QuotaChunk[]>();
-  for (const key of accountKeys) {
-    const evs = eventsByAccount.get(key)!;
-    const provider = evs[0]!.provider;
-    const sub = subs.get(key) ?? null;
-    const cleanSamples = filterGlitchSamples(samplesByAccount.get(key) ?? []);
-    collectAccountChunksByGroup(provider, sub, planByAccount.get(key) ?? null, evs, cleanSamples, chunksByGroup);
-  }
-
-  const schedulesByGroup = new Map<string, GroupWeightSchedule>();
-  for (const [group, chunks] of chunksByGroup) {
-    schedulesByGroup.set(group, buildWeightSchedule(chunks));
-  }
-
-  // Step 2: Analyze billing cycles & attribute quota + real USD per account.
-  const updateIds: string[] = [];
-  const updateWeeks: (number | null)[] = [];
-  const updateCosts: (number | null)[] = [];
-
-  for (const key of accountKeys) {
-    const evs = eventsByAccount.get(key)!;
-    const provider = evs[0]!.provider;
-    const sub = subs.get(key) ?? null;
-    const samples = samplesByAccount.get(key) ?? [];
-    const eventQuotaPoints = compactEventQuotaPoints(evs);
-    const { costPerWeekAt, segments } = buildAccountCostFn(
-      provider,
-      sub,
-      samples,
-      eventQuotaPoints,
-      planByAccount.get(key) ?? null,
-    );
-
-    const { weights, weightsAt } = buildAccountWeightsAt(
-      provider,
-      sub,
-      planByAccount.get(key) ?? null,
-      segments,
-      schedulesByGroup,
-    );
-    const attributed = attributeAccountEvents(evs, samples, {
-      weights,
-      weightsAt,
-      costPerWeekAt,
-    });
-
-    for (const ev of evs) {
-      const res = attributed.get(ev.eventId) ?? { quotaWeeks: null, subCostUsd: null };
-      if (!approxEqual(ev.prevQuotaWeeks, res.quotaWeeks) || !approxEqual(ev.prevSubCostUsd, res.subCostUsd)) {
-        updateIds.push(ev.eventId);
-        updateWeeks.push(res.quotaWeeks);
-        updateCosts.push(res.subCostUsd);
-      }
-    }
-  }
-
-  await applyEventCostUpdates(sql, updateIds, updateWeeks, updateCosts);
-  return { accounts: accountKeys.length, eventsChecked: eventRows.length, eventsUpdated: updateIds.length };
+export async function recomputeSubscriptionCosts(sql: Db, codexFromMs: number | null = null): Promise<RecomputeResult> {
+  return new SubscriptionSyncEngine(sql, codexFromMs).syncFull({ forceWeights: true, exact: true });
 }
 
 // ------------------------------------------------------------ admin helpers
@@ -2912,6 +2852,13 @@ function shouldUpdateEvent(ev: StoredEvent, res: AttrResult, isTrailing: boolean
   );
 }
 
+interface DirtyAccount {
+  provider: string;
+  source: string;
+  /** Oldest request start in a collector batch. Absent on a quota-only refresh. */
+  earliestMs?: number;
+}
+
 interface AccountCacheState {
   provider: string;
   rawProviders: Set<string>;
@@ -2948,7 +2895,10 @@ export class SubscriptionSyncEngine {
   private weightSchedulesByGroup = new Map<string, GroupWeightSchedule>();
   private accounts = new Map<string, AccountCacheState>();
 
-  constructor(private readonly sql: Db) {}
+  constructor(
+    private readonly sql: Db,
+    private readonly codexFromMs: number | null = null,
+  ) {}
 
   private async fetchConfigStamp(): Promise<string> {
     const [row] = await this.sql<Record<string, unknown>[]>`
@@ -2970,7 +2920,7 @@ export class SubscriptionSyncEngine {
    * sorting (0 temp files), builds checkpoints for every account, and only
    * adopts new fitted weights when none are cached or drift exceeds 2%.
    */
-  async syncFull(opts: { forceWeights?: boolean; nowMs?: number } = {}): Promise<RecomputeResult> {
+  async syncFull(opts: { forceWeights?: boolean; exact?: boolean; nowMs?: number } = {}): Promise<RecomputeResult> {
     const nowMs = opts.nowMs ?? Date.now();
     const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw] = await Promise.all([
       this.fetchConfigStamp(),
@@ -2985,6 +2935,7 @@ export class SubscriptionSyncEngine {
       loadModelRates(this.sql),
       this.sql<Record<string, unknown>[]>`
         select event_id, provider, source, ts, model, speed,
+               case when lower(provider) = 'codex' then codex_forwarded_speed(effective_service_tier, service_tier) end as forwarded_speed,
                input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
                output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
                failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
@@ -2995,6 +2946,10 @@ export class SubscriptionSyncEngine {
         : Promise.resolve(null),
     ]);
 
+    // Until the transaction commits, none of the new cached inputs are
+    // safe to combine with the previous checkpoints on a subsequent sync.
+    const existingWeights = this.initialized ? this.weightsByGroup : deserializeWeightsMap(persistedRaw);
+    this.initialized = false;
     this.configStamp = stamp;
     this.subs = parseSubscriptions(subRows);
     const parsedSamples = parseQuotaSamples(sampleRows);
@@ -3016,10 +2971,15 @@ export class SubscriptionSyncEngine {
     }
     for (const list of eventsByAccount.values()) sortStoredEvents(list);
 
+    // Meter-only accounts also matter when all traffic bypassed CLIProxy.
+    for (const key of this.cleanSamplesByAccount.keys()) {
+      if (key.startsWith("codex\0") && !eventsByAccount.has(key)) eventsByAccount.set(key, []);
+    }
     const accountKeys = [...eventsByAccount.keys()];
     const chunksByGroup = new Map<string, QuotaChunk[]>();
     for (const key of accountKeys) {
       const evs = eventsByAccount.get(key)!;
+      if (!evs.length) continue;
       const provider = evs[0]!.provider;
       const sub = this.subs.get(key) ?? null;
       const samples = this.cleanSamplesByAccount.get(key) ?? [];
@@ -3034,7 +2994,6 @@ export class SubscriptionSyncEngine {
       candidateWeights.set(group, schedule.current);
     }
 
-    const existingWeights = this.initialized ? this.weightsByGroup : deserializeWeightsMap(persistedRaw);
     const keepExisting =
       !opts.forceWeights &&
       existingWeights !== null &&
@@ -3054,9 +3013,6 @@ export class SubscriptionSyncEngine {
     } else {
       this.weightsByGroup = candidateWeights;
       this.weightSchedulesByGroup = candidateSchedules;
-      if (candidateWeights.size > 0) {
-        await setMeta(this.sql, APPLIED_WEIGHTS_KEY, serializeWeightsMap(candidateWeights)).catch(() => {});
-      }
     }
     this.lastWeightFitAt = nowMs;
 
@@ -3064,12 +3020,14 @@ export class SubscriptionSyncEngine {
     const updateWeeks: (number | null)[] = [];
     const updateCosts: (number | null)[] = [];
     const nextAccounts = new Map<string, AccountCacheState>();
+    const meter = new CodexMeter(this.codexFromMs, true);
 
     for (const key of accountKeys) {
       const evs = eventsByAccount.get(key)!;
-      const provider = evs[0]!.provider;
-      const source = evs[0]!.source;
+      const provider = evs[0]?.provider ?? "codex";
+      const source = evs[0]?.source ?? key.slice(provider.length + 1);
       const rawProviders = new Set(evs.map((e) => e.rawProvider));
+      rawProviders.add(provider);
       const sub = this.subs.get(key) ?? null;
       const cleanSamples = this.cleanSamplesByAccount.get(key) ?? [];
       const eventQuotaPoints = compactEventQuotaPoints(evs);
@@ -3092,6 +3050,15 @@ export class SubscriptionSyncEngine {
         weights,
         weightsAt,
         costPerWeekAt,
+        codex:
+          provider === "codex"
+            ? meter.account(
+                source,
+                effectiveAccountPlan(provider, sub, this.planByAccount.get(key) ?? null, segments),
+                segments,
+                null,
+              )
+            : undefined,
         samplesAlreadyCleaned: true,
         nowMs,
       });
@@ -3104,12 +3071,12 @@ export class SubscriptionSyncEngine {
         cycleRates: cycleRatesOf(cycles),
         upgradeSig,
         eventQuotaPoints,
-        lastEventQuotaTsMs: evs[evs.length - 1]!.tsMs,
+        lastEventQuotaTsMs: evs.at(-1)?.tsMs ?? -Infinity,
       });
 
       for (const ev of evs) {
         const res = results.get(ev.eventId) ?? { quotaWeeks: null, subCostUsd: null };
-        if (shouldUpdateEvent(ev, res, trailingIds.has(ev.eventId))) {
+        if (shouldUpdateEvent(ev, res, !opts.exact && trailingIds.has(ev.eventId))) {
           updateIds.push(ev.eventId);
           updateWeeks.push(res.quotaWeeks);
           updateCosts.push(res.subCostUsd);
@@ -3117,9 +3084,12 @@ export class SubscriptionSyncEngine {
       }
     }
 
+    await applyEventCostUpdates(this.sql, updateIds, updateWeeks, updateCosts, meter);
+    if (!opts.exact && !keepExisting && candidateWeights.size > 0) {
+      await setMeta(this.sql, APPLIED_WEIGHTS_KEY, serializeWeightsMap(candidateWeights)).catch(() => {});
+    }
     this.accounts = nextAccounts;
     this.initialized = true;
-    await applyEventCostUpdates(this.sql, updateIds, updateWeeks, updateCosts);
     return { accounts: accountKeys.length, eventsChecked: eventRows.length, eventsUpdated: updateIds.length };
   }
 
@@ -3138,7 +3108,24 @@ export class SubscriptionSyncEngine {
         const parsed = parseQuotaSamples(rows);
         const pts = parsed.samplesByAccount.get(key) ?? [];
         this.samplesByAccount.set(key, pts);
-        this.cleanSamplesByAccount.set(key, filterGlitchSamples(pts));
+        const cleaned = filterGlitchSamples(pts);
+        const state = this.accounts.get(key);
+        if (p === "codex" && state?.checkpoint) {
+          const boundary = state.checkpoint.boundaryTsMs;
+          const previous = this.cleanSamplesByAccount.get(key) ?? [];
+          // A backfilled or corrected poll can change previously settled gaps.
+          const changed = (a: QuotaPoint[], b: QuotaPoint[]) =>
+            a.some(
+              (v, i) =>
+                v.tsMs <= boundary &&
+                (v.tsMs !== b[i]?.tsMs ||
+                  v.usedPct !== b[i]?.usedPct ||
+                  v.resetAtMs !== b[i]?.resetAtMs ||
+                  v.plan !== b[i]?.plan),
+            );
+          if (changed(cleaned, previous) || changed(previous, cleaned)) state.checkpoint = null;
+        }
+        this.cleanSamplesByAccount.set(key, cleaned);
         const discovered = parsed.planByAccount.get(key);
         if (discovered) this.planByAccount.set(key, discovered);
       }),
@@ -3211,7 +3198,7 @@ export class SubscriptionSyncEngine {
    * sync if `subscriptions` / `model_prices` / `model_price_overrides` changed.
    */
   async syncDirtyAccounts(
-    dirty: readonly { provider: string; source: string }[],
+    dirty: readonly DirtyAccount[],
     opts: { checkWeightRefit?: boolean; nowMs?: number } = {},
   ): Promise<RecomputeResult> {
     const nowMs = opts.nowMs ?? Date.now();
@@ -3237,12 +3224,15 @@ export class SubscriptionSyncEngine {
     }
 
     // Deduplicate dirty targets by canonical account key.
-    const targets = new Map<string, { provider: string; rawProvider: string; source: string }>();
+    const targets = new Map<string, DirtyAccount & { rawProvider: string }>();
     for (const d of dirty) {
       if (!d.source) continue;
       const p = d.provider.toLowerCase();
       const k = accountKey(p, d.source);
-      if (!targets.has(k)) targets.set(k, { provider: p, rawProvider: d.provider, source: d.source });
+      const earlier = targets.get(k);
+      if (!earlier || (d.earliestMs ?? Infinity) < (earlier.earliestMs ?? Infinity)) {
+        targets.set(k, { ...d, provider: p, rawProvider: d.provider });
+      }
     }
     if (targets.size === 0) {
       return { accounts: 0, eventsChecked: 0, eventsUpdated: 0 };
@@ -3252,6 +3242,10 @@ export class SubscriptionSyncEngine {
     const updateWeeks: (number | null)[] = [];
     const updateCosts: (number | null)[] = [];
     let eventsChecked = 0;
+    const meter = new CodexMeter(this.codexFromMs, false);
+    // Any failure while advancing cached timelines requires a full replay
+    // on the next run. The database keeps the last committed costs and meter.
+    this.initialized = false;
 
     for (const [key, target] of targets) {
       let state = this.accounts.get(key);
@@ -3273,35 +3267,42 @@ export class SubscriptionSyncEngine {
 
       const fetchEventsFrom = async (fromMs: number | null): Promise<StoredEvent[]> => {
         const providerList = [...state!.rawProviders];
-        const rows =
-          fromMs !== null
-            ? await this.sql<Record<string, unknown>[]>`
-                select event_id, provider, source, ts, model, speed,
-                       input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
-                       output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
-                       failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
-                from events
-                where provider = any(${providerList}::text[])
-                  and source = ${state!.source}
-                  and source is not null
-                  and ts >= ${new Date(fromMs).toISOString()}`
-            : await this.sql<Record<string, unknown>[]>`
-                select event_id, provider, source, ts, model, speed,
-                       input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
-                       output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
-                       failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
-                from events
-                where provider = any(${providerList}::text[])
-                  and source = ${state!.source}
-                  and source is not null`;
+        const rows = await this.sql<Record<string, unknown>[]>`
+          select event_id, provider, source, ts, model, speed,
+                 case when lower(provider) = 'codex' then codex_forwarded_speed(effective_service_tier, service_tier) end as forwarded_speed,
+                 input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+                 output_tokens, reasoning_tokens, unclassified_tokens, total_tokens::float8 as total_tokens,
+                 failed, quota_used_pct, quota_reset_at, quota_weeks, sub_cost_usd
+          from events
+          where provider = any(${providerList}::text[])
+            and source = ${state!.source}
+            and source is not null
+            and ts >= ${fromMs === null ? "-infinity" : new Date(fromMs).toISOString()}`;
         const parsed = rows.map((r) => parseStoredEvent(r, this.rates));
         sortStoredEvents(parsed);
         return parsed;
       };
 
-      let tailEvents = await fetchEventsFrom(state.checkpoint ? state.checkpoint.boundaryTsMs : null);
+      if (
+        state.provider === "codex" &&
+        state.checkpoint &&
+        (target.earliestMs ?? Infinity) <= state.checkpoint.boundaryTsMs
+      ) {
+        state.checkpoint = null;
+      }
+      if (!state.checkpoint) {
+        state.eventQuotaPoints = [];
+        state.lastEventQuotaTsMs = -Infinity;
+      } else if (state.provider === "codex" && (target.earliestMs ?? Infinity) <= state.lastEventQuotaTsMs) {
+        // A turn completed out of order inside the open tail. Rebuild the
+        // same suffix of the billing timeline as the attribution stream.
+        const boundary = state.checkpoint.boundaryTsMs;
+        state.eventQuotaPoints = state.eventQuotaPoints.filter((pt) => pt.tsMs < boundary);
+        state.lastEventQuotaTsMs = boundary - 1;
+      }
+      let tailEvents = await fetchEventsFrom(state.checkpoint?.boundaryTsMs ?? null);
       eventsChecked += tailEvents.length;
-      if (tailEvents.length === 0) continue;
+      if (tailEvents.length === 0 && state.provider !== "codex") continue;
 
       // Append any newly arrived quota-header change points to the account's compacted timeline.
       const newerEvents = tailEvents.filter((e) => e.tsMs > state.lastEventQuotaTsMs);
@@ -3334,7 +3335,7 @@ export class SubscriptionSyncEngine {
         tailEvents = await fetchEventsFrom(null);
         eventsChecked += tailEvents.length;
         state.eventQuotaPoints = compactEventQuotaPoints(tailEvents);
-        state.lastEventQuotaTsMs = tailEvents[tailEvents.length - 1]!.tsMs;
+        state.lastEventQuotaTsMs = tailEvents.at(-1)?.tsMs ?? -Infinity;
         costFn = buildAccountCostFn(
           state.provider,
           sub,
@@ -3359,6 +3360,15 @@ export class SubscriptionSyncEngine {
         weightsAt,
         costPerWeekAt: costFn.costPerWeekAt,
         initial: initialCheckpoint,
+        codex:
+          state.provider === "codex"
+            ? meter.account(
+                state.source,
+                effectiveAccountPlan(state.provider, sub, this.planByAccount.get(key) ?? null, costFn.segments),
+                costFn.segments,
+                initialCheckpoint?.boundaryTsMs ?? null,
+              )
+            : undefined,
         samplesAlreadyCleaned: true,
         nowMs,
       });
@@ -3376,14 +3386,15 @@ export class SubscriptionSyncEngine {
       }
     }
 
-    await applyEventCostUpdates(this.sql, updateIds, updateWeeks, updateCosts);
+    await applyEventCostUpdates(this.sql, updateIds, updateWeeks, updateCosts, meter);
+    this.initialized = true;
     return { accounts: targets.size, eventsChecked, eventsUpdated: updateIds.length };
   }
 }
 
 export interface SubscriptionSyncHandle {
   /** Trigger an incremental recomputation soon (debounced) for the given accounts. */
-  nudge: (accounts?: readonly { provider: string; source: string }[]) => void;
+  nudge: (accounts?: readonly DirtyAccount[]) => void;
   stop: () => void;
 }
 
@@ -3396,22 +3407,24 @@ export function scheduleSubscriptionSync(
   sql: Db,
   proxy: ProxyClient | null,
   everySeconds: number,
+  codexFromMs: number | null = null,
   log: (message: string) => void = (m) => console.log(`[subscriptions] ${m}`),
 ): SubscriptionSyncHandle {
-  const engine = new SubscriptionSyncEngine(sql);
+  const engine = new SubscriptionSyncEngine(sql, codexFromMs);
   let busy = false;
   let pendingNudge = false;
   let stopped = false;
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null;
-  const dirtyAccounts = new Map<string, { provider: string; source: string }>();
+  const dirtyAccounts = new Map<string, DirtyAccount>();
   const knownPushedEndsAt = new Map<string, number | null>();
 
-  const queueAccounts = (accounts?: readonly { provider: string; source: string }[]) => {
+  const queueAccounts = (accounts?: readonly DirtyAccount[]) => {
     if (!accounts) return;
     for (const acc of accounts) {
       if (!acc.source) continue;
       const k = accountKey(acc.provider, acc.source);
-      if (!dirtyAccounts.has(k)) dirtyAccounts.set(k, acc);
+      const previous = dirtyAccounts.get(k);
+      if (!previous || (acc.earliestMs ?? Infinity) < (previous.earliestMs ?? Infinity)) dirtyAccounts.set(k, acc);
     }
   };
 

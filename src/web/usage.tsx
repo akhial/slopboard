@@ -138,7 +138,10 @@ export function Usage({ board, section, ...planProps }: QuotaPlanProps & { secti
         </>
       ) : section === "models" ? (
         <>
-          <CodexSpeeds models={board.models} />
+          <CodexSpeeds
+            models={board.models}
+            quotaHref={board.codexAttribution ? hrefFor({ view: "spending", spending: "codex" }) : undefined}
+          />
           <Models board={board} />
         </>
       ) : section === "requests" ? (

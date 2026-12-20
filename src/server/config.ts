@@ -26,6 +26,8 @@ export interface Config {
   pricesRefreshHours: number;
   /** Seconds between quota-history syncs and subscription cost recomputations. */
   subscriptionSyncSeconds: number;
+  /** Start applying Codex estimates at UTC midnight. Null keeps spend in preview mode. */
+  codexAttributionFromMs: number | null;
   /** Optional target active subscription count/range (e.g. "claude:5-6" or "5-6") for board reminders & burn sprints. */
   subscriptionTarget: SubscriptionTargets | null;
   /** Optional passphrase enabling the /settings admin UI and /api/admin/* endpoints. Null disables admin. */
@@ -75,8 +77,19 @@ export function loadConfig(env: Env = process.env): Config {
   const boardTz = env.BOARD_TZ?.trim() || "UTC";
   if (!isValidTimeZone(boardTz)) throw new Error(`BOARD_TZ "${boardTz}" is not an IANA time zone`);
 
+  const from = env.CODEX_ATTRIBUTION_FROM?.trim();
+  let codexAttributionFromMs: number | null = null;
+  if (from) {
+    const ms = Date.parse(from);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== from) {
+      throw new Error("CODEX_ATTRIBUTION_FROM must be a UTC date (YYYY-MM-DD) or empty for preview");
+    }
+    codexAttributionFromMs = ms;
+  }
+
   return {
     databaseUrl,
+    codexAttributionFromMs,
     databaseRoUrl: env.DATABASE_RO_URL?.trim() || null,
     proxyUrl: env.PROXY_URL?.trim().replace(/\/+$/, "") || null,
     proxyManagementKey: env.PROXY_MANAGEMENT_KEY?.trim() ?? "",
