@@ -11,8 +11,8 @@
 //      (from per-event response headers merged with CLIProxyAPI's quota history)
 //      are split across the events that caused each tick, weighted by empirical
 //      per-model API cost multipliers fitted from observed 5% quota bins.
-//      For Codex, compare this with the speed-aware proxy estimate and optionally
-//      separate unexplained quota before charging eligible events.
+//      For Codex, use the forwarded speed to estimate proxy consumption
+//      and separate unexplained quota before charging eligible events.
 //   3. Persistence: `quota_weeks` and `sub_cost_usd` are written back onto
 //      `events` so board queries and POST /api/sql stay fast and consistent.
 
@@ -1356,7 +1356,7 @@ export function attributeAccountEventsWithState(
   const maybeAdvanceCheckpoint = (index: number) => {
     const atTsMs = items[index]!.tsMs;
     if (batch.length !== 0 || atTsMs > checkpointCutoffMs) return;
-    // The meter replaces periods strictly after this timestamp. Never
+    // The meter replaces gaps strictly after this timestamp. Never
     // checkpoint between a turn and a poll sharing the same millisecond.
     if (codex && items[index + 1]?.tsMs === atTsMs) return;
     const history = codex?.checkpoint();
@@ -1528,7 +1528,7 @@ export function attributeAccountEventsWithState(
       batch = preReset;
       flushTrailing(false);
       batch = postReset;
-      codex?.reset(it.usedPct ? Math.min(it.tsMs, boundaryMs) : it.tsMs);
+      codex?.reset(it.tsMs);
       hw = 0;
       curResetAtMs = it.resetAtMs;
       if (it.kind === "event") batch.push(it.ev);
@@ -2411,8 +2411,8 @@ async function applyEventCostUpdates(
  * sorts per-account slices in memory so Postgres never spills external sort
  * temp files to disk.
  */
-export async function recomputeSubscriptionCosts(sql: Db, codexFromMs: number | null = null): Promise<RecomputeResult> {
-  return new SubscriptionSyncEngine(sql, codexFromMs).syncFull({ forceWeights: true, exact: true });
+export async function recomputeSubscriptionCosts(sql: Db): Promise<RecomputeResult> {
+  return new SubscriptionSyncEngine(sql).syncFull({ forceWeights: true, exact: true });
 }
 
 // ------------------------------------------------------------ admin helpers
@@ -2895,10 +2895,7 @@ export class SubscriptionSyncEngine {
   private weightSchedulesByGroup = new Map<string, GroupWeightSchedule>();
   private accounts = new Map<string, AccountCacheState>();
 
-  constructor(
-    private readonly sql: Db,
-    private readonly codexFromMs: number | null = null,
-  ) {}
+  constructor(private readonly sql: Db) {}
 
   private async fetchConfigStamp(): Promise<string> {
     const [row] = await this.sql<Record<string, unknown>[]>`
@@ -3020,7 +3017,7 @@ export class SubscriptionSyncEngine {
     const updateWeeks: (number | null)[] = [];
     const updateCosts: (number | null)[] = [];
     const nextAccounts = new Map<string, AccountCacheState>();
-    const meter = new CodexMeter(this.codexFromMs, true);
+    const meter = new CodexMeter(true);
 
     for (const key of accountKeys) {
       const evs = eventsByAccount.get(key)!;
@@ -3242,7 +3239,7 @@ export class SubscriptionSyncEngine {
     const updateWeeks: (number | null)[] = [];
     const updateCosts: (number | null)[] = [];
     let eventsChecked = 0;
-    const meter = new CodexMeter(this.codexFromMs, false);
+    const meter = new CodexMeter(false);
     // Any failure while advancing cached timelines requires a full replay
     // on the next run. The database keeps the last committed costs and meter.
     this.initialized = false;
@@ -3407,10 +3404,9 @@ export function scheduleSubscriptionSync(
   sql: Db,
   proxy: ProxyClient | null,
   everySeconds: number,
-  codexFromMs: number | null = null,
   log: (message: string) => void = (m) => console.log(`[subscriptions] ${m}`),
 ): SubscriptionSyncHandle {
-  const engine = new SubscriptionSyncEngine(sql, codexFromMs);
+  const engine = new SubscriptionSyncEngine(sql);
   let busy = false;
   let pendingNudge = false;
   let stopped = false;

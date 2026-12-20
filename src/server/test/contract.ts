@@ -204,29 +204,6 @@ const BOARD: Spec = {
       topPersonId: "string?",
     },
   ],
-  codexAttribution: {
-    _nullable: true,
-    observedUsd: "number",
-    modeledUsd: "number",
-    apiUsd: "number",
-    unexplainedUsd: "number",
-    idleUsd: "number",
-    pendingUsd: "number",
-    appliedUsd: "number",
-    checkedPoints: "number",
-    appliedPoints: "number",
-    periods: [
-      {
-        start: "iso",
-        end: "iso",
-        points: "number",
-        gapPoints: "number",
-        gapUsd: "number",
-        idle: "boolean",
-        applied: "boolean",
-      },
-    ],
-  },
   providerEconomics: [
     {
       provider: "string",

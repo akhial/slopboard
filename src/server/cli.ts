@@ -644,7 +644,7 @@ async function run(argv: string[]): Promise<number> {
           plan: planRaw,
           note: options.get("--note"),
         });
-        const res = await recomputeSubscriptionCosts(sql, config.codexAttributionFromMs);
+        const res = await recomputeSubscriptionCosts(sql);
         const costLabel =
           sub.monthly_cost_usd !== null ? `$${sub.monthly_cost_usd.toFixed(2)}/mo` : "auto plan default";
         out(
@@ -663,7 +663,7 @@ async function run(argv: string[]): Promise<number> {
           throw new UsageError(`--at must be a valid timestamp, got "${atRaw}"`);
         }
         const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, cancelledAt);
-        const res = await recomputeSubscriptionCosts(sql, config.codexAttributionFromMs);
+        const res = await recomputeSubscriptionCosts(sql);
         const endsAtMs = subscriptionEndsAtMs(cancelledAt.getTime(), sub.billing_day);
         const endsLabel = endsAtMs !== null ? ` (ends ${new Date(endsAtMs).toISOString().slice(0, 10)})` : "";
         out(
@@ -675,7 +675,7 @@ async function run(argv: string[]): Promise<number> {
       case "subscriptions uncancel": {
         needArgs(args, 2, "subscriptions uncancel <provider> <account>");
         const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, null);
-        const res = await recomputeSubscriptionCosts(sql, config.codexAttributionFromMs);
+        const res = await recomputeSubscriptionCosts(sql);
         out(`Uncancelled ${sub.provider} ${sub.source}. Recomputed ${res.eventsUpdated} event(s).`);
         await maybeSyncEndDatesToProxy([{ provider: sub.provider, source: sub.source }]);
         return 0;
@@ -683,7 +683,7 @@ async function run(argv: string[]): Promise<number> {
       case "subscriptions delete": {
         needArgs(args, 2, "subscriptions delete <provider> <account>");
         const gone = await deleteSubscription(sql, args[0]!, args[1]!);
-        const res = await recomputeSubscriptionCosts(sql, config.codexAttributionFromMs);
+        const res = await recomputeSubscriptionCosts(sql);
         out(
           (gone
             ? `Removed explicit subscription for ${args[0]} ${args[1]}.`
@@ -696,7 +696,7 @@ async function run(argv: string[]): Promise<number> {
         needArgs(args, 0, "subscriptions sync");
         const client = proxy();
         const synced = await syncQuotaHistory(sql, client);
-        const res = await recomputeSubscriptionCosts(sql, config.codexAttributionFromMs);
+        const res = await recomputeSubscriptionCosts(sql);
         if (!synced.enabled) {
           out(`Proxy quota history is disabled. Recomputed ${res.eventsUpdated} event(s) from stored data.`);
         } else {
@@ -715,7 +715,7 @@ async function run(argv: string[]): Promise<number> {
       }
       case "subscriptions recompute": {
         needArgs(args, 0, "subscriptions recompute");
-        const res = await recomputeSubscriptionCosts(sql, config.codexAttributionFromMs);
+        const res = await recomputeSubscriptionCosts(sql);
         out(`Recomputed ${res.eventsUpdated} / ${res.eventsChecked} event(s) across ${res.accounts} accounts.`);
         return 0;
       }

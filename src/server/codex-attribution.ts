@@ -23,22 +23,11 @@ export interface CodexHistory {
   samples: Sample[];
 }
 
-export interface CodexPeriod {
-  startMs: number;
-  endMs: number;
-  status: "modeled" | "idle" | "fallback" | "pending";
-  points: number;
-  gap: number;
-  costUsd: number;
-  apiUsd: number;
-  applied: boolean;
-}
-
 export interface CodexAccount {
   plan: string;
   segments: readonly TierSegment[];
-  applyFromMs: number | null;
-  periods: CodexPeriod[];
+  /** Meter points outside event costs, keyed by reading time for capacity planning. */
+  gaps: Map<number, number>;
 }
 
 function median(values: number[]): number {
@@ -90,7 +79,8 @@ function stable(values: number[], price: number): boolean {
 }
 
 interface Tick {
-  period: CodexPeriod;
+  at: number;
+  points: number;
   events: readonly AttrEvent[];
   weights: number[];
   pricePerWeek: number;
@@ -98,8 +88,8 @@ interface Tick {
   sample: Sample | null;
 }
 
-function shortfall({ period, predicted }: Tick) {
-  return predicted < period.points * (1 - MIN_GAP_SHARE) ? period.points - predicted : 0;
+function shortfall({ points, predicted }: Tick) {
+  return predicted < points * (1 - MIN_GAP_SHARE) ? points - predicted : 0;
 }
 
 /** One instance per account pass. Only completed blocks can enter a checkpoint. */
@@ -137,6 +127,12 @@ export class CodexAttribution {
     return index < 0 ? plan : segments[index]!.plan;
   }
 
+  private recordGap(at: number, points: number) {
+    // An event and a poll can advance the meter in the same millisecond.
+    const { gaps } = this.account;
+    gaps.set(at, (gaps.get(at) ?? 0) + points);
+  }
+
   observe(at: number, points: number, events: readonly AttrEvent[], first: boolean) {
     const start = this.start ?? at;
     this.start = at;
@@ -152,21 +148,9 @@ export class CodexAttribution {
       this.closeBlock();
       return;
     }
-    const period: CodexPeriod = {
-      startMs: start,
-      endMs: at,
-      status: "fallback",
-      points,
-      gap: 0,
-      costUsd: (points * price) / 100,
-      apiUsd: 0,
-      applied: false,
-    };
-    this.account.periods.push(period);
     if (events.length === 0) {
       this.closeBlock();
-      period.status = "idle";
-      period.gap = points;
+      this.recordGap(at, points);
       return;
     }
     const previous = this.block.at(-1);
@@ -185,7 +169,6 @@ export class CodexAttribution {
     let sample: Sample | null = null;
     let mixed = false;
     let predicted = 0;
-    let apiUsd = 0;
     const weights: number[] = [];
     for (const ev of events) {
       if (ev.failed && ev.totalTokens === 0) {
@@ -204,7 +187,6 @@ export class CodexAttribution {
         this.closeBlock();
         return;
       }
-      apiUsd += ev.apiCostUsd;
       const key = speed === "fast" ? "fast" : "base";
       sample ??= { at, model: ev.model, base: 0, fast: 0 };
       if (sample.model !== ev.model) mixed = true;
@@ -227,16 +209,14 @@ export class CodexAttribution {
       return;
     }
 
-    period.status = "pending";
-    period.apiUsd = apiUsd;
-    this.block.push({ period, events, weights, pricePerWeek: price, predicted, sample });
-    const observed = this.block.reduce((n, t) => n + t.period.points, 0);
+    this.block.push({ at, points, events, weights, pricePerWeek: price, predicted, sample });
+    const observed = this.block.reduce((n, t) => n + t.points, 0);
     if (observed < BLOCK_POINTS) return;
     // Don't split a run of shortfalls just because it started near the end
     // of the block. Give it up to five points, or stop when it recovers.
     let trailing = 0;
     for (let i = this.block.length - 1; i >= 0 && shortfall(this.block[i]!); i--) {
-      trailing += this.block[i]!.period.points;
+      trailing += this.block[i]!.points;
     }
     if (!trailing || trailing >= BLOCK_POINTS) this.closeBlock();
   }
@@ -251,11 +231,10 @@ export class CodexAttribution {
   // quota. Spread a confirmed gap only over ticks that actually fell short.
   private closeBlock() {
     if (!this.block.length) return;
-    const observed = this.block.reduce((sum, t) => sum + t.period.points, 0);
+    const observed = this.block.reduce((sum, t) => sum + t.points, 0);
     // A reset, price change or unsupported tick can cut the block short.
     // A single rounding error in that tail isn't enough to change spend.
     if (observed < BLOCK_POINTS) {
-      for (const { period } of this.block) period.status = "fallback";
       this.block = [];
       return;
     }
@@ -266,19 +245,12 @@ export class CodexAttribution {
     const possible = shortfalls.reduce((sum, n) => sum + n, 0);
     const delta = observed - predicted;
     const gap = delta > observed * MIN_GAP_SHARE ? Math.min(delta, possible) : 0;
-    for (const [
-      index,
-      { period, pricePerWeek, predicted: estimate, events, weights, sample },
-    ] of this.block.entries()) {
-      period.status = "modeled";
-      if (gap > 0) period.gap = shortfalls[index]! * (gap / possible);
-      if (sample && period.gap === 0) this.learn(sample);
-      // Apply only after estimating the entire block. A dated cutover
-      // changes which events are charged, never the comparison itself.
-      const from = this.account.applyFromMs;
-      if (from === null || period.startMs < from || events[0]!.tsMs < from) continue;
-      period.applied = true;
-      const proxy = (period.points - period.gap) / 100;
+    for (const [index, tick] of this.block.entries()) {
+      const { at, points, pricePerWeek, predicted: estimate, events, weights, sample } = tick;
+      const unassigned = gap > 0 ? shortfalls[index]! * (gap / possible) : 0;
+      if (unassigned > 0) this.recordGap(at, unassigned);
+      else if (sample) this.learn(sample);
+      const proxy = (points - unassigned) / 100;
       for (let i = 0; i < events.length; i++) {
         const ev = events[i]!;
         const quotaWeeks = proxy * (weights[i]! / estimate);

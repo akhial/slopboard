@@ -117,15 +117,7 @@ function SpeedDial({ rows, total }: { rows: SpeedUsage[]; total: number }) {
   );
 }
 
-export function CodexSpeeds({
-  models,
-  profile = false,
-  quotaHref,
-}: {
-  models: SpeedModel[];
-  profile?: boolean;
-  quotaHref?: string;
-}) {
+export function CodexSpeeds({ models, profile = false }: { models: SpeedModel[]; profile?: boolean }) {
   const [modelId, setModelId] = useState("");
   const available = models.filter((m) => m.codexSpeeds.length > 0);
   const selected = available.find((m) => m.model === modelId);
@@ -206,11 +198,6 @@ export function CodexSpeeds({
       </div>
       <div className="speed-note">
         <p>Speeds reflect the tier the proxy forwarded.</p>
-        {quotaHref && (
-          <a href={quotaHref} onClick={go}>
-            Codex quota gaps <Icon name="open" />
-          </a>
-        )}
         <a
           href={hrefFor(
             profile

@@ -16,7 +16,6 @@ import type {
   TokenCounts,
 } from "../shared/api.ts";
 import { buildAwards, buildRecords, type PersonStats, type RecordInputs } from "./awards.ts";
-import { codexReport } from "./codex-meter.ts";
 import { num, numOrNull, type Db } from "./db.ts";
 import { displayModelName } from "./format.ts";
 import { buildHolderOverview } from "./holders.ts";
@@ -397,7 +396,6 @@ export async function buildBoard(
     poolSubRows,
     subscriptionOps,
     holdersOverview,
-    codexAttribution,
   ] = await Promise.all([
     query(sql, `select id, name from people order by id`),
     // 1. Single scan of compact 15-min bucket rollup for all range aggregates.
@@ -878,7 +876,6 @@ export async function buildBoard(
       tz,
       providers,
     }),
-    costMode === "subscription" && (!providers || providers.includes("codex")) ? codexReport(sql, since, now) : null,
   ]);
 
   const rollup = asJson<RangeRollupPayload>(rangeRollupRows[0]?.data);
@@ -1339,7 +1336,6 @@ export async function buildBoard(
     people,
     models,
     providerEconomics,
-    codexAttribution,
     monthlySpend,
     timeline,
     heatmap: slow.heatmap,

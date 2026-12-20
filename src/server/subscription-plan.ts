@@ -2027,14 +2027,13 @@ export async function buildSubscriptionPlans(
         order by 1`;
     }
 
-    // Capacity planning includes consumption that could not be assigned to
-    // a proxy request. Preview gaps are already in the per-event rollups.
+    // Count the whole meter for capacity, including quota outside proxy spend.
     if (provider === "codex") {
       const gaps = await sql<Record<string, unknown>[]>`
-        select date_trunc('hour', ended_at at time zone 'UTC') as hr,
-               sum(gap_points) as pct, 0 as tokens, sum(gap_points)/100 as qw
-        from codex_quota_periods
-        where ended_at >= ${lookbackStartIso} and (applied or status='idle') and gap_points > 0
+        select date_trunc('hour', ts at time zone 'UTC') as hr,
+               sum(points) as pct, 0 as tokens, sum(points)/100 as qw
+        from codex_quota_gaps
+        where ts >= ${lookbackStartIso}
         group by 1`;
       burnRows.push(...gaps);
     }
