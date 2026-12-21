@@ -1791,29 +1791,20 @@ export async function syncSubscriptionEndDatesToProxy(
 
   const desiredByAccount = new Map<string, number | null>();
   if (cancelledRows.length > 0) {
-    const sampleRows = await sql<Record<string, unknown>[]>`
-      select qs.provider, qs.source, qs.ts, qs.used_pct, qs.reset_at, qs.plan
-      from quota_samples qs
-      join subscriptions s
-        on lower(qs.provider) = lower(s.provider)
-       and qs.source = s.source
-      where qs.window_id = ${SEVEN_DAY_WINDOW}
-        and s.cancelled_at is not null
-      order by qs.provider, qs.source, qs.ts`;
+    const [periods, sampleRows] = await Promise.all([
+      loadSubscriptionPeriods(sql),
+      sql<Record<string, unknown>[]>`
+        select qs.provider, qs.source, qs.ts, qs.used_pct, qs.reset_at, qs.plan
+        from quota_samples qs
+        join subscriptions s
+          on lower(qs.provider) = lower(s.provider)
+         and qs.source = s.source
+        where qs.window_id = ${SEVEN_DAY_WINDOW}
+          and s.cancelled_at is not null
+        order by qs.provider, qs.source, qs.ts`,
+    ]);
 
-    const samplesByAccount = new Map<string, QuotaPoint[]>();
-    for (const r of sampleRows) {
-      const key = accountKey(String(r.provider).toLowerCase(), String(r.source));
-      let list = samplesByAccount.get(key);
-      if (!list) samplesByAccount.set(key, (list = []));
-      list.push({
-        tsMs: toMs(r.ts),
-        usedPct: num(r.used_pct),
-        resetAtMs: toMsOrNull(r.reset_at),
-        plan: r.plan ? String(r.plan) : null,
-      });
-    }
-
+    const { samplesByAccount } = parseQuotaSamples(sampleRows);
     for (const r of cancelledRows) {
       const provider = String(r.provider).toLowerCase();
       const source = String(r.source);
@@ -1821,15 +1812,15 @@ export async function syncSubscriptionEndDatesToProxy(
       const cancelledAtMs = toMsOrNull(r.cancelled_at);
       const explicitBillingDay = r.billing_day === null ? null : num(r.billing_day);
       const updatedAtMs = toMsOrNull(r.updated_at);
-      const segments = extractTierSegments(samplesByAccount.get(key) ?? [], provider);
-      const { billingDay } = resolveEffectiveBillingDay(
+      const { endsAtMs } = paidTimeline(
         provider,
+        samplesByAccount.get(key) ?? [],
         explicitBillingDay,
         updatedAtMs,
-        segments,
         cancelledAtMs,
+        periods.get(key),
       );
-      desiredByAccount.set(key, subscriptionEndsAtMs(cancelledAtMs, billingDay));
+      desiredByAccount.set(key, endsAtMs);
     }
   }
 
