@@ -168,6 +168,49 @@ describe("analytics rollups", () => {
     expect(b3.totals.failedRequests).toBe(0);
   });
 
+  test("upgrading historical Helium usage combines both reports and keeps each variant's price", async () => {
+    await db.sql`truncate events restart identity cascade`;
+    await db.sql`
+      insert into model_price_overrides (model, input_cost_per_token, output_cost_per_token)
+      values ('gemini-helium-high', 0.003, 0), ('gemini-helium-low', 0.001, 0)`;
+    const at = new Date(Date.now() - 3_600_000);
+    const legacy = ["gemini-helium-high", "gemini-helium-low"].map((model) => ({
+      ...ev({
+        kind: "gemini",
+        apiKey: KEY_ALICE,
+        at,
+        model,
+        usage: { input: 1000, cacheRead: 0, cacheWrite: 0, answer: 0, reasoning: 0 },
+      }),
+      provider: "antigravity",
+      requested_model: model,
+    }));
+    await insertEvents(db.sql, [
+      ...legacy,
+      { ...ev({ apiKey: KEY_ALICE, at, model: "gemini-helium-low", failedStatus: 500 }), provider: "antigravity" },
+    ]);
+    resetBoardCaches(db.sql);
+    const before = await buildBoard(db.sql, "UTC", "all", 1);
+    expect(before.models).toHaveLength(2);
+
+    await db.sql.unsafe(await Bun.file(`${import.meta.dir}/../migrations/016_gemini_thinking_levels.sql`).text());
+    resetBoardCaches(db.sql);
+    const board = await buildBoard(db.sql, "UTC", "all", 1);
+    const detail = await buildPersonDetail(db.sql, "UTC", "alice", "all", 1);
+    for (const report of [board, detail!]) {
+      expect(report.models).toHaveLength(1);
+      expect(report.models[0]).toMatchObject({
+        model: "gemini-helium",
+        displayName: "Gemini Helium",
+        requests: 3,
+        tokens: { total: 2000 },
+        listCostUsd: 4,
+      });
+    }
+    expect(detail!.models[0]!.failedRequests).toBe(1);
+    expect(board.people.find((p) => p.id === "alice")!.topModel).toBe("Gemini Helium");
+  });
+
   test("events_source_buckets and rollup-backed admin/key stats match raw events across insert, update, delete, and truncate", async () => {
     await db.sql`truncate events restart identity cascade`;
     await ensureRollupsFresh(db.sql);
