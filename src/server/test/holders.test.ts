@@ -230,6 +230,34 @@ describe("holders engine", () => {
     expect(billing.totalProratedCostUsd).toBe(303.23);
   });
 
+  test("a tier spanning a restart keeps its price until the upgrade date", () => {
+    const upgrade = Date.parse("2024-02-15");
+    const sub: AccountSummary = {
+      ...makeSub("claude", "restart", "max20", 200),
+      startsOn: "2024-02-01",
+      periods: [
+        {
+          startMs: Date.parse("2024-01-01"),
+          endMs: Date.parse("2024-01-10"),
+          plan: "pro",
+          monthlyCostUsd: 18,
+          billingDay: 10,
+        },
+        { startMs: Date.parse("2024-02-01"), endMs: null },
+      ],
+      tierHistory: [
+        { startMs: Date.parse("2024-01-02"), endMs: upgrade, plan: "pro", monthlyCostUsd: 20 },
+        { startMs: upgrade, endMs: null, plan: "max20", monthlyCostUsd: 200 },
+      ],
+    };
+    const rate = (date: string) => summarizePoolSupply([sub], Date.parse(date)).get("claude")?.activeMonthlyCostUsd;
+    expect(rate("2024-01-05")).toBe(18);
+    expect(rate("2024-01-10")).toBeUndefined();
+    expect(rate("2024-02-01")).toBe(20);
+    expect(rate("2024-02-14")).toBe(20);
+    expect(rate("2024-02-15")).toBe(200);
+  });
+
   test("first-day starts, transfers and removals are billed once, even across New Year", () => {
     const supplyByProvider = summarizePoolSupply(
       [makeSub("claude", "c1", "max20", 200), makeSub("claude", "c2", "max20", 200)],

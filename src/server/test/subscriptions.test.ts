@@ -2183,6 +2183,30 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(await at("2024-02-05")).toBe(0);
   });
 
+  test("a quota upgrade during an unpaid gap cannot move the expiry sent to the proxy", async () => {
+    const { sql } = db;
+    const source = "gap-upgrade@example.com";
+    await sql`insert into subscriptions (provider, source, billing_day, updated_at, cancelled_at)
+      values ('claude', ${source}, 10, '2024-01-01', '2024-02-08')`;
+    await sql`insert into subscription_periods (provider, source, starts_on, ends_on, plan, monthly_cost_usd, billing_day)
+      values ('claude', ${source}, '2024-01-01', '2024-01-10', 'pro', 20, 10),
+             ('claude', ${source}, '2024-02-01', null, null, null, null)`;
+    await sql`insert into quota_samples (provider, source, window_id, ts, used_pct, plan)
+      values ('claude', ${source}, 'seven_day', '2024-01-02', 20, 'pro'),
+             ('claude', ${source}, 'seven_day', '2024-01-15', 0, 'max20'),
+             ('claude', ${source}, 'seven_day', '2024-02-01', 20, 'pro')`;
+    const account = (await listSubscriptions(sql)).find((s) => s.source === source)!;
+    expect(account.endsAt).toBe("2024-02-10T00:00:00.000Z");
+    const fake = new FakeProxy();
+    try {
+      fake.credentials = [{ id: "gap", name: "gap.json", provider: "claude", email: source }];
+      await syncSubscriptionEndDatesToProxy(sql, new ProxyClient(fake.url, fake.managementKey));
+      expect(fake.credentialPatches).toEqual([{ name: "gap", subscription_ends_at: account.endsAt }]);
+    } finally {
+      await fake.stop();
+    }
+  });
+
   test("syncSubscriptionEndDatesToProxy patches by ID, preserves unmanaged credentials, clears failed uncancels via live credential state, and scopes onlyAccounts", async () => {
     const fake = new FakeProxy();
     try {

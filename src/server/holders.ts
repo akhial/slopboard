@@ -170,12 +170,12 @@ export function summarizePoolSupply(
     if (!past && start != null && tierAtMs < start) continue;
     const endsMs = past?.endMs ?? (s.endsAt !== null ? Date.parse(s.endsAt) : null);
     if (endsMs !== null && nowMs >= endsMs) continue;
-    // Tier changes within a paid period still apply. A later reactivation
-    // cannot replace the rate saved for the last tier of a closed period.
-    const termStart = past?.startMs ?? start;
+    // The same tier can span a lapse and restart. Only the first observed
+    // tier can extend back to a paid start that predates quota polling.
     const tier = s.tierHistory?.find(
-      (t) => (t.endMs === null || tierAtMs < t.endMs) && (termStart == null || t.startMs >= termStart),
+      (t, index) => (index === 0 || t.startMs <= tierAtMs) && (t.endMs === null || tierAtMs < t.endMs),
     );
+    // The archived final rate takes precedence over later plan changes.
     const rate = past && (!tier?.endMs || tier.endMs >= past.endMs) ? past : (tier ?? s);
     const { plan, monthlyCostUsd } = rate;
     const cost = monthlyCostUsd ?? 0;
