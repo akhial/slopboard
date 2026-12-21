@@ -119,11 +119,9 @@ body:has(.settings-dialog[open]) {
 .subscription-add label {
   grid-column: span 2;
 }
-.subscription-add .subscription-account {
-  grid-column: span 4;
-}
+.subscription-add .subscription-account,
 .subscription-add .subscription-note {
-  grid-column: 1 / -1;
+  grid-column: span 4;
 }
 .subscription-add .settings-actions small {
   flex: 1 1 14rem;
@@ -423,7 +421,8 @@ body:has(.settings-dialog[open]) {
   .subscription-add label {
     grid-column: auto;
   }
-  .subscription-add :is(.subscription-provider, .subscription-account, .subscription-plan, .subscription-note) {
+  .subscription-add
+    :is(.subscription-provider, .subscription-account, .subscription-plan, .subscription-start, .subscription-note) {
     grid-column: 1 / -1;
   }
   .subscription-add .settings-actions {

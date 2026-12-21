@@ -61,7 +61,7 @@ import {
   deleteSubscription,
   listSubscriptions,
   recomputeSubscriptionCosts,
-  setSubscriptionCancelled,
+  setSubscriptionCancelledInTransaction,
   syncQuotaHistory,
   syncSubscriptionEndDatesToProxy,
   upsertSubscription,
@@ -349,10 +349,12 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     const billingDay = body.billingDay === null || body.billingDay === undefined ? null : Number(body.billingDay);
     const plan = typeof body.plan === "string" ? body.plan : null;
     const note = typeof body.note === "string" ? body.note : null;
+    if (body.startsOn !== undefined && typeof body.startsOn !== "string") return fail("invalid startsOn date", 400);
     try {
       await upsertSubscription(deps.sql, {
         provider,
         source,
+        startsOn: body.startsOn,
         monthlyCostUsd,
         billingDay,
         plan,
@@ -396,6 +398,10 @@ export function startServer(deps: ServerDeps): Server<undefined> {
     const source = typeof body.source === "string" ? body.source.trim() : "";
     if (!provider || !source) return fail("provider and source are required", 400);
     if (typeof body.cancelled !== "boolean") return fail("cancelled (boolean) is required", 400);
+    const resumedOn = body.resumedOn;
+    if (resumedOn !== undefined && (typeof resumedOn !== "string" || body.cancelled)) {
+      return fail("resumedOn requires a restart date and cancelled=false", 400);
+    }
     let cancelledAt: Date | null = null;
     if (body.cancelled) {
       if (typeof body.cancelledAt === "string" && body.cancelledAt.trim()) {
@@ -421,7 +427,7 @@ export function startServer(deps: ServerDeps): Server<undefined> {
             );
           }
         }
-        return setSubscriptionCancelled(tx, provider, source, cancelledAt);
+        return setSubscriptionCancelledInTransaction(tx, provider, source, cancelledAt, resumedOn);
       });
       if (updated instanceof Response) return updated;
       const sync = await syncSubscriptionEndDate(provider, source);

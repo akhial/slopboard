@@ -1870,18 +1870,20 @@ export async function buildSubscriptionPlans(
     const explicitBillingDay =
       sub && sub.billing_day !== null && sub.billing_day !== undefined ? num(sub.billing_day) : null;
     const subUpdatedAtMs = sub ? toMsOrNull(sub.updated_at) : null;
+    const cancelledAtMs = sub ? toMsOrNull(sub.cancelled_at) : null;
     const { billingDay, inferredFromUpgrade } = resolveEffectiveBillingDay(
       provider,
       explicitBillingDay,
       subUpdatedAtMs,
       segments,
+      cancelledAtMs,
     );
 
     let upgradeTimeOfDayMs: number | null = null;
     if (inferredFromUpgrade) {
       let latestUpgradeMs: number | null = null;
       for (const seg of segments) {
-        if (seg.isUpgrade) latestUpgradeMs = seg.startMs;
+        if (seg.isUpgrade && (cancelledAtMs === null || seg.startMs <= cancelledAtMs)) latestUpgradeMs = seg.startMs;
       }
       if (latestUpgradeMs !== null) {
         const d = new Date(latestUpgradeMs);
@@ -1900,7 +1902,6 @@ export async function buildSubscriptionPlans(
     const monthlyCostUsd = explicitCost ?? defaultPlanMonthlyCost(provider, plan);
     if (monthlyCostUsd === null || monthlyCostUsd <= 0) continue;
 
-    const cancelledAtMs = sub ? toMsOrNull(sub.cancelled_at) : null;
     const effectiveDay = billingDay ?? 1;
     const endsAtMs = subscriptionEndsAtMs(cancelledAtMs, effectiveDay);
 

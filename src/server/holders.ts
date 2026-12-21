@@ -17,14 +17,17 @@ import type {
   HolderSeatSegment,
   HolderSummary,
 } from "../shared/api.ts";
+import { parseIsoDate, todayInTz } from "./dates.ts";
 import { type Db, num } from "./db.ts";
 import { slugify } from "./format.ts";
 import { UsageError } from "./keys.ts";
+import { periodAt } from "./subscription-periods.ts";
 import { type AccountSummary, canonicalPlan, defaultPlanMonthlyCost, listSubscriptions } from "./subscriptions.ts";
+
+export { parseIsoDate, todayInTz } from "./dates.ts";
 
 const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
 const PROVIDER_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const EPSILON = 1e-9;
 
@@ -57,6 +60,13 @@ export interface AllocationRow {
   effectiveFrom: string;
   seats: number;
   note: string | null;
+}
+
+interface HolderAdvance {
+  holderId: string;
+  provider: string;
+  monthStart: string;
+  amountUsd: number;
 }
 
 export interface ProviderSupply {
@@ -105,38 +115,11 @@ function toIsoDate(value: unknown): string {
   return String(value).slice(0, 10);
 }
 
-/** Validates and normalizes an ISO date ("YYYY-MM-DD"). */
-export function parseIsoDate(raw: string): string {
-  const clean = raw.trim();
-  const m = ISO_DATE_RE.exec(clean);
-  if (!m) throw new UsageError(`date must be YYYY-MM-DD, got "${raw}"`);
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  const dt = new Date(Date.UTC(year, month - 1, day));
-  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
-    throw new UsageError(`invalid calendar date "${raw}"`);
-  }
-  return clean;
-}
-
 /** Validates a provider slug (e.g. "claude", "codex", "antigravity"). */
 export function normalizeProvider(raw: string): string {
   const clean = raw.trim().toLowerCase();
   if (!PROVIDER_RE.test(clean)) throw new UsageError(`invalid provider "${raw}"`);
   return clean;
-}
-
-/** Formats `nowMs` as "YYYY-MM-DD" in the given IANA timezone. */
-export function todayInTz(nowMs: number, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date(nowMs));
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 /** Account-equivalent weight for one upstream subscription (1.0 = standard $200-tier seat for that provider). */
@@ -160,20 +143,6 @@ export function defaultUnitMonthlyCost(provider: string): number {
   return defaultPlanMonthlyCost(p, topPlan) ?? 200;
 }
 
-function resolveTierAt(s: AccountSummary, atMs: number): { plan: string | null; monthlyCostUsd: number | null } {
-  const history = s.tierHistory;
-  if (!history || history.length <= 1) {
-    return { plan: s.plan, monthlyCostUsd: s.monthlyCostUsd };
-  }
-  for (const span of history) {
-    if (span.endMs === null || atMs < span.endMs) {
-      return { plan: span.plan, monthlyCostUsd: span.monthlyCostUsd };
-    }
-  }
-  const last = history[history.length - 1]!;
-  return { plan: last.plan, monthlyCostUsd: last.monthlyCostUsd };
-}
-
 /** Aggregates live upstream subscription supply per provider at `nowMs`. */
 export function summarizePoolSupply(
   subs: readonly AccountSummary[],
@@ -195,11 +164,22 @@ export function summarizePoolSupply(
 
   for (const s of subs) {
     const provider = s.provider.trim().toLowerCase();
-    const { plan, monthlyCostUsd } = resolveTierAt(s, tierAtMs);
+    const past = periodAt(s.periods, nowMs);
+    if (past === null) continue;
+    const start = s.startsOn ? Date.parse(s.startsOn) : s.tierHistory?.[0]?.startMs;
+    if (!past && start != null && tierAtMs < start) continue;
+    const endsMs = past?.endMs ?? (s.endsAt !== null ? Date.parse(s.endsAt) : null);
+    if (endsMs !== null && nowMs >= endsMs) continue;
+    // Tier changes within a paid period still apply. A later reactivation
+    // cannot replace the rate saved for the last tier of a closed period.
+    const termStart = past?.startMs ?? start;
+    const tier = s.tierHistory?.find(
+      (t) => (t.endMs === null || tierAtMs < t.endMs) && (termStart == null || t.startMs >= termStart),
+    );
+    const rate = past && (!tier?.endMs || tier.endMs >= past.endMs) ? past : (tier ?? s);
+    const { plan, monthlyCostUsd } = rate;
     const cost = monthlyCostUsd ?? 0;
-    const endsMs = s.endsAt !== null ? Date.parse(s.endsAt) : null;
-    const active = cost > 0 && (endsMs === null || nowMs < endsMs);
-    if (!active) continue;
+    if (cost <= 0) continue;
     const units = accountEquivalentUnits(provider, plan, monthlyCostUsd);
     if (units <= 0) continue;
 
@@ -503,16 +483,16 @@ function monthRange(month: string): {
 export function computeHolderMonthlyBilling(input: {
   holders: readonly HolderRow[];
   allocations: readonly AllocationRow[];
+  recordedAdvances?: readonly HolderAdvance[];
   supplyByProvider?: ReadonlyMap<string, ProviderSupply>;
   supplyForDay?: (dayStr: string, dayMs: number) => ReadonlyMap<string, ProviderSupply>;
   month: string;
   providersFilter?: readonly string[] | null;
 }): HolderMonthlyBilling {
-  const { year, monthNum, days } = monthRange(input.month);
+  const { year, monthNum, days, monthStart } = monthRange(input.month);
   const pad = (n: number) => String(n).padStart(2, "0");
-  const nextMonthYear = monthNum === 12 ? year + 1 : year;
-  const nextMonthNum = monthNum === 12 ? 1 : monthNum + 1;
-  const nextInvoiceDate = `${nextMonthYear}-${pad(nextMonthNum)}-01`;
+  const nextInvoiceMs = Date.UTC(year, monthNum, 1);
+  const nextInvoiceDate = toIsoDate(new Date(nextInvoiceMs));
   const fallbackSupply = input.supplyByProvider ?? new Map<string, ProviderSupply>();
 
   const seatSum = new Map<string, number>();
@@ -525,19 +505,30 @@ export function computeHolderMonthlyBilling(input: {
   const providersSeen = new Set<string>();
   const overAllocatedDates: string[] = [];
 
-  for (let d = 1; d <= days; d++) {
-    const dayStr = `${year}-${pad(monthNum)}-${pad(d)}`;
-    const dayMs = Date.UTC(year, monthNum - 1, d, 0, 0, 0);
-    const daySupply = input.supplyForDay ? input.supplyForDay(dayStr, dayMs) : fallbackSupply;
-    const snap = computeHolderOverview({
+  const snapshot = (dayStr: string, dayMs: number) =>
+    computeHolderOverview({
       holders: input.holders,
       allocations: input.allocations,
-      supplyByProvider: daySupply,
+      supplyByProvider: input.supplyForDay?.(dayStr, dayMs) ?? fallbackSupply,
       asOf: dayStr,
       providersFilter: input.providersFilter,
       recentLimit: 0,
       skipOverAllocatedSince: true,
     });
+
+  // The advance must match the next month's opening balance. Keep this
+  // snapshot out of the current month's seat-days, warnings and end rates.
+  const advances = new Map<string, number>();
+  for (const h of snapshot(nextInvoiceDate, nextInvoiceMs).holders) {
+    for (const p of h.providers) {
+      providersSeen.add(p.provider);
+      advances.set(`${h.id}\0${p.provider}`, p.monthlyCostUsd);
+    }
+  }
+
+  for (let d = 1; d <= days; d++) {
+    const dayStr = `${year}-${pad(monthNum)}-${pad(d)}`;
+    const snap = snapshot(dayStr, Date.UTC(year, monthNum - 1, d));
     if (snap.pools.some((p) => p.overAllocatedSeats > EPSILON)) {
       overAllocatedDates.push(dayStr);
     }
@@ -572,6 +563,21 @@ export function computeHolderMonthlyBilling(input: {
     }
   }
 
+  // A late first-day correction must settle against what actually went out.
+  // Use the same recorded advance on both sides of the month boundary, even for $0.
+  const recorded = new Set<string>();
+  for (const a of input.recordedAdvances ?? []) {
+    if (a.monthStart !== monthStart && a.monthStart !== nextInvoiceDate) continue;
+    if (input.providersFilter && !input.providersFilter.some((p) => p.toLowerCase() === a.provider)) continue;
+    providersSeen.add(a.provider);
+    const key = `${a.holderId}\0${a.provider}`;
+    if (a.monthStart === monthStart) {
+      startCostMap.set(key, a.amountUsd);
+      recorded.add(key);
+    } else {
+      advances.set(key, a.amountUsd);
+    }
+  }
   const providers = [...providersSeen].sort(compareProviders);
   let totalProratedCostUsd = 0;
   let totalNextInvoiceUsd = 0;
@@ -584,20 +590,23 @@ export function computeHolderMonthlyBilling(input: {
       const startSeats = round4(startSeatsMap.get(key) ?? 0);
       const avgSeats = round4((seatSum.get(key) ?? 0) / days);
       const endSeats = round4(endSeatsMap.get(key) ?? 0);
-      if (startSeats <= EPSILON && avgSeats <= EPSILON && endSeats <= EPSILON) continue;
+      const nextAdvanceUsd = advances.get(key) ?? 0;
+      if (!seatSum.has(key) && !nextAdvanceUsd && !recorded.has(key)) continue;
       const startCostUsd = round2(startCostMap.get(key) ?? 0);
       const proratedCostUsd = round2((costDaySum.get(key) ?? 0) / days);
       const endCostUsd = round2(endCostMap.get(key) ?? 0);
       const adjustmentUsd = round2(proratedCostUsd - startCostUsd);
-      const nextInvoiceUsd = round2(endCostUsd + adjustmentUsd);
+      const nextInvoiceUsd = round2(nextAdvanceUsd + adjustmentUsd);
       providerEntries.push({
         provider,
         startSeats,
+        advanceRecorded: recorded.has(key),
         avgSeats,
         endSeats,
         startCostUsd,
         proratedCostUsd,
         endCostUsd,
+        nextAdvanceUsd,
         adjustmentUsd,
         nextInvoiceUsd,
         segments: segmentsMap.get(key) ?? [],
@@ -607,9 +616,10 @@ export function computeHolderMonthlyBilling(input: {
     const startCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.startCostUsd, 0));
     const proratedCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.proratedCostUsd, 0));
     const endCostUsd = round2(providerEntries.reduce((sum, p) => sum + p.endCostUsd, 0));
-    if (avgTotalSeats <= EPSILON && startCostUsd <= EPSILON && endCostUsd <= EPSILON) continue;
+    if (providerEntries.length === 0) continue;
+    const nextAdvanceUsd = round2(providerEntries.reduce((sum, p) => sum + p.nextAdvanceUsd, 0));
     const adjustmentUsd = round2(proratedCostUsd - startCostUsd);
-    const nextInvoiceUsd = round2(endCostUsd + adjustmentUsd);
+    const nextInvoiceUsd = round2(nextAdvanceUsd + adjustmentUsd);
     totalProratedCostUsd += proratedCostUsd;
     totalNextInvoiceUsd += nextInvoiceUsd;
     holderEntries.push({
@@ -620,6 +630,7 @@ export function computeHolderMonthlyBilling(input: {
       startCostUsd,
       proratedCostUsd,
       endCostUsd,
+      nextAdvanceUsd,
       adjustmentUsd,
       nextInvoiceUsd,
       providers: providerEntries,
@@ -647,14 +658,14 @@ export function computeHolderMonthlyBilling(input: {
 }
 
 /** Returns recent calendar months (newest first, up to `limit`) starting at `asOf`'s month. */
-function recentBillingMonths(asOf: string, allocations: readonly AllocationRow[], limit = 6): string[] {
+function recentBillingMonths(asOf: string, effectiveDates: readonly string[], limit = 6): string[] {
   const year = Number(asOf.slice(0, 4));
   const month = Number(asOf.slice(5, 7));
-  const earliest = allocations.reduce<string | null>(
-    (min, a) => (min === null || a.effectiveFrom < min ? a.effectiveFrom : min),
-    null,
-  );
-  const earliestMonth = earliest ? earliest.slice(0, 7) : `${year}-${String(month).padStart(2, "0")}`;
+  const earliest = effectiveDates.reduce<string | null>((min, date) => (min === null || date < min ? date : min), null);
+  // A holder starting on the first appears on the preceding month's invoice.
+  const earliestMonth = earliest
+    ? toIsoDate(new Date(Date.parse(earliest) - 86_400_000)).slice(0, 7)
+    : asOf.slice(0, 7);
   const out: string[] = [];
   for (let i = 0; i < limit; i++) {
     const dt = new Date(Date.UTC(year, month - 1 - i, 1));
@@ -682,6 +693,7 @@ export function computeHolderMonthSummary(input: {
     holders: input.holders,
     allocations: input.allocations,
     supplyByProvider: endSupply,
+    supplyForDay: input.supplyForDay,
     asOf: monthEnd,
     providersFilter: input.providersFilter,
     recentLimit: 200,
@@ -699,6 +711,7 @@ export function computeHolderMonthSummary(input: {
   const rows: HolderMonthRow[] = [];
   for (const h of billing.holders) {
     for (const p of h.providers) {
+      if (!p.segments.length) continue; // Advance only, no seats in this reporting month.
       rows.push({
         holderId: h.holderId,
         holderName: h.holderName,
@@ -770,6 +783,29 @@ async function requireHolder(sql: Db, nameOrId: string): Promise<HolderRow> {
   const holder = await findHolder(sql, nameOrId);
   if (!holder) throw new UsageError(`no such holder: "${nameOrId}" (create it first with: holders add "${nameOrId}")`);
   return holder;
+}
+
+/** Set an actual advance for a single line, or restore the first-day estimate. */
+export async function setHolderAdvance(
+  sql: Db,
+  holderName: string,
+  providerName: string,
+  month: string,
+  amount: string,
+): Promise<void> {
+  const { id } = await requireHolder(sql, holderName);
+  const provider = normalizeProvider(providerName);
+  const { monthStart } = monthRange(month);
+  if (amount === "auto") {
+    await sql`delete from holder_advances where holder_id = ${id} and provider = ${provider} and month_start = ${monthStart}::date`;
+    return;
+  }
+  if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(amount))
+    throw new UsageError("advance must be a non-negative USD amount or auto");
+  await sql`
+    insert into holder_advances (holder_id, provider, month_start, amount_usd)
+    values (${id}, ${provider}, ${monthStart}::date, ${amount}::numeric)
+    on conflict (month_start, holder_id, provider) do update set amount_usd = excluded.amount_usd`;
 }
 
 export async function listHoldersRaw(sql: Db): Promise<HolderRow[]> {
@@ -1020,11 +1056,14 @@ export async function buildHolderOverview(
     opts.allocations ? Promise.resolve(opts.allocations) : listAllocationsRaw(sql),
     opts.subscriptions
       ? Promise.resolve(opts.subscriptions)
-      : listSubscriptions(sql, nowMs, { includeEventStats: false }),
+      : listSubscriptions(sql, nowMs, { includeEventStats: false, includeHistoryOnly: true }),
   ]);
-  const supplyByProvider = summarizePoolSupply(subs, nowMs);
   const supplyForDay = (_dayStr: string, dayMs: number) =>
     summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
+  const supplyByProvider =
+    asOf === todayInTz(nowMs, opts.tz ?? "UTC")
+      ? summarizePoolSupply(subs, nowMs)
+      : supplyForDay(asOf, Date.parse(asOf));
   return computeHolderOverview({
     holders,
     allocations,
@@ -1051,19 +1090,31 @@ export async function buildHolderMonthlyBilling(
   if (holders.length === 0) return [];
   const nowMs = opts.nowMs ?? Date.now();
   const asOf = opts.asOf ? parseIsoDate(opts.asOf) : todayInTz(nowMs, opts.tz ?? "UTC");
-  const [allocations, subs] = await Promise.all([
+  const [allocations, subs, recordedAdvances] = await Promise.all([
     opts.allocations ? Promise.resolve(opts.allocations) : listAllocationsRaw(sql),
     opts.subscriptions
       ? Promise.resolve(opts.subscriptions)
-      : listSubscriptions(sql, nowMs, { includeEventStats: false }),
+      : listSubscriptions(sql, nowMs, { includeEventStats: false, includeHistoryOnly: true }),
+    sql<HolderAdvance[]>`
+      select holder_id as "holderId", provider, month_start::text as "monthStart", amount_usd::float8 as "amountUsd"
+      from holder_advances`,
   ]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
   const supplyForDay = (_dayStr: string, dayMs: number) =>
     summarizePoolSupply(subs, dayMs, { tierAtMs: dayMs + 86_400_000 - 1 });
-  return recentBillingMonths(asOf, allocations).map((month) =>
+  const effectiveDates = [...allocations.map((a) => a.effectiveFrom), ...recordedAdvances.map((a) => a.monthStart)];
+  if (holders.some((h) => h.isRemainder)) {
+    for (const sub of subs) {
+      const firstPeriod = sub.periods?.[0];
+      if (firstPeriod) effectiveDates.push(toIsoDate(new Date(firstPeriod.startMs)));
+      else if (sub.startsOn && sub.monthlyCostUsd) effectiveDates.push(sub.startsOn);
+    }
+  }
+  return recentBillingMonths(asOf, effectiveDates).map((month) =>
     computeHolderMonthlyBilling({
       holders,
       allocations,
+      recordedAdvances,
       supplyByProvider,
       supplyForDay,
       month,
@@ -1081,7 +1132,7 @@ export async function buildHolderMonthReport(
   const nowMs = opts.nowMs ?? Date.now();
   const [allocations, subs] = await Promise.all([
     listAllocationsRaw(sql),
-    listSubscriptions(sql, nowMs, { includeEventStats: false }),
+    listSubscriptions(sql, nowMs, { includeEventStats: false, includeHistoryOnly: true }),
   ]);
   const supplyByProvider = summarizePoolSupply(subs, nowMs);
   const supplyForDay = (_dayStr: string, dayMs: number) =>

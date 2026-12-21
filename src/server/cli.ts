@@ -14,6 +14,7 @@ import {
   deleteHolder,
   listHolderHistory,
   renameHolder,
+  setHolderAdvance,
   setHolderAllocation,
   setRemainderHolder,
   todayInTz,
@@ -45,7 +46,6 @@ import {
   listSubscriptions,
   recomputeSubscriptionCosts,
   setSubscriptionCancelled,
-  subscriptionEndsAtMs,
   syncQuotaHistory,
   syncSubscriptionEndDatesToProxy,
   upsertSubscription,
@@ -73,13 +73,13 @@ const USAGE = `slopboard admin
   subscriptions plan [--provider <name>] [--target <N|MIN-MAX>] [--horizon <days>] [--json]
                              Recommend which accounts to cancel, keep, or resubscribe to maximize
                              5-reset (~$40/reset) cycles within your target active count.
-  subscriptions set <provider> <account> --cost <usd> [--billing-day <1-31>] [--plan <plan>] [--note <text>]
-                             Set monthly cost and billing day for an account, then recompute.
+  subscriptions set <provider> <account> [--cost <usd>] [--billing-day <1-31>] [--plan <plan>] [--from <YYYY-MM-DD>] [--note <text>]
+                             Set pricing or the current paid period's start, then recompute.
   subscriptions cancel <provider> <account> [--at <iso-timestamp>]
                              Record cancellation time (default: now); expires at cycle end.
-  subscriptions uncancel <provider> <account>
+  subscriptions uncancel <provider> <account> [--from <YYYY-MM-DD>]
                              Clear cancellation time for an account. Antigravity cannot undo a
-                             pending cancellation; this only records a resubscription after it lapses.
+                             pending cancellation. After expiry --from records the restart (default today UTC).
   subscriptions delete <provider> <account>
                              Remove an explicit subscription entry (falls back to plan defaults).
   subscriptions sync         Pull quota history from the proxy and recompute real spend now.
@@ -100,6 +100,8 @@ const USAGE = `slopboard admin
                              Transfer <seats> account-equivalents from <from> to <to> on --from (default: today).
   holders history [--provider <name>] [--holder <name>] [--limit <n>]
                              Show dated allocation changes and holder swaps.
+  holders advance <holder> <provider> <usd|auto> --month <YYYY-MM>
+                             Record the seat advance already invoiced for this month, or restore the estimate.
 
 revoke and drop refuse to remove the proxy's last key. --force overrides that,
 and leaves the proxy accepting every request without a key.
@@ -547,6 +549,7 @@ async function run(argv: string[]): Promise<number> {
             "PLAN",
             "COST/MO",
             "BILL DAY",
+            "START",
             "CYCLE WKS",
             "$/WEEK",
             "EVENTS",
@@ -559,6 +562,7 @@ async function run(argv: string[]): Promise<number> {
             r.plan ?? "-",
             fmtMoney(r.currentCycle?.monthlyCostUsd ?? null),
             r.billingDay !== null ? (r.billingDayInferred ? `${r.billingDay}*` : String(r.billingDay)) : "1*",
+            r.startsOn ? r.startsOn + (r.startInferred ? "*" : "") : "-",
             r.currentCycle ? r.currentCycle.effectiveWeeks.toFixed(2) : "-",
             r.currentCycle ? fmtMoney(r.currentCycle.costPerWeek) : "-",
             String(r.events),
@@ -613,13 +617,14 @@ async function run(argv: string[]): Promise<number> {
         needArgs(
           args,
           2,
-          "subscriptions set <provider> <account> --cost <usd> [--billing-day <1-31>] [--plan <plan>] [--note <text>]",
+          "subscriptions set <provider> <account> [--cost <usd>] [--billing-day <1-31>] [--plan <plan>] [--from <YYYY-MM-DD>] [--note <text>]",
         );
         const costRaw = options.get("--cost");
         const billRaw = options.get("--billing-day");
         const planRaw = options.get("--plan");
-        if (costRaw === undefined && billRaw === undefined && planRaw === undefined) {
-          throw new UsageError("provide at least one of --cost <usd>, --billing-day <1-31>, or --plan <name>");
+        const startsOn = options.get("--from");
+        if (costRaw === undefined && billRaw === undefined && planRaw === undefined && startsOn === undefined) {
+          throw new UsageError("provide at least one of --cost, --billing-day, --plan or --from");
         }
         let monthlyCostUsd: number | null = null;
         if (costRaw !== undefined) {
@@ -642,6 +647,7 @@ async function run(argv: string[]): Promise<number> {
           monthlyCostUsd,
           billingDay,
           plan: planRaw,
+          startsOn,
           note: options.get("--note"),
         });
         const res = await recomputeSubscriptionCosts(sql);
@@ -650,6 +656,7 @@ async function run(argv: string[]): Promise<number> {
         out(
           `Saved ${sub.provider} ${sub.source}: ${costLabel}` +
             (sub.billing_day ? `, billing day ${sub.billing_day}` : "") +
+            (startsOn ? `, started ${startsOn}` : "") +
             `. Recomputed ${res.eventsUpdated} event(s).`,
         );
         await maybeSyncEndDatesToProxy([{ provider: sub.provider, source: sub.source }]);
@@ -664,8 +671,10 @@ async function run(argv: string[]): Promise<number> {
         }
         const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, cancelledAt);
         const res = await recomputeSubscriptionCosts(sql);
-        const endsAtMs = subscriptionEndsAtMs(cancelledAt.getTime(), sub.billing_day);
-        const endsLabel = endsAtMs !== null ? ` (ends ${new Date(endsAtMs).toISOString().slice(0, 10)})` : "";
+        const summary = (await listSubscriptions(sql, Date.now(), { includeEventStats: false })).find(
+          (s) => s.provider === sub.provider && s.source === sub.source,
+        );
+        const endsLabel = summary?.endsAt ? ` (ends ${summary.endsAt.slice(0, 10)})` : "";
         out(
           `Cancelled ${sub.provider} ${sub.source} at ${cancelledAt.toISOString()}${endsLabel}. Recomputed ${res.eventsUpdated} event(s).`,
         );
@@ -673,8 +682,8 @@ async function run(argv: string[]): Promise<number> {
         return 0;
       }
       case "subscriptions uncancel": {
-        needArgs(args, 2, "subscriptions uncancel <provider> <account>");
-        const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, null);
+        needArgs(args, 2, "subscriptions uncancel <provider> <account> [--from <YYYY-MM-DD>]");
+        const sub = await setSubscriptionCancelled(sql, args[0]!, args[1]!, null, options.get("--from"));
         const res = await recomputeSubscriptionCosts(sql);
         out(`Uncancelled ${sub.provider} ${sub.source}. Recomputed ${res.eventsUpdated} event(s).`);
         await maybeSyncEndDatesToProxy([{ provider: sub.provider, source: sub.source }]);
@@ -717,6 +726,15 @@ async function run(argv: string[]): Promise<number> {
         needArgs(args, 0, "subscriptions recompute");
         const res = await recomputeSubscriptionCosts(sql);
         out(`Recomputed ${res.eventsUpdated} / ${res.eventsChecked} event(s) across ${res.accounts} accounts.`);
+        return 0;
+      }
+      case "holders advance": {
+        needArgs(args, 3, "holders advance <holder> <provider> <usd|auto> --month YYYY-MM");
+        const month = options.get("--month");
+        if (!month) throw new UsageError("--month YYYY-MM is required");
+        await setHolderAdvance(sql, args[0]!, args[1]!, month, args[2]!);
+        const amount = args[2] === "auto" ? "automatic" : `$${Number(args[2]).toFixed(2)}`;
+        out(`${args[0]} ${args[1]} advance for ${month}: ${amount}`);
         return 0;
       }
       case "holders list": {

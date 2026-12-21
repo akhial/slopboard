@@ -144,10 +144,15 @@ values ('house-model', 3e-6, 15e-6, 0.3e-6);
 ```bash
 slop subscriptions list
 slop subscriptions plan --provider claude --target 5-6   # cancel/resubscribe rotation plan for 5-reset months
-slop subscriptions set claude account@example.com --cost 200 --billing-day 26
+slop subscriptions set claude account@example.com --cost 200 --billing-day 26 --from 2026-10-26
 slop subscriptions cancel claude small-pro@example.com
+slop subscriptions uncancel claude small-pro@example.com --from 2026-12-08
 slop subscriptions sync
 ```
+
+**Paid from** in Settings and `subscriptions set --from` set the first paid UTC day of the current term. The billing day sets the renewal schedule separately. An asterisk in the CLI marks an estimate. Slopboard uses the earliest available quota sample, usage event, registration or cancellation for an inferred start. Legacy accounts without evidence keep their previous unbounded start until you enter a date. Correct estimates against purchase records before invoicing.
+
+A cancellation leaves service paid through the day before expiry. Undoing a pending cancellation keeps that term intact where the provider allows it. After expiry, `uncancel --from` records a new term and preserves the old price and unpaid gap. Omitting the restart date uses today in UTC. Enter the new price or renewal day after recording the restart.
 
 - **Quota holders (account-equivalent billing):** Upstream subscriptions are pooled, so you can assign fungible account-equivalent seats (e.g. `1`, `2`, `0.25`) per provider to holders (`Memo`, `TaalimUP`, `Speed Transfer`, etc.) and designate one fallback `--remainder` holder (e.g. `Wizuit`) to absorb unallocated supply. Dated updates and transfers preserve history and surface over-allocation or shrinking-pool warnings in both the CLI and **Spending → Holders**:
 
@@ -159,6 +164,14 @@ slop holders transfer TaalimUP "Speed Transfer" claude 1 --from 2026-11-20
 slop holders list                  # current snapshot, pool balance, and drift warnings
 slop holders list --month 2026-12  # day-by-day prorated calendar-month ledger
 slop holders history
+```
+
+The invoice on the first of the month includes that day's seat advance plus the previous month's adjustment. The adjustment equals the daily prorated cost minus the advance invoiced for that month. A negative adjustment is a credit. Month-end seats still describe the last day of the reporting month.
+
+By default, Slopboard estimates each advance from first-day assignments and supply. To preserve an issued invoice across backdated edits, record each holder's actual **seat advance** in USD for the month it covers. Exclude the previous adjustment, fees and payments. Use `0` for no advance and `auto` to restore the estimate.
+
+```bash
+slop holders advance Memo claude 400 --month 2026-12
 ```
 
 - **Public API list prices (`api_cost_usd`):** Input tokens, cache reads, cache writes (both 5-minute and 1-hour), and output tokens are each priced at their own LiteLLM rate (with `fast` multiplier where applicable). Used as relative intra-tick weights, shown in tooltips for comparison, and used as the fallback when no subscription data exists.
@@ -196,6 +209,8 @@ There is no login in front of `POST /api/sql`; see [Security notes](#security-no
 | `events_v`              | **Query this one.** `events` joined with `person_id`, `person_name`, `unassigned`, `price_source`, `api_cost_usd`, `sub_cost_usd`, `quota_weeks`, and `cost_usd`. |
 | `threads_v`             | One row per conversation thread: owner, start time, end time, tokens, cost (`sub_cost_usd`, `api_cost_usd`), subagents, and model.                                |
 | `subscriptions`         | Configured monthly price, billing day of month, and cancellation time per upstream `(provider, source)`.                                                          |
+| `subscription_periods`  | Paid UTC dates and prior subscription rates. Starts are inclusive and ends are exclusive.                                                                         |
+| `holder_advances`       | Recorded seat advances by month, holder and provider.                                                                                                             |
 | `quota_samples`         | Persisted weekly quota history synced from CLIProxyAPI `/v8/management/quota/history`.                                                                            |
 | `codex_quota_gaps`      | Meter points outside proxy event totals, used only for capacity planning.                                                                                         |
 | `people`, `api_keys`    | People and which key hash belongs to whom (`revoked_at` is filled in once a key is revoked).                                                                      |

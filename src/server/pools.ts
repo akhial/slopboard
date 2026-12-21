@@ -548,6 +548,7 @@ function preparePools(
       acc.billingDay ?? null,
       acc.subUpdatedAtMs ?? null,
       segments,
+      acc.cancelledAtMs,
     );
     const endsAtMs = subscriptionEndsAtMs(acc.cancelledAtMs ?? null, billingDay);
     if (endsAtMs !== null && nowMs >= endsAtMs) continue;

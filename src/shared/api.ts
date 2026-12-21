@@ -405,21 +405,25 @@ export interface HolderSeatSegment {
 /** Prorated monthly billing breakdown for one holder on one provider. */
 export interface HolderProviderBilling {
   provider: string;
+  /** Whether the advance was recorded explicitly, including a zero advance. */
+  advanceRecorded?: boolean;
   /** Seats held on the 1st of the month (pre-billed advance basis). */
   startSeats: number;
   /** Day-weighted average seats across the calendar month. */
   avgSeats: number;
-  /** Seats at the end of the month (next month's advance basis). */
+  /** Seats on the final day of this month. */
   endSeats: number;
-  /** Full-month rate pre-billed on the 1st of this month. */
+  /** Recorded advance for this month, or the first-day rate if unknown. */
   startCostUsd: number;
   /** Prorated monthly USD bill for the calendar month. */
   proratedCostUsd: number;
-  /** Full-month run-rate USD at end-of-month seats (next month's advance). */
+  /** Full-month rate on the final day of this month. */
   endCostUsd: number;
+  /** Advance for seats effective on the first day of the next month. */
+  nextAdvanceUsd: number;
   /** Advance-billing carry-over (`proratedCostUsd - startCostUsd`; negative = credit, positive = catch-up). */
   adjustmentUsd: number;
-  /** Amount to bill on the 1st of the next month (`endCostUsd + adjustmentUsd`). */
+  /** Amount to bill on the 1st of the next month (`nextAdvanceUsd + adjustmentUsd`). */
   nextInvoiceUsd: number;
   /** Continuous positive-seat periods within the month. */
   segments: HolderSeatSegment[];
@@ -432,15 +436,17 @@ export interface HolderMonthlyBillingEntry {
   isRemainder: boolean;
   /** Sum of day-weighted average seats across included providers. */
   avgTotalSeats: number;
-  /** Total pre-billed on the 1st of this month across included providers. */
+  /** Recorded or estimated advances for this month across included providers. */
   startCostUsd: number;
   /** Total prorated USD bill for the calendar month. */
   proratedCostUsd: number;
-  /** Full-month run-rate USD at end-of-month seats (next month's advance). */
+  /** Full-month rate on the final day of this month. */
   endCostUsd: number;
+  /** Advance for seats effective on the first day of the next month. */
+  nextAdvanceUsd: number;
   /** Advance-billing carry-over (`proratedCostUsd - startCostUsd`; negative = credit, positive = catch-up). */
   adjustmentUsd: number;
-  /** Exact amount to bill on the 1st of the next month (`endCostUsd + adjustmentUsd`). */
+  /** Exact amount to bill on the 1st of the next month (`nextAdvanceUsd + adjustmentUsd`). */
   nextInvoiceUsd: number;
   /** Per-provider prorated breakdown (canonical provider order). */
   providers: HolderProviderBilling[];
@@ -793,6 +799,10 @@ export interface AdminSubscription {
   source: string;
   plan: string | null;
   configured: boolean;
+  /** Current paid period, as a UTC calendar date. */
+  startsOn?: string | null;
+  startInferred?: boolean;
+  pastPeriods?: { startsOn: string; endsOn: string }[];
   cancelledAt: string | null;
   endsAt: string | null;
   monthlyCostUsd: number | null;
