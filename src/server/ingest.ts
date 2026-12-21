@@ -99,6 +99,13 @@ export function stripThinkingSuffix(model: string): string {
   return model.slice(0, open).trim() || model;
 }
 
+function requestedModel(provider: string, alias: string): string {
+  const id = stripThinkingSuffix(alias);
+  if (provider.toLowerCase() !== "antigravity") return id;
+  // CLIProxyAPI's BareGeminiFamilyID recognizes these thinking levels and excludes tiered variants.
+  return id.replace(/^(gemini-[^/]+)(?<!-tiered)-(minimal|low|medium|high|xhigh|max)$/i, "$1");
+}
+
 const ISO_TS = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
 /** Keeps the proxy's timestamp (Postgres rounds its nanoseconds), or falls back to now. */
@@ -363,7 +370,7 @@ export function normalizeRecord(input: unknown): EventRow | null {
     executor_type: textOrNull(record.executor_type),
     model,
     alias,
-    requested_model: stripThinkingSuffix(alias),
+    requested_model: requestedModel(provider, alias),
     response_model: textOrNull(record.response_model),
     endpoint: textOrNull(record.endpoint),
     auth_type: authType || null,

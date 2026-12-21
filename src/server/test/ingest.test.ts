@@ -355,6 +355,24 @@ describe("identity and privacy", () => {
     expect(stripThinkingSuffix("(odd)")).toBe("(odd)");
   });
 
+  test("Antigravity Gemini thinking levels share a requested model without losing the original variant", () => {
+    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) {
+      const model = `gemini-helium-${level}`;
+      const row = normalizeRecord({ provider: "antigravity", model, reasoning_effort: level })!;
+      expect(row).toMatchObject({ model, alias: model, requested_model: "gemini-helium", reasoning_effort: level });
+    }
+  });
+
+  test.each([
+    ["Antigravity", "gemini-4-neon-high(4096)", "gemini-4-neon"],
+    ["antigravity", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite"],
+    ["antigravity", "gemini-helium-tiered-high", "gemini-helium-tiered-high"],
+    ["antigravity", "custom-high", "custom-high"],
+    ["other", "gemini-helium-low", "gemini-helium-low"],
+  ])("%s groups the alias %s as %s", (provider, alias, expected) => {
+    expect(normalizeRecord({ provider, model: "gemini-helium-high", alias })!.requested_model).toBe(expected);
+  });
+
   test("failures carry their status, successes are 200", () => {
     const failed = normalizeRecord(
       record({ tokens: {}, failed: true, fail: { status_code: 429, body: "slow down", code: "rate_limit" } }),

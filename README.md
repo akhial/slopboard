@@ -210,7 +210,7 @@ There is no login in front of `POST /api/sql`; see [Security notes](#security-no
 The columns you will reach for most often are:
 
 - **When and who:** `ts` (timestamp), `key_hash`, `client_ip`, `user_agent`
-- **Model and provider:** `model` (what actually ran upstream), `alias` (what the client asked for), `requested_model` (`alias` without a `(high)`-style thinking suffix), `provider`
+- **Model and provider:** `model` (what actually ran upstream), `alias` (what the client asked for), `requested_model` (the alias used to group usage), `provider`. Grouping drops parenthesized thinking levels like `(high)` and also recognizes Antigravity Gemini variants such as `gemini-helium-high` and `gemini-helium-low` as `gemini-helium`. Pricing still uses `model`.
 - **Threads and sessions:** `session_id`, `parent_session_id`, `thread_id`, `is_subagent`, `is_fork`, `is_compaction`
 - **Status and timing:** `trace_id`, `failed`, `status_code`, `latency_ms`, `ttft_ms` (time to first token)
 - **Codex speed** in the dashboard uses `effective_service_tier`, the tier the proxy forwarded on each attempt. Both `priority` and `fast` count as Fast, and `ultrafast` counts separately. When the proxy omits the tier for an Auto request, the dashboard shows Auto. Other missing tiers appear as Unknown.
