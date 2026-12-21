@@ -183,6 +183,7 @@ test("monthly seat warnings are urgent only on affected days in the board timezo
         avgTotalSeats: 1,
         startCostUsd: 200,
         endCostUsd: 200,
+        nextAdvanceUsd: 200,
         proratedCostUsd: 200,
         adjustmentUsd: 0,
         nextInvoiceUsd: 200,

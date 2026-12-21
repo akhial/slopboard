@@ -421,7 +421,7 @@ function billingPeriod(billing: HolderMonthlyBilling) {
   if (!billing.holders.length) {
     description = "No seats assigned this month.";
   } else if (billing.holders.some((entry) => entry.adjustmentUsd !== 0)) {
-    description = billing.holders.some((entry) => entry.endCostUsd > 0)
+    description = billing.holders.some((entry) => entry.nextAdvanceUsd > 0)
       ? `${nextMonth} seats with ${month} adjustments`
       : `${month} adjustments only`;
   }
@@ -480,6 +480,9 @@ function BillingBreakdown({
   period: ReturnType<typeof billingPeriod>;
 }) {
   const { month, days, start, nextMonth, invoiceDate } = period;
+  const recorded = entry.providers.filter((p) => p.advanceRecorded).length;
+  const advanceLabel =
+    recorded === 0 ? "Assumed advance" : recorded === entry.providers.length ? "Recorded advance" : "Advance";
 
   return (
     <div className="billing-breakdown">
@@ -489,7 +492,9 @@ function BillingBreakdown({
           <dd>{invoiceAmount(entry.proratedCostUsd)}</dd>
         </div>
         <div>
-          <dt>Already billed on {start}</dt>
+          <dt>
+            {advanceLabel} on {start}
+          </dt>
           <dd>{invoiceAmount(-entry.startCostUsd)}</dd>
         </div>
         <div className="billing-subtotal">
@@ -500,7 +505,7 @@ function BillingBreakdown({
         </div>
         <div>
           <dt>{nextMonth} seats</dt>
-          <dd>{invoiceAmount(entry.endCostUsd, true)}</dd>
+          <dd>{invoiceAmount(entry.nextAdvanceUsd, true)}</dd>
         </div>
         <div className="billing-result" data-credit={entry.nextInvoiceUsd < 0 || undefined}>
           <dt>
@@ -534,11 +539,15 @@ function BillingBreakdown({
                 <ProviderMark provider={p.provider} />
                 {providerLabel(p.provider)}
               </dt>
-              <dd title={`${invoiceAmount(p.nextInvoiceUsd)} on ${invoiceDate}`}>{invoiceAmount(p.proratedCostUsd)}</dd>
+              <dd
+                title={`${p.advanceRecorded ? "Recorded" : "Assumed"} advance ${invoiceAmount(p.startCostUsd)} on ${start} · ${invoiceAmount(p.nextInvoiceUsd)} on ${invoiceDate}`}
+              >
+                {invoiceAmount(p.proratedCostUsd)}
+              </dd>
             </div>
           ))}
         </dl>
-        <SeatHistory entry={entry} days={days} />
+        {entry.providers.some((p) => p.segments.length > 0) && <SeatHistory entry={entry} days={days} />}
       </div>
     </div>
   );

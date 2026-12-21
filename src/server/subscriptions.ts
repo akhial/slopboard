@@ -23,6 +23,7 @@ import { getMeta, num, numOrNull, setMeta, type Db } from "./db.ts";
 import { UsageError } from "./keys.ts";
 import type { ProxyClient, QuotaHistoryAccount, QuotaHistoryResponse } from "./proxy.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
+import { loadSubscriptionPeriods, periodAt, setPeriodStart, type SubscriptionPeriod } from "./subscription-periods.ts";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -468,12 +469,15 @@ export function resolveEffectiveBillingDay(
   explicitBillingDay: number | null,
   subUpdatedAtMs: number | null,
   segments: readonly TierSegment[],
+  cancelledAtMs?: number | null,
 ): { billingDay: number | null; inferredFromUpgrade: boolean } {
   // Codex restarts weekly quota on upgrade but retains the monthly renewal date.
   if (provider === "codex") return { billingDay: explicitBillingDay, inferredFromUpgrade: false };
   let latestUpgradeTsMs: number | null = null;
   for (const seg of segments) {
-    if (seg.isUpgrade) latestUpgradeTsMs = seg.startMs;
+    // Activity after cancellation (including a restart) cannot move the
+    // renewal date of the term that was cancelled.
+    if (seg.isUpgrade && (cancelledAtMs == null || seg.startMs <= cancelledAtMs)) latestUpgradeTsMs = seg.startMs;
   }
   if (latestUpgradeTsMs !== null) {
     const explicitlySetAfterUpgrade =
@@ -1818,7 +1822,13 @@ export async function syncSubscriptionEndDatesToProxy(
       const explicitBillingDay = r.billing_day === null ? null : num(r.billing_day);
       const updatedAtMs = toMsOrNull(r.updated_at);
       const segments = extractTierSegments(samplesByAccount.get(key) ?? [], provider);
-      const { billingDay } = resolveEffectiveBillingDay(provider, explicitBillingDay, updatedAtMs, segments);
+      const { billingDay } = resolveEffectiveBillingDay(
+        provider,
+        explicitBillingDay,
+        updatedAtMs,
+        segments,
+        cancelledAtMs,
+      );
       desiredByAccount.set(key, subscriptionEndsAtMs(cancelledAtMs, billingDay));
     }
   }
@@ -1928,6 +1938,11 @@ export interface AccountSummary {
   billingDay: number | null;
   billingDayInferred?: boolean;
   tierHistory?: readonly AccountTierSpan[];
+  /** ISO date of the current service period, independent of the renewal day. */
+  startsOn?: string | null;
+  startInferred?: boolean;
+  periods?: readonly SubscriptionPeriod[];
+  historyOnly?: boolean;
   currentCycle: CyclePricing | null;
   events: number;
   quotaWeeks: number;
@@ -2037,23 +2052,26 @@ function sortStoredEvents(events: StoredEvent[]): void {
   events.sort((a, b) => a.tsMs - b.tsMs || a.eventId.localeCompare(b.eventId));
 }
 
+function parseSubscription(r: Record<string, unknown>): SubscriptionRow {
+  const cancelledAtMs = toMsOrNull(r.cancelled_at);
+  return {
+    provider: String(r.provider).toLowerCase(),
+    source: String(r.source),
+    plan: r.plan ? String(r.plan) : null,
+    monthly_cost_usd: numOrNull(r.monthly_cost_usd),
+    billing_day: numOrNull(r.billing_day),
+    cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
+    cancelled_at_ms: cancelledAtMs,
+    note: r.note ? String(r.note) : null,
+    updated_at_ms: toMsOrNull(r.updated_at),
+  };
+}
+
 function parseSubscriptions(rows: readonly Record<string, unknown>[]): Map<string, SubscriptionRow> {
   const subs = new Map<string, SubscriptionRow>();
-  for (const r of rows) {
-    const provider = String(r.provider).toLowerCase();
-    const source = String(r.source);
-    const cancelledAtMs = toMsOrNull(r.cancelled_at);
-    subs.set(accountKey(provider, source), {
-      provider,
-      source,
-      plan: r.plan ? String(r.plan) : null,
-      monthly_cost_usd: numOrNull(r.monthly_cost_usd),
-      billing_day: r.billing_day === null || r.billing_day === undefined ? null : num(r.billing_day),
-      cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
-      cancelled_at_ms: cancelledAtMs,
-      note: r.note ? String(r.note) : null,
-      updated_at_ms: toMsOrNull(r.updated_at),
-    });
+  for (const row of rows) {
+    const sub = parseSubscription(row);
+    subs.set(accountKey(sub.provider, sub.source), sub);
   }
   return subs;
 }
@@ -2203,26 +2221,58 @@ function buildAccountWeightsAt(
   };
 }
 
+/** Use the same paid-through date and tier observations for holder and event pricing. */
+function paidTimeline(
+  provider: string,
+  points: readonly QuotaPoint[],
+  storedDay: number | null,
+  updatedAtMs: number | null,
+  cancelledAtMs: number | null,
+  periods?: readonly SubscriptionPeriod[],
+) {
+  const samples = filterGlitchSamples(periods ? points.filter((p) => periodAt(periods, p.tsMs) !== null) : points);
+  const segments = extractTierSegments(samples, provider, { samplesAlreadyCleaned: true });
+  const day = resolveEffectiveBillingDay(provider, storedDay, updatedAtMs, segments, cancelledAtMs);
+  const endsAtMs = subscriptionEndsAtMs(cancelledAtMs, day.billingDay);
+  if (endsAtMs !== null && samples.length && samples.at(-1)!.tsMs >= endsAtMs) {
+    // A poll after expiry may report a new plan. It must not turn the
+    // previous term into a pre-upgrade tier priced at the public default.
+    const paid = samples.filter((p) => p.tsMs < endsAtMs);
+    return {
+      ...day,
+      endsAtMs,
+      samples: paid,
+      segments: extractTierSegments(paid, provider, { samplesAlreadyCleaned: true }),
+    };
+  }
+  return { ...day, endsAtMs, samples, segments };
+}
+
 function buildAccountCostFn(
   provider: string,
   sub: SubscriptionRow | null,
   samples: readonly QuotaPoint[],
   eventQuotaPoints: readonly QuotaPoint[],
   discoveredPlan: string | null,
+  periods?: readonly SubscriptionPeriod[],
 ): {
   cycles: Map<string, CyclePricing>;
   costPerWeekAt: (tsMs: number) => number | null;
   upgradeSig: string;
   segments: TierSegment[];
 } {
-  const mergedPoints: QuotaPoint[] = [...samples, ...eventQuotaPoints];
-  const sortedMerged = filterGlitchSamples(mergedPoints);
-  const segments = extractTierSegments(sortedMerged, provider);
-  const { billingDay } = resolveEffectiveBillingDay(
+  const {
+    billingDay,
+    endsAtMs,
+    samples: sortedMerged,
+    segments,
+  } = paidTimeline(
     provider,
+    [...samples, ...eventQuotaPoints],
     sub?.billing_day ?? null,
     sub?.updated_at_ms ?? null,
-    segments,
+    sub?.cancelled_at_ms ?? null,
+    periods,
   );
   const { explicitPlan, explicitMonthlyCost } = resolveEffectivePlanOverride(
     sub?.plan ?? null,
@@ -2230,16 +2280,19 @@ function buildAccountCostFn(
     sub?.updated_at_ms ?? null,
     segments,
   );
-  const endsAtMs = subscriptionEndsAtMs(sub?.cancelled_at_ms ?? null, billingDay);
 
   const cycles = analyzeBillingCycles(sortedMerged, {
     provider,
+    segments,
+    samplesAlreadyCleaned: true,
     billingDay,
     explicitMonthlyCost,
     explicitPlan,
   });
 
-  const fallbackPlan = explicitPlan ?? discoveredPlan ?? null;
+  const fallbackPlan =
+    explicitPlan ??
+    (endsAtMs === null && !periods ? discoveredPlan : resolvePlanTimeline(sortedMerged, null, provider));
   const fallbackMonthly =
     explicitMonthlyCost !== null ? explicitMonthlyCost : defaultPlanMonthlyCost(provider, fallbackPlan);
 
@@ -2313,7 +2366,10 @@ function buildAccountCostFn(
 
   // Compact plan timeline from quota_samples as a fallback for non-upgrade tier changes (e.g. downgrades).
   const planPoints: { tsMs: number; plan: string }[] = [];
+  const termStart = periods?.find((p) => p.endMs === null)?.startMs;
   for (const s of samples) {
+    if (termStart !== undefined && s.tsMs < termStart) continue;
+    if (endsAtMs !== null && s.tsMs >= endsAtMs) break;
     const p = canonicalPlan(provider, s.plan);
     if (!p) continue;
     if (planPoints.length === 0 || planPoints[planPoints.length - 1]!.plan !== p) {
@@ -2330,7 +2386,37 @@ function buildAccountCostFn(
     return cur;
   };
 
+  // Recalculate closed terms lazily, using only their own samples and saved
+  // pricing. Resubscribing on a different anchor must not move a past expiry.
+  const previousRates = new Map<SubscriptionPeriod, (tsMs: number) => number | null>();
   const costPerWeekAt = (tsMs: number): number | null => {
+    const previous = periodAt(periods, tsMs);
+    if (previous === null) return 0;
+    if (previous) {
+      let rate = previousRates.get(previous);
+      if (!rate) {
+        const inPeriod = (p: QuotaPoint) => p.tsMs >= previous.startMs && p.tsMs < previous.endMs;
+        const archived = {
+          provider,
+          source: sub?.source ?? "",
+          plan: previous.plan,
+          monthly_cost_usd: previous.monthlyCostUsd,
+          billing_day: previous.billingDay,
+          updated_at_ms: previous.endMs,
+          note: null,
+          cancelled_at: null,
+        };
+        rate = buildAccountCostFn(
+          provider,
+          archived,
+          samples.filter(inPeriod),
+          eventQuotaPoints.filter(inPeriod),
+          previous.plan,
+        ).costPerWeekAt;
+        previousRates.set(previous, rate);
+      }
+      return rate(tsMs);
+    }
     if (endsAtMs !== null && tsMs >= endsAtMs) return 0;
     if (proratedSegments.length > 0 && tsMs < proratedSegments[proratedSegments.length - 1]!.endMs) {
       let matched = proratedSegments[0]!;
@@ -2426,6 +2512,7 @@ export async function upsertSubscription(
     billingDay?: number | null;
     plan?: string | null;
     note?: string | null;
+    startsOn?: string;
   },
 ): Promise<SubscriptionRow> {
   const provider = input.provider.trim().toLowerCase();
@@ -2442,52 +2529,80 @@ export async function upsertSubscription(
   const plan = canonicalPlan(provider, input.plan) || null;
   const note = input.note?.trim() || null;
 
-  const [row] = await sql<Record<string, unknown>[]>`
-    insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, note, updated_at)
-    values (${provider}, ${source}, ${plan}, ${input.monthlyCostUsd}, ${billingDay}, ${note}, now())
-    on conflict (provider, source) do update set
-      plan = coalesce(excluded.plan, subscriptions.plan),
-      monthly_cost_usd = coalesce(excluded.monthly_cost_usd, subscriptions.monthly_cost_usd),
-      billing_day = coalesce(excluded.billing_day, subscriptions.billing_day),
-      note = coalesce(excluded.note, subscriptions.note),
-      updated_at = now()
-    returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note`;
+  return sql.begin(async (tx) => {
+    const [row] = await tx<Record<string, unknown>[]>`
+      insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, note, updated_at)
+      values (${provider}, ${source}, ${plan}, ${input.monthlyCostUsd}, ${billingDay}, ${note}, now())
+      on conflict (provider, source) do update set
+        plan = coalesce(excluded.plan, subscriptions.plan),
+        monthly_cost_usd = coalesce(excluded.monthly_cost_usd, subscriptions.monthly_cost_usd),
+        billing_day = coalesce(excluded.billing_day, subscriptions.billing_day),
+        note = coalesce(excluded.note, subscriptions.note),
+        updated_at = case when excluded.plan is null and excluded.monthly_cost_usd is null
+          and excluded.billing_day is null then subscriptions.updated_at else now() end
+      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note`;
 
-  const cancelledAtMs = toMsOrNull(row!.cancelled_at);
-  return {
-    provider: String(row!.provider),
-    source: String(row!.source),
-    plan: row!.plan ? String(row!.plan) : null,
-    monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
-    billing_day: row!.billing_day === null ? null : num(row!.billing_day),
-    cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
-    cancelled_at_ms: cancelledAtMs,
-    note: row!.note ? String(row!.note) : null,
-  };
+    const sub = parseSubscription(row!);
+    if (input.startsOn !== undefined) {
+      await setPeriodStart(tx, provider, source, input.startsOn, sub.cancelled_at);
+    } else {
+      // Re-adding a removed account must not fill the gap since its last
+      // closed period. Leave an existing open period alone on ordinary edits.
+      await tx`
+        insert into subscription_periods (provider, source, starts_on)
+        select ${provider}, ${source}, (now() at time zone 'UTC')::date
+        where exists (select 1 from subscription_periods
+                      where provider = ${provider} and source = ${source} and ends_on is not null)
+        on conflict (provider, source, ends_on) do nothing`;
+    }
+    return sub;
+  });
 }
 
-/**
- * Throws a `UsageError` when removing the account's cancellation would undo a
- * pending cancellation the provider does not let you undo (Antigravity). A
- * lapsed account's cancellation can still be cleared to record a resubscription.
- */
-async function assertCancellationRemovable(sql: Db, provider: string, source: string): Promise<void> {
-  if (canUncancel(provider)) return;
+/** Caller holds the row lock. A reset (null) archives the expired term without restarting service. */
+async function clearCancellation(tx: Db, provider: string, source: string, resumedOn: string | null | undefined) {
   const nowMs = Date.now();
-  const account = (await listSubscriptions(sql, nowMs, { includeEventStats: false })).find(
-    (a) => a.provider.toLowerCase() === provider && a.source === source,
+  const account = (await listSubscriptions(tx, nowMs, { includeEventStats: false })).find(
+    (a) => a.provider === provider && a.source === source,
   );
-  if (!account?.endsAt || Date.parse(account.endsAt) <= nowMs) return;
-  throw new UsageError(
-    `${provider[0]!.toUpperCase()}${provider.slice(1)} does not allow undoing a cancellation. ${source} stays cancelled and ends ${account.endsAt.slice(0, 10)}.`,
-  );
+  if (!account?.endsAt || Date.parse(account.endsAt) > nowMs) {
+    if (account?.endsAt && !canUncancel(provider)) {
+      throw new UsageError(
+        `${provider[0]!.toUpperCase()}${provider.slice(1)} does not allow undoing a cancellation. ${source} stays cancelled and ends ${account.endsAt.slice(0, 10)}.`,
+      );
+    }
+    if (resumedOn != null) throw new UsageError("A restart date requires a lapsed subscription");
+    return;
+  }
+
+  const end = account.endsAt.slice(0, 10);
+  await tx`
+    insert into subscription_periods (provider, source, starts_on, ends_on, plan, monthly_cost_usd, billing_day)
+    values (${provider}, ${source}, ${account.startsOn}::date, ${end}::date, ${account.plan},
+            ${account.monthlyCostUsd}, ${account.billingDay})`;
+  if (resumedOn === null) {
+    await tx`delete from subscription_periods where provider = ${provider} and source = ${source} and ends_on is null`;
+  } else {
+    await setPeriodStart(tx, provider, source, resumedOn ?? new Date(nowMs).toISOString().slice(0, 10));
+  }
 }
 
-export async function setSubscriptionCancelled(
+export function setSubscriptionCancelled(
   sql: Db,
   provider: string,
   source: string,
   cancelledAt: Date | null,
+  resumedOn?: string,
+): Promise<SubscriptionRow> {
+  return sql.begin((tx) => setSubscriptionCancelledInTransaction(tx, provider, source, cancelledAt, resumedOn));
+}
+
+export async function setSubscriptionCancelledInTransaction(
+  tx: Db,
+  provider: string,
+  source: string,
+  cancelledAt: Date | null,
+  resumedOn?: string,
 ): Promise<SubscriptionRow> {
   const p = provider.trim().toLowerCase();
   const s = source.trim();
@@ -2495,55 +2610,49 @@ export async function setSubscriptionCancelled(
   if (cancelledAt !== null && Number.isNaN(cancelledAt.getTime())) {
     throw new Error("invalid cancellation timestamp");
   }
-  if (cancelledAt === null) await assertCancellationRemovable(sql, p, s);
-  const existing = await sql<Record<string, unknown>[]>`
-    select provider from subscriptions where provider = ${p} and source = ${s}`;
-  if (existing.length > 0) {
-    // Keep `updated_at` untouched so cancelling an account does not override an
-    // upgrade-inferred billing day (`resolveEffectiveBillingDay`).
-    const [row] = await sql<Record<string, unknown>[]>`
-      update subscriptions set cancelled_at = ${cancelledAt}
-      where provider = ${p} and source = ${s}
-      returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note`;
-    const cancelledAtMs = toMsOrNull(row!.cancelled_at);
-    return {
-      provider: String(row!.provider),
-      source: String(row!.source),
-      plan: row!.plan ? String(row!.plan) : null,
-      monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
-      billing_day: row!.billing_day === null ? null : num(row!.billing_day),
-      cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
-      cancelled_at_ms: cancelledAtMs,
-      note: row!.note ? String(row!.note) : null,
-    };
+  const [current] = await tx`select cancelled_at from subscriptions where provider = ${p} and source = ${s} for update`;
+  if (cancelledAt) {
+    if (current?.cancelled_at) {
+      const account = (await listSubscriptions(tx, Date.now(), { includeEventStats: false })).find(
+        (a) => a.provider === p && a.source === s,
+      );
+      if (account?.endsAt && Date.parse(account.endsAt) <= Math.min(Date.now(), cancelledAt.getTime())) {
+        throw new UsageError("Record the restart before cancelling a later paid period");
+      }
+    }
+    const [period] = await tx`select starts_on::text from subscription_periods
+      where provider = ${p} and source = ${s} and ends_on is null`;
+    if (period && cancelledAt.toISOString().slice(0, 10) < period.starts_on) {
+      throw new UsageError("Cancellation cannot precede the paid start");
+    }
+  } else if (current?.cancelled_at || resumedOn !== undefined) {
+    await clearCancellation(tx, p, s, resumedOn);
   }
-  const [row] = await sql<Record<string, unknown>[]>`
-    insert into subscriptions (provider, source, cancelled_at, updated_at)
-    values (${p}, ${s}, ${cancelledAt}, now())
+  // Cancellation must not pin stale pre-upgrade overrides by changing updated_at.
+  const rows = await tx<Record<string, unknown>[]>`
+    insert into subscriptions (provider, source, cancelled_at)
+    values (${p}, ${s}, ${cancelledAt})
+    on conflict (provider, source) do update set cancelled_at = excluded.cancelled_at
     returning provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note`;
-  const cancelledAtMs = toMsOrNull(row!.cancelled_at);
-  return {
-    provider: String(row!.provider),
-    source: String(row!.source),
-    plan: row!.plan ? String(row!.plan) : null,
-    monthly_cost_usd: numOrNull(row!.monthly_cost_usd),
-    billing_day: row!.billing_day === null ? null : num(row!.billing_day),
-    cancelled_at: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
-    cancelled_at_ms: cancelledAtMs,
-    note: row!.note ? String(row!.note) : null,
-  };
+  return parseSubscription(rows[0]!);
 }
 
 export async function deleteSubscription(sql: Db, provider: string, source: string): Promise<boolean> {
   const p = provider.trim().toLowerCase();
   const s = source.trim();
-  // Deleting the entry also drops its cancellation record.
-  await assertCancellationRemovable(sql, p, s);
-  const res = await sql`delete from subscriptions where provider = ${p} and source = ${s} returning source`;
-  return res.length > 0;
+  return sql.begin(async (tx) => {
+    const [current] =
+      await tx`select cancelled_at from subscriptions where provider = ${p} and source = ${s} for update`;
+    if (!current) return false;
+    if (current.cancelled_at) await clearCancellation(tx, p, s, null);
+    await tx`delete from subscriptions where provider = ${p} and source = ${s}`;
+    return true;
+  });
 }
 
 export interface ListSubscriptionsOptions {
+  /** Include closed periods of removed manual accounts for holder reports. */
+  includeHistoryOnly?: boolean;
   /** Include per-account event/quota/cost aggregates from `events_source_buckets`. Default true. */
   includeEventStats?: boolean;
   /** Caller already ran `ensureRollupsFresh(sql)` in this request. */
@@ -2560,9 +2669,9 @@ export async function listSubscriptions(
   if (includeEventStats && !opts.rollupsFresh) {
     await ensureRollupsFresh(sql);
   }
-  const [subRows, sampleRows, eventAggRows] = await Promise.all([
+  const [subRows, sampleRows, eventAggRows, periodsByAccount] = await Promise.all([
     sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, updated_at
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, updated_at, created_at
       from subscriptions`,
     sql<Record<string, unknown>[]>`
       select provider, source, ts, used_pct, reset_at, plan
@@ -2582,6 +2691,7 @@ export async function listSubscriptions(
           left join model_pricing mp on mp.model = r.model
           group by 1, 2`) as Promise<Record<string, unknown>[]>)
       : Promise.resolve<Record<string, unknown>[]>([]),
+    loadSubscriptionPeriods(sql),
   ]);
 
   const subs = new Map<
@@ -2594,6 +2704,7 @@ export async function listSubscriptions(
       billingDay: number | null;
       cancelledAtMs: number | null;
       updatedAtMs: number | null;
+      createdAtMs: number | null;
     }
   >();
   const allKeys = new Map<string, { provider: string; source: string }>();
@@ -2610,6 +2721,7 @@ export async function listSubscriptions(
       billingDay: r.billing_day === null ? null : num(r.billing_day),
       cancelledAtMs: toMsOrNull(r.cancelled_at),
       updatedAtMs: toMsOrNull(r.updated_at),
+      createdAtMs: toMsOrNull(r.created_at),
     });
     allKeys.set(key, { provider, source });
   }
@@ -2647,17 +2759,46 @@ export async function listSubscriptions(
     });
   }
 
+  // Indexed lookups per account cover first use before the first weekly
+  // poll and providers with only short-window quota data. Avoid scanning events.
+  const accounts = [...allKeys.values()];
+  const firstSeenByAccount = new Map<string, number>();
+  if (accounts.length) {
+    const rows = await sql.unsafe(
+      `select a.provider, a.source, least(
+         (select ts from events where provider = a.provider and source = a.source order by ts limit 1),
+         (select ts from quota_samples where provider = a.provider and source = a.source order by ts limit 1)
+       ) as first_seen
+       from unnest($1::text[], $2::text[]) a(provider, source)`,
+      [accounts.map((a) => a.provider), accounts.map((a) => a.source)],
+    );
+    for (const r of rows) {
+      const first = toMsOrNull(r.first_seen);
+      if (first !== null) firstSeenByAccount.set(accountKey(r.provider, r.source), first);
+    }
+  }
+
+  if (opts.includeHistoryOnly) {
+    for (const [key, periods] of periodsByAccount) {
+      if (allKeys.has(key) || !periods.some((p) => p.endMs !== null)) continue;
+      const [provider, source] = key.split("\0") as [string, string];
+      allKeys.set(key, { provider, source });
+    }
+  }
+
   const out: AccountSummary[] = [];
   for (const [key, { provider, source }] of allKeys) {
     const sub = subs.get(key);
-    const samples = filterGlitchSamples(samplesByAccount.get(key) ?? []);
     const agg = aggByAccount.get(key);
-    const segments = extractTierSegments(samples, provider, { samplesAlreadyCleaned: true });
-    const { billingDay, inferredFromUpgrade } = resolveEffectiveBillingDay(
+    const periods = periodsByAccount.get(key);
+    const cancelledAtMs = sub?.cancelledAtMs ?? null;
+    const { samples, segments, billingDay, inferredFromUpgrade, endsAtMs } = paidTimeline(
       provider,
+      samplesByAccount.get(key) ?? [],
       sub?.billingDay ?? null,
       sub?.updatedAtMs ?? null,
-      segments,
+      cancelledAtMs,
+      periods,
     );
     const { explicitPlan, explicitMonthlyCost } = resolveEffectivePlanOverride(
       sub?.plan ?? null,
@@ -2703,20 +2844,36 @@ export async function listSubscriptions(
             };
           })
         : undefined;
-    const cancelledAtMs = sub?.cancelledAtMs ?? null;
-    const endsAtMs = subscriptionEndsAtMs(cancelledAtMs, billingDay);
+    const explicitStart = periods?.find((p) => p.endMs === null)?.startMs;
+    // A backdated cancellation is evidence of service on that date, even
+    // when the account was registered or first observed after it expired.
+    const firstSeen = Math.min(
+      firstSeenByAccount.get(key) ?? Infinity,
+      sub?.createdAtMs ?? Infinity,
+      cancelledAtMs ?? Infinity,
+    );
+    const startMs = explicitStart ?? (Number.isFinite(firstSeen) ? firstSeen : null);
+    const historyOnly = periods?.at(-1)?.endMs != null || (!sub && !agg && !samplesByAccount.has(key));
+    if (historyOnly && !opts.includeHistoryOnly) continue;
     out.push({
       provider,
       source,
       plan: currentCycle.plan,
       configured: sub !== undefined,
+      ...(historyOnly ? { historyOnly } : {}),
+      startsOn: startMs != null ? new Date(startMs).toISOString().slice(0, 10) : null,
+      startInferred: explicitStart == null && startMs != null,
+      periods,
       cancelledAt: cancelledAtMs !== null ? new Date(cancelledAtMs).toISOString() : null,
       endsAt: endsAtMs !== null ? new Date(endsAtMs).toISOString() : null,
       monthlyCostUsd: currentCycle.monthlyCostUsd,
       billingDay,
       billingDayInferred: inferredFromUpgrade,
       ...(tierHistory ? { tierHistory } : {}),
-      currentCycle: endsAtMs !== null && nowMs >= endsAtMs ? null : currentCycle,
+      currentCycle:
+        historyOnly || periodAt(periods, nowMs) === null || (endsAtMs !== null && nowMs >= endsAtMs)
+          ? null
+          : currentCycle,
       events: agg?.events ?? 0,
       quotaWeeks: agg?.quotaWeeks ?? 0,
       subCostUsd: agg?.subCostUsd ?? null,
@@ -2887,6 +3044,7 @@ export class SubscriptionSyncEngine {
   private configStamp = "";
   private lastWeightFitAt = 0;
   private subs = new Map<string, SubscriptionRow>();
+  private periods = new Map<string, SubscriptionPeriod[]>();
   private samplesByAccount = new Map<string, QuotaPoint[]>();
   private cleanSamplesByAccount = new Map<string, QuotaPoint[]>();
   private planByAccount = new Map<string, string>();
@@ -2904,10 +3062,20 @@ export class SubscriptionSyncEngine {
         (select count(*) from subscriptions) as sub_n,
         (select to_char(max(cancelled_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscriptions) as sub_cancel_at,
         (select count(cancelled_at) from subscriptions) as sub_cancel_n,
+        (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscription_periods) as periods,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_prices) as price_at,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_price_overrides) as ovr_at,
         (select count(*) from model_price_overrides) as ovr_n`;
-    return [row?.sub_at, row?.sub_n, row?.sub_cancel_at, row?.sub_cancel_n, row?.price_at, row?.ovr_at, row?.ovr_n]
+    return [
+      row?.sub_at,
+      row?.sub_n,
+      row?.sub_cancel_at,
+      row?.sub_cancel_n,
+      row?.periods,
+      row?.price_at,
+      row?.ovr_at,
+      row?.ovr_n,
+    ]
       .map((v) => String(v ?? ""))
       .join("|");
   }
@@ -2919,7 +3087,7 @@ export class SubscriptionSyncEngine {
    */
   async syncFull(opts: { forceWeights?: boolean; exact?: boolean; nowMs?: number } = {}): Promise<RecomputeResult> {
     const nowMs = opts.nowMs ?? Date.now();
-    const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw] = await Promise.all([
+    const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw, periods] = await Promise.all([
       this.fetchConfigStamp(),
       this.sql<Record<string, unknown>[]>`
         select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note, updated_at
@@ -2941,6 +3109,7 @@ export class SubscriptionSyncEngine {
       !this.initialized && !opts.forceWeights
         ? getMeta<unknown>(this.sql, APPLIED_WEIGHTS_KEY).catch(() => null)
         : Promise.resolve(null),
+      loadSubscriptionPeriods(this.sql),
     ]);
 
     // Until the transaction commits, none of the new cached inputs are
@@ -2949,6 +3118,7 @@ export class SubscriptionSyncEngine {
     this.initialized = false;
     this.configStamp = stamp;
     this.subs = parseSubscriptions(subRows);
+    this.periods = periods;
     const parsedSamples = parseQuotaSamples(sampleRows);
     this.samplesByAccount = parsedSamples.samplesByAccount;
     this.planByAccount = parsedSamples.planByAccount;
@@ -3034,6 +3204,7 @@ export class SubscriptionSyncEngine {
         cleanSamples,
         eventQuotaPoints,
         this.planByAccount.get(key) ?? null,
+        this.periods.get(key),
       );
 
       const { weights, weightsAt } = buildAccountWeightsAt(
@@ -3318,6 +3489,7 @@ export class SubscriptionSyncEngine {
         cleanSamples,
         state.eventQuotaPoints,
         this.planByAccount.get(key) ?? null,
+        this.periods.get(key),
       );
 
       let newCycleRates = cycleRatesOf(costFn.cycles);
@@ -3339,6 +3511,7 @@ export class SubscriptionSyncEngine {
           cleanSamples,
           state.eventQuotaPoints,
           this.planByAccount.get(key) ?? null,
+          this.periods.get(key),
         );
         newCycleRates = cycleRatesOf(costFn.cycles);
       }

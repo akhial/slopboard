@@ -206,6 +206,26 @@ test("lapsed subscriptions show no recurring charge and contribute nothing to th
   expect(document.body.textContent).not.toContain("Bills on day");
   expect(document.body.textContent).not.toContain("/reset");
   expect(document.body.textContent).toContain("Mark resubscribed");
+  page.input("resumedOn", "2025-01-17");
+  await page.click("Mark resubscribed");
+  expect(page.calls.at(-2)).toMatchObject({
+    path: "/api/admin/subscriptions/cancel",
+    body: { cancelled: false, resumedOn: "2025-01-17" },
+  });
+});
+
+test("an inferred start can be corrected without changing the price or billing day", async () => {
+  const sub = state.subscriptions[0]!;
+  await using page = await settings({
+    ...state,
+    subscriptions: [{ ...sub, startsOn: "2025-01-08", startInferred: true }],
+  });
+  await page.click("Subscriptions");
+  expect(document.body.textContent).toContain("Paid from 2025-01-08 UTC (inferred)");
+  await page.click("Edit");
+  page.input("startsOn", "2025-01-07");
+  await page.click("Save changes");
+  expect(page.calls.at(-2)?.body).toEqual({ provider: sub.provider, source: sub.source, startsOn: "2025-01-07" });
 });
 
 test("a note edit preserves inferred subscription values and direct cancellation refreshes state", async () => {
@@ -510,6 +530,7 @@ test("adding a subscription opens a modal, blocks duplicates, and supports optio
   page.input("monthlyCostUsd", "200");
   page.input("billingDay", "18");
   page.input("plan", "pro");
+  page.input("startsOn", "2025-03-18");
   page.input("note", "Backup slot");
   await page.click("Add subscription", form);
   expect(page.calls.at(-2)).toMatchObject({
@@ -521,6 +542,7 @@ test("adding a subscription opens a modal, blocks duplicates, and supports optio
       monthlyCostUsd: 200,
       billingDay: 18,
       plan: "pro",
+      startsOn: "2025-03-18",
       note: "Backup slot",
     },
   });
@@ -660,7 +682,7 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
           overAllocatedDays: 12,
           overAllocatedDates: Array.from({ length: 12 }, (_, i) => `2026-12-${20 + i}`),
           totalProratedCostUsd: 787.1,
-          totalNextInvoiceUsd: 787.1,
+          totalNextInvoiceUsd: 587.1,
           holders: [
             {
               holderId: "memo",
@@ -670,8 +692,9 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
               startCostUsd: 800,
               proratedCostUsd: 787.1,
               endCostUsd: 800,
+              nextAdvanceUsd: 600,
               adjustmentUsd: -12.9,
-              nextInvoiceUsd: 787.1,
+              nextInvoiceUsd: 587.1,
               providers: [
                 {
                   provider: "claude",
@@ -681,8 +704,9 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
                   startCostUsd: 800,
                   proratedCostUsd: 787.1,
                   endCostUsd: 800,
+                  nextAdvanceUsd: 600,
                   adjustmentUsd: -12.9,
-                  nextInvoiceUsd: 787.1,
+                  nextInvoiceUsd: 587.1,
                   segments: [
                     { startDate: "2026-12-01", endDate: "2026-12-17", days: 17, seats: 4 },
                     { startDate: "2026-12-18", endDate: "2026-12-19", days: 2, seats: 3 },
@@ -730,12 +754,13 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
   const summary = row.querySelector("summary")!;
   expect(row.open).toBeFalse();
   expect(summary.textContent).toContain("Memo");
-  expect(summary.textContent).toContain("$787.10");
+  expect(summary.textContent).toContain("$587.10");
   expect(summary.textContent).not.toContain("Claude");
   expect(summary.textContent).not.toContain("−$12.90");
   await act(async () => summary.click());
   expect(row.open).toBeTrue();
-  expect(row.textContent).toContain("Already billed on 1 Dec");
+  expect(row.textContent).toContain("Assumed advance on 1 Dec");
+  expect(row.textContent).toContain("January seats+$600.00");
   expect(row.textContent).toContain("December adjustment");
   expect(row.querySelector('[data-adjustment="credit"]')?.textContent).toBe("−$12.90");
   expect(row.textContent).toContain("Invoice on 1 Jan");
@@ -780,7 +805,14 @@ test("holders settings show monthly billing, compact alert, and 1-click backdate
 });
 
 test("monthly billing distinguishes a credit from a charge and keeps empty months navigable", async () => {
-  const costs = { startCostUsd: 200, proratedCostUsd: 100, adjustmentUsd: -100, endCostUsd: 0, nextInvoiceUsd: -100 };
+  const costs = {
+    startCostUsd: 200,
+    proratedCostUsd: 100,
+    adjustmentUsd: -100,
+    endCostUsd: 0,
+    nextAdvanceUsd: 0,
+    nextInvoiceUsd: -100,
+  };
   await using page = await settings({
     ...state,
     holders: {
@@ -805,6 +837,7 @@ test("monthly billing distinguishes a credit from a charge and keeps empty month
                 {
                   ...costs,
                   provider: "codex",
+                  advanceRecorded: true,
                   startSeats: 1,
                   avgSeats: 0.5,
                   endSeats: 0,
@@ -842,6 +875,7 @@ test("monthly billing distinguishes a credit from a charge and keeps empty month
   expect(billing.querySelector(".billing-warning")).toBeNull();
   await act(async () => billing.querySelector("summary")!.click());
   expect(billing.querySelector("details[open]")?.textContent).toContain("Credit on 1 Dec");
+  expect(billing.querySelector("details[open]")?.textContent).toContain("Recorded advance on 1 Nov");
   await selectMonth("2026-10");
   expect(billing.textContent).toContain("No seats assigned this month.");
   expect(billing.querySelector("details")).toBeNull();

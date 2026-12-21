@@ -287,6 +287,8 @@ function AddSubscriptionDialog({
     }
     const plan = field(data, "plan");
     if (plan) payload.plan = plan;
+    const startsOn = field(data, "startsOn");
+    if (startsOn) payload.startsOn = startsOn;
     const note = field(data, "note");
     if (note) payload.note = note;
 
@@ -370,6 +372,10 @@ function AddSubscriptionDialog({
             Plan (optional)
             <input name="plan" placeholder="max20, ultra, pro, promax" />
           </label>
+          <label className="subscription-start">
+            Paid from (UTC)
+            <input type="date" name="startsOn" max={new Date().toISOString().slice(0, 10)} />
+          </label>
           <label className="subscription-note">
             Note (optional)
             <input name="note" placeholder="Optional note" />
@@ -424,12 +430,13 @@ function Account({
     ? `Bills on day ${billingDay}${sub.billingDayInferred ? " (inferred)" : ""}`
     : "Billing day unknown";
 
-  const cancel = (cancelled: boolean, timestamp?: string) =>
+  const cancel = (cancelled: boolean, timestamp?: string, resumedOn?: string) =>
     save(async () => {
       const result = await adminRequest<AdminCancelSubscriptionResult>("/subscriptions/cancel", "POST", {
         ...account,
         cancelled,
         cancelledAt: timestamp ? new Date(timestamp).toISOString() : undefined,
+        resumedOn,
       });
       setEditing(false);
       const message = cancelled
@@ -453,10 +460,10 @@ function Account({
       // The API exposes effective values, including inferred prices and days.
       // Only send changes so editing a note doesn't permanently pin those values.
       const changes: Record<string, number | string> = {};
-      for (const key of ["plan", "note", "monthlyCostUsd", "billingDay"] as const) {
+      for (const key of ["plan", "note", "monthlyCostUsd", "billingDay", "startsOn"] as const) {
         const value = field(data, key);
         if (!value || value === String(sub[key] ?? "")) continue;
-        changes[key] = key === "plan" || key === "note" ? value : Number(value);
+        changes[key] = key === "monthlyCostUsd" || key === "billingDay" ? Number(value) : value;
       }
       if (!Object.keys(changes).length) throw new Error("Enter a new value, or reset the account to defaults.");
       await adminRequest("/subscriptions", "PUT", { ...account, ...changes });
@@ -522,6 +529,17 @@ function Account({
       }
     >
       <div className="settings-summary">
+        {sub.pastPeriods?.map((period) => (
+          <span key={period.endsOn}>
+            Paid from {period.startsOn} · Ended {period.endsOn} UTC
+          </span>
+        ))}
+        {sub.startsOn === null && monthlyCostUsd !== null && <span>Paid start unknown</span>}
+        {sub.startsOn && (
+          <span>
+            Paid from {sub.startsOn} UTC{sub.startInferred && " (inferred)"}
+          </span>
+        )}
         {endsAt && (
           <span>
             {lapsed ? "Ended" : "Ends"} {endsAt.slice(0, 10)} UTC{!lapsed && ` · ${billing}`}
@@ -563,10 +581,29 @@ function Account({
           </SettingsSelect>
         </div>
       )}
+      {lapsed && (
+        <form
+          className="settings-fields"
+          onSubmit={submit((data) => cancel(false, undefined, field(data, "resumedOn")))}
+        >
+          <label>
+            Restart date (UTC)
+            <input
+              name="resumedOn"
+              type="date"
+              required
+              min={endsAt!.slice(0, 10)}
+              max={new Date().toISOString().slice(0, 10)}
+              defaultValue={new Date().toISOString().slice(0, 10)}
+            />
+          </label>
+          <button type="submit">Mark resubscribed</button>
+        </form>
+      )}
       <div className="settings-actions">
-        {!locked && (
+        {!locked && !lapsed && (
           <button type="button" onClick={() => cancel(!cancelledAt)}>
-            {!cancelledAt ? "Mark cancelled" : lapsed ? "Mark resubscribed" : "Undo cancellation"}
+            {!cancelledAt ? "Mark cancelled" : "Undo cancellation"}
           </button>
         )}
         <button type="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>
@@ -602,6 +639,16 @@ function Account({
               <label>
                 Plan
                 <input name="plan" defaultValue={sub.plan ?? ""} />
+              </label>
+              <label>
+                Paid from (UTC)
+                <input
+                  type="date"
+                  name="startsOn"
+                  defaultValue={sub.startsOn ?? ""}
+                  min={sub.pastPeriods?.at(-1)?.endsOn}
+                  max={(cancelledAt ?? new Date().toISOString()).slice(0, 10)}
+                />
               </label>
               <label>
                 Note

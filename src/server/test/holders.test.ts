@@ -208,6 +208,83 @@ describe("holders engine", () => {
     expect(memoChange.seats).toBe(0.25);
   });
 
+  test("the remainder excludes days before each subscription's actual start", () => {
+    const subs = ["2026-12-07", "2026-12-10"].map((startsOn) => ({
+      ...makeSub("antigravity", startsOn, "ultra", 200),
+      startsOn,
+    }));
+    const billing = computeHolderMonthlyBilling({
+      holders: HOLDERS,
+      allocations: [{ holderId: "memo", provider: "antigravity", effectiveFrom: "2026-12-20", seats: 1, note: null }],
+      supplyForDay: (_, ms) => summarizePoolSupply(subs, ms),
+      month: "2026-12",
+    });
+    // 25 + 22 paid seat-days, of which 12 are assigned to a fixed holder.
+    const rest = billing.holders.find((h) => h.isRemainder)!;
+    expect(rest).toMatchObject({ startCostUsd: 0, proratedCostUsd: 225.81, nextInvoiceUsd: 425.81 });
+    expect(rest.providers[0]!.segments.map((s) => [s.days, s.seats])).toEqual([
+      [3, 1],
+      [10, 2],
+      [12, 1],
+    ]);
+    expect(billing.totalProratedCostUsd).toBe(303.23);
+  });
+
+  test("first-day starts, transfers and removals are billed once, even across New Year", () => {
+    const supplyByProvider = summarizePoolSupply(
+      [makeSub("claude", "c1", "max20", 200), makeSub("claude", "c2", "max20", 200)],
+      Date.UTC(2026, 11, 31),
+    );
+    const allocations: AllocationRow[] = [
+      { holderId: "memo", provider: "claude", effectiveFrom: "2026-12-01", seats: 1, note: null },
+      { holderId: "memo", provider: "claude", effectiveFrom: "2027-01-01", seats: 0, note: null },
+      { holderId: "taalimup", provider: "claude", effectiveFrom: "2027-01-01", seats: 2, note: null },
+      { holderId: "taalimup", provider: "claude", effectiveFrom: "2027-02-01", seats: 1, note: null },
+      { holderId: "taalimup", provider: "claude", effectiveFrom: "2027-03-01", seats: 2, note: null },
+    ];
+    const input = { holders: HOLDERS, allocations, supplyByProvider };
+    const dec = computeHolderMonthlyBilling({ ...input, month: "2026-12" });
+    expect(dec.holders.find((h) => h.holderId === "memo")).toMatchObject({ endCostUsd: 200, nextInvoiceUsd: 0 });
+    expect(dec.holders.find((h) => h.holderId === "wizuit")!.nextInvoiceUsd).toBe(0);
+    const added = dec.holders.find((h) => h.holderId === "taalimup")!;
+    expect(added).toMatchObject({ startCostUsd: 0, endCostUsd: 0, proratedCostUsd: 0, nextInvoiceUsd: 400 });
+    expect(added.providers[0]).toMatchObject({ endSeats: 0, segments: [], nextInvoiceUsd: 400 });
+    expect(dec.totalNextInvoiceUsd).toBe(400);
+    const report = computeHolderMonthSummary({ ...input, month: "2026-12" });
+    expect(report.rows.some((r) => r.holderId === "taalimup")).toBeFalse();
+    expect(report.changes).toHaveLength(1);
+    const jan = computeHolderMonthlyBilling({ ...input, month: "2027-01" });
+    const feb = computeHolderMonthlyBilling({ ...input, month: "2027-02" });
+    expect(jan.holders.find((h) => h.holderId === "taalimup")).toMatchObject({
+      startCostUsd: 400,
+      adjustmentUsd: 0,
+      nextInvoiceUsd: 200,
+    });
+    expect(feb.holders.find((h) => h.holderId === "taalimup")).toMatchObject({
+      startCostUsd: 200,
+      adjustmentUsd: 0,
+      nextInvoiceUsd: 400,
+    });
+  });
+
+  test("an expiry on the invoice date affects the remainder advance but not this month's days", () => {
+    const subs = [makeSub("claude", "c1", "max20", 200, "2028-03-01T00:00:00Z")];
+    const billing = computeHolderMonthlyBilling({
+      holders: HOLDERS,
+      allocations: [{ holderId: "memo", provider: "claude", effectiveFrom: "2028-02-29", seats: 0.5, note: null }],
+      month: "2028-02",
+      supplyForDay: (_, ms) => summarizePoolSupply(subs, ms),
+    });
+    expect(billing.overAllocatedDates).toEqual([]);
+    expect(billing.holders.find((h) => h.holderId === "wizuit")).toMatchObject({
+      endCostUsd: 100,
+      proratedCostUsd: 196.55,
+      adjustmentUsd: -3.45,
+      nextInvoiceUsd: -3.45,
+    });
+    expect(billing.totalNextInvoiceUsd).toBe(100);
+  });
+
   test("computeHolderMonthlyBilling prorates temporary seat dips and tracks per-day pool expiries", () => {
     const subs = [
       makeSub("claude", "c1", "max20", 200),

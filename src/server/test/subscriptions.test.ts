@@ -2,6 +2,13 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { join } from "node:path";
 import type { Board } from "../../shared/api.ts";
 import { buildBoard, resetBoardCaches } from "../board.ts";
+import {
+  addHolder,
+  buildHolderMonthReport,
+  buildHolderOverview,
+  buildHolderMonthlyBilling,
+  setHolderAllocation,
+} from "../holders.ts";
 import { extractQuotaHeader, hashApiKey, insertEvents, normalizeRecord } from "../ingest.ts";
 import { refreshPrices } from "../prices.ts";
 import { ProxyClient } from "../proxy.ts";
@@ -13,6 +20,7 @@ import {
   buildWeightSchedule,
   canonicalPlan,
   defaultPlanMonthlyCost,
+  deleteSubscription,
   extractTierSegments,
   fitModelWeights,
   isPlanTierChange,
@@ -1931,12 +1939,12 @@ describe("end-to-end subscription sync, board and CLI", () => {
   });
 
   test("cancelled_at derives cycle end, leaves historical spend untouched, and zeroes post-expiry events", async () => {
-    const cancelledAt = new Date("2026-12-11T22:00:00.000Z"); // 23:00 Africa/Algiers
-    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 15)!).toISOString()).toBe("2026-12-15T00:00:00.000Z");
-    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 18)!).toISOString()).toBe("2026-12-18T00:00:00.000Z");
-    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 20)!).toISOString()).toBe("2026-12-20T00:00:00.000Z");
-    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 22)!).toISOString()).toBe("2026-12-22T00:00:00.000Z");
-    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 7)!).toISOString()).toBe("2027-01-07T00:00:00.000Z");
+    const cancelledAt = new Date("2024-12-11T22:00:00.000Z"); // 23:00 Africa/Algiers
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 15)!).toISOString()).toBe("2024-12-15T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 18)!).toISOString()).toBe("2024-12-18T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 20)!).toISOString()).toBe("2024-12-20T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 22)!).toISOString()).toBe("2024-12-22T00:00:00.000Z");
+    expect(new Date(subscriptionEndsAtMs(cancelledAt.getTime(), 7)!).toISOString()).toBe("2025-01-07T00:00:00.000Z");
     expect(subscriptionEndsAtMs(null, 15)).toBeNull();
 
     await upsertSubscription(db.sql, {
@@ -1952,14 +1960,14 @@ describe("end-to-end subscription sync, board and CLI", () => {
       "anthropic-ratelimit-unified-7d-utilization": [String(util)],
       "anthropic-ratelimit-unified-7d-reset": [String(resetUnix)],
     });
-    const resetBefore = Math.floor(Date.parse("2026-12-16T07:00:00Z") / 1000);
+    const resetBefore = Math.floor(Date.parse("2024-12-16T07:00:00Z") / 1000);
 
     await insertEvents(db.sql, [
       {
         ...normalizeRecord(
           usageRecord({
             kind: "claude",
-            at: new Date("2026-12-10T10:00:00Z"),
+            at: new Date("2024-12-10T10:00:00Z"),
             apiKey: KEY_ADA,
             model: "claude-opus-5-5",
             source: "cancel-test@example.com",
@@ -1973,7 +1981,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
         ...normalizeRecord(
           usageRecord({
             kind: "claude",
-            at: new Date("2026-12-10T10:05:00Z"),
+            at: new Date("2024-12-10T10:05:00Z"),
             apiKey: KEY_ADA,
             model: "claude-opus-5-5",
             source: "cancel-test@example.com",
@@ -1995,10 +2003,10 @@ describe("end-to-end subscription sync, board and CLI", () => {
     const afterCancel = await recomputeSubscriptionCosts(db.sql);
     expect(afterCancel.eventsUpdated).toBe(0);
 
-    const listed = await listSubscriptions(db.sql, Date.parse("2026-12-12T00:00:00Z"));
+    const listed = await listSubscriptions(db.sql, Date.parse("2024-12-12T00:00:00Z"));
     const item = listed.find((r) => r.source === "cancel-test@example.com")!;
-    expect(item.cancelledAt).toBe("2026-12-11T22:00:00.000Z");
-    expect(item.endsAt).toBe("2026-12-15T00:00:00.000Z");
+    expect(item.cancelledAt).toBe("2024-12-11T22:00:00.000Z");
+    expect(item.endsAt).toBe("2024-12-15T00:00:00.000Z");
     expect(item.currentCycle).not.toBeNull();
     const atExpiry = await listSubscriptions(db.sql, Date.parse(item.endsAt!));
     const expired = atExpiry.find((r) => r.source === item.source)!;
@@ -2011,7 +2019,7 @@ describe("end-to-end subscription sync, board and CLI", () => {
         ...normalizeRecord(
           usageRecord({
             kind: "claude",
-            at: new Date("2026-12-15T01:00:00Z"),
+            at: new Date("2024-12-15T01:00:00Z"),
             apiKey: KEY_ADA,
             model: "claude-opus-5-5",
             source: "cancel-test@example.com",
@@ -2030,6 +2038,149 @@ describe("end-to-end subscription sync, board and CLI", () => {
       10,
     );
     expect(afterRows.find((r) => r.event_id === "cancel-post-1")!.sub_cost_usd).toBe(0);
+
+    // Reprice after a restart on a different anchor. The stray event in
+    // the unpaid gap stays at zero and the old paid week keeps its rate.
+    await setSubscriptionCancelled(db.sql, "claude", item.source, null, "2024-12-17");
+    await upsertSubscription(db.sql, {
+      provider: "claude",
+      source: item.source,
+      plan: "max5",
+      monthlyCostUsd: 100,
+      billingDay: 17,
+    });
+    await recomputeSubscriptionCosts(db.sql);
+    const restarted = await db.sql`
+      select event_id, sub_cost_usd::float8 as sub_cost_usd from events where event_id in ('cancel-hist-1', 'cancel-hist-2', 'cancel-post-1') order by event_id`;
+    expect([...restarted]).toEqual([...afterRows]);
+  });
+
+  test("an invoiced advance survives backdated seat edits and settles once, including credit-only lines", async () => {
+    const { sql } = db;
+    const holder = "Team";
+    const provider = "claude";
+    await addHolder(sql, { name: holder });
+    const seatsOnFirst = (seats: number) =>
+      setHolderAllocation(sql, { holder, provider, seats, effectiveFrom: "2024-08-01" });
+    const record = (amount: string) => cli(["holders", "advance", holder, provider, amount, "--month", "2024-08"]);
+    const billing = (filter = provider) =>
+      buildHolderMonthlyBilling(sql, { asOf: "2024-08-15", providers: [filter], subscriptions: [] });
+    await setHolderAllocation(sql, { holder, provider, seats: 1, effectiveFrom: "2024-07-01" });
+    expect((await record("200")).code).toBe(0);
+    await seatsOnFirst(2);
+    const [aug, jul] = await billing();
+    expect(jul!.holders[0]).toMatchObject({ nextAdvanceUsd: 200, nextInvoiceUsd: 200 });
+    expect(aug!.holders[0]).toMatchObject({
+      startCostUsd: 200,
+      proratedCostUsd: 400,
+      adjustmentUsd: 200,
+      nextInvoiceUsd: 600,
+    });
+    expect(aug!.holders[0]!.providers[0]).toMatchObject({ advanceRecorded: true, startSeats: 2 });
+    expect((await billing("codex"))[0]!.holders).toEqual([]);
+    await seatsOnFirst(0);
+    expect((await billing())[0]!.holders[0]).toMatchObject({ proratedCostUsd: 0, nextInvoiceUsd: -200 });
+    expect((await record("0")).code).toBe(0);
+    await seatsOnFirst(1);
+    expect((await billing())[0]!.holders[0]).toMatchObject({ startCostUsd: 0, nextInvoiceUsd: 400 });
+    expect((await record("1.999")).code).toBe(2);
+    expect((await record("auto")).code).toBe(0);
+    expect((await billing())[0]!.holders[0]).toMatchObject({ startCostUsd: 200, nextInvoiceUsd: 200 });
+  });
+
+  test("a paid start overrides first activity and survives unrelated edits", async () => {
+    const { sql } = db;
+    const provider = "antigravity";
+    const source = "short-window@example.com";
+    const account = { provider, source, monthlyCostUsd: 200, billingDay: 7, plan: "ultra" };
+    await upsertSubscription(sql, account);
+    await sql`insert into quota_samples (provider, source, window_id, ts, used_pct, plan)
+      values (${provider}, ${source}, 'five_hour', '2024-12-08T22:40Z', 10, 'ultra')`;
+    const summary = async () =>
+      (await listSubscriptions(sql, Date.now(), { includeEventStats: false })).find((s) => s.source === source)!;
+    expect(await summary()).toMatchObject({ startsOn: "2024-12-08", startInferred: true });
+    expect((await cli(["subscriptions", "set", provider, source, "--from", "2024-12-07"])).code).toBe(0);
+    await upsertSubscription(sql, { provider, source, monthlyCostUsd: null, note: "updated" });
+    const corrected = await summary();
+    expect(corrected).toMatchObject({
+      startsOn: "2024-12-07",
+      startInferred: false,
+      monthlyCostUsd: 200,
+      billingDay: 7,
+    });
+    const holder = await addHolder(sql, { name: "Short window" });
+    const opts = { holders: [holder], subscriptions: [corrected], nowMs: Date.parse("2024-12-10") };
+    expect((await buildHolderOverview(sql, { ...opts, asOf: "2024-12-06" }))!.totalMonthlyCostUsd).toBe(0);
+    expect((await buildHolderOverview(sql, { ...opts, asOf: "2024-12-07" }))!.totalMonthlyCostUsd).toBe(200);
+    await expect(upsertSubscription(sql, { ...account, startsOn: "2024-02-30" })).rejects.toThrow("calendar date");
+    await expect(upsertSubscription(sql, { ...account, startsOn: "2999-01-01" })).rejects.toThrow("future");
+    await expect(setSubscriptionCancelled(sql, provider, source, new Date("2024-12-06"))).rejects.toThrow("precede");
+  });
+
+  test("a later tier upgrade cannot move a lapsed account's expiry or replace its final price", async () => {
+    const { sql } = db;
+    const provider = "claude";
+    const source = "upgrade-after-expiry@example.com";
+    await sql`insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, updated_at, cancelled_at)
+      values (${provider}, ${source}, 'pro', 18, 10, '2024-01-01', '2024-01-08')`;
+    await sql`insert into quota_samples (provider, source, window_id, ts, used_pct, plan)
+      values (${provider}, ${source}, 'seven_day', '2024-01-04T14:00Z', 60, 'pro'),
+             (${provider}, ${source}, 'seven_day', '2024-01-15T08:00Z', 0, 'max20')`;
+    const summary = async () => (await listSubscriptions(sql)).find((s) => s.source === source)!;
+    expect((await summary()).endsAt).toBe("2024-01-10T00:00:00.000Z");
+    await setSubscriptionCancelled(sql, provider, source, null, "2024-01-15");
+    const sub = await summary();
+    expect(sub.periods?.[0]).toMatchObject({ monthlyCostUsd: 18, billingDay: 10 });
+    expect(sub.monthlyCostUsd).toBe(200);
+    expect(sub.billingDay).toBe(15);
+    await setSubscriptionCancelled(sql, provider, source, new Date("2024-01-18"));
+    await deleteSubscription(sql, provider, source);
+    // The old weekly samples must not make a reset look like a new purchase.
+    expect(await summary()).toBeUndefined();
+    await upsertSubscription(sql, { provider, source, monthlyCostUsd: 150 });
+    const restored = await summary();
+    expect(restored.periods).toHaveLength(3);
+    expect(restored.startsOn).toBe(new Date().toISOString().slice(0, 10));
+    expect(restored.periods?.[1]).toMatchObject({ endMs: Date.parse("2024-02-15"), monthlyCostUsd: 200 });
+  });
+
+  test("holder billing retains paid periods, gaps and prices across repeated resubscriptions", async () => {
+    const { sql } = db;
+    const provider = "antigravity";
+    const source = "history@example.com";
+    const account = { provider, source, monthlyCostUsd: 200, billingDay: 10, plan: "ultra" };
+    await addHolder(sql, { name: "Remainder", isRemainder: true });
+    await upsertSubscription(sql, { ...account, startsOn: "2024-01-06" });
+    await setSubscriptionCancelled(sql, provider, source, new Date("2024-01-08T04:00Z"));
+    await expect(setSubscriptionCancelled(sql, provider, source, null, "2024-01-09")).rejects.toThrow(
+      "previous period",
+    );
+    expect((await listSubscriptions(sql)).find((s) => s.source === source)?.endsAt).toBe("2024-01-10T00:00:00.000Z");
+    await expect(setSubscriptionCancelled(sql, provider, source, new Date("2024-01-17"))).rejects.toThrow("restart");
+    await setSubscriptionCancelled(sql, provider, source, null, "2024-01-13");
+    await upsertSubscription(sql, { ...account, monthlyCostUsd: 150, billingDay: 22 });
+    await setSubscriptionCancelled(sql, provider, source, new Date("2024-01-17T12:00Z"));
+    await setSubscriptionCancelled(sql, provider, source, null, "2024-02-01");
+    await upsertSubscription(sql, { ...account, monthlyCostUsd: 175, billingDay: 1 });
+    await expect(upsertSubscription(sql, { ...account, startsOn: "2024-01-17" })).rejects.toThrow("previous period");
+    const opts = { providers: [provider], nowMs: Date.parse("2024-02-05") };
+    const at = async (asOf: string) => (await buildHolderOverview(sql, { ...opts, asOf }))!.totalMonthlyCostUsd;
+    expect(await at("2024-01-05")).toBe(0);
+    expect(await at("2024-01-06")).toBe(200);
+    expect(await at("2024-01-10")).toBe(0);
+    expect(await at("2024-01-13")).toBe(150);
+    expect(await at("2024-01-22")).toBe(0);
+    expect(await at("2024-02-01")).toBe(175);
+    const report = await buildHolderMonthReport(sql, { ...opts, month: "2024-01" });
+    expect(report!.rows[0]).toMatchObject({ endSeats: 0, proratedMonthlyCostUsd: 69.35 });
+    // A holder created before any fixed assignments still receives the remainder.
+    const [feb, jan] = await buildHolderMonthlyBilling(sql, opts);
+    expect(feb!.holders[0]!.startCostUsd).toBe(175);
+    expect(jan!.holders[0]!.nextInvoiceUsd).toBe(244.35);
+    await deleteSubscription(sql, provider, source);
+    expect(await at("2024-01-06")).toBe(200);
+    expect(await at("2024-01-10")).toBe(0);
+    expect(await at("2024-02-05")).toBe(0);
   });
 
   test("syncSubscriptionEndDatesToProxy patches by ID, preserves unmanaged credentials, clears failed uncancels via live credential state, and scopes onlyAccounts", async () => {

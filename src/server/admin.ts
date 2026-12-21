@@ -336,7 +336,7 @@ export async function buildAdminState(
     eventProviderRows,
   ] = await Promise.all([
     loadEffectiveSubscriptionTargets(sql, envFallbackTargets),
-    listSubscriptions(sql, nowMs, { rollupsFresh: true }),
+    listSubscriptions(sql, nowMs, { rollupsFresh: true, includeHistoryOnly: true }),
     sql<{ provider: string; source: string; note: string | null; payment_card_id: string | null }[]>`
       select provider, source, note, payment_card_id from subscriptions`,
     listPaymentCards(sql),
@@ -379,13 +379,22 @@ export async function buildAdminState(
     });
   }
 
-  const subscriptions: AdminSubscription[] = subs.map((s) => {
+  const liveAccounts = subs.filter((s) => !s.historyOnly);
+  const subscriptions: AdminSubscription[] = liveAccounts.map((s) => {
     const meta = metaByAccount.get(`${s.provider.toLowerCase()}\0${s.source}`);
     return {
       provider: s.provider,
       source: s.source,
       plan: s.plan,
       configured: s.configured,
+      startsOn: s.startsOn,
+      startInferred: s.startInferred,
+      pastPeriods: s.periods
+        ?.filter((p) => p.endMs !== null)
+        .map((p) => ({
+          startsOn: new Date(p.startMs).toISOString().slice(0, 10),
+          endsOn: new Date(p.endMs).toISOString().slice(0, 10),
+        })),
       cancelledAt: s.cancelledAt,
       endsAt: s.endsAt,
       monthlyCostUsd: s.monthlyCostUsd,

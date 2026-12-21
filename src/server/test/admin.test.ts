@@ -278,9 +278,21 @@ describe("admin HTTP API", () => {
     const lapsed = { provider: "antigravity", source: "lapsed@example.com" };
     const cancelledAt = "2020-01-01T00:00:00Z";
     expect((await api(path, { method: "POST", body: { ...lapsed, cancelled: true, cancelledAt } })).status).toBe(200);
-    const resubscribed = await api(path, { method: "POST", body: { ...lapsed, cancelled: false } });
+    const edit = (startsOn: string) =>
+      api("/api/admin/subscriptions", { method: "PUT", body: { ...lapsed, startsOn } });
+    expect((await edit("2020-01-02")).status).toBe(400);
+    expect((await edit("2019-12-22")).status).toBe(200);
+    const resume = (resumedOn: string) =>
+      api(path, { method: "POST", body: { ...lapsed, cancelled: false, resumedOn } });
+    expect((await resume("2020-01-31")).status).toBe(400);
+    const resubscribed = await resume("2020-02-04");
     expect(resubscribed.status).toBe(200);
     expect(((await resubscribed.json()) as AdminCancelSubscriptionResult).cancelledAt).toBeNull();
+    const updated = (await (await api("/api/admin/state")).json()) as AdminState;
+    expect(updated.subscriptions.find((s) => s.source === lapsed.source)).toMatchObject({
+      startsOn: "2020-02-04",
+      pastPeriods: [{ startsOn: "2019-12-22", endsOn: "2020-02-01" }],
+    });
   });
 
   test("subscription edits sync only the affected credential and reject a stale reminder before writing", async () => {
