@@ -7,6 +7,7 @@
 // `filterGlitchSamples` and never exposing account identifiers.
 
 import type { PoolPoint, PoolStatus } from "../shared/api.ts";
+import { activeUsageMultiplierAt, type UsageMultiplierWindow } from "./usage-multipliers.ts";
 import {
   canonicalPlan,
   extractTierSegments,
@@ -644,6 +645,7 @@ export function buildPoolStatuses(
   inputs: readonly PoolAccountInput[],
   nowMs: number,
   providersFilter: readonly string[] | null = null,
+  usageMultipliers: readonly UsageMultiplierWindow[] = [],
 ): PoolStatus[] {
   const recordedFrom = nowMs - RECORDED_WINDOW_DAYS * DAY_MS;
   const historyFrom = historyStart(nowMs);
@@ -682,6 +684,7 @@ export function buildPoolStatuses(
 
     out.push({
       provider,
+      usageMultiplier: activeUsageMultiplierAt(usageMultipliers, provider, nowMs),
       accounts: prepared.length,
       accountRemainingPct: prepared.map((a) => round2(a.remaining)),
       accountResetAt: prepared.map((a) => (a.nextReset === null ? null : new Date(a.nextReset).toISOString())),

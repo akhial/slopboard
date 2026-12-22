@@ -439,6 +439,16 @@
 .u-pool h3 {
   gap: 0.55rem;
   font-size: 1.25rem;
+  flex-wrap: wrap;
+}
+.u-promo-pill {
+  font: 650 0.72rem / 1.2 var(--mono);
+  color: var(--prov);
+  background: color-mix(in srgb, var(--prov) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--prov) 35%, transparent);
+  border-radius: 999px;
+  padding: 0.18rem 0.5rem;
+  white-space: nowrap;
 }
 .u-pool-intro {
   display: flex;

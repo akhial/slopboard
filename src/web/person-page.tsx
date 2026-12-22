@@ -220,6 +220,7 @@ function Inspector({ detail, day, reset }: Report & { day?: PersonDayPoint; rese
   const hits = cacheHit(info.tokens);
   const sub = detail.costMode === "subscription";
   const ratio = !day && detail.summary.subsidyMultiplier;
+  const baseRatio = !day && detail.summary.baseSubsidyMultiplier;
   const cost = day ? day.costUsd : detail.summary.avgDailyCostUsd;
   const tokens = day ? day.tokens.total : detail.summary.avgDailyTokens;
   return (
@@ -257,6 +258,11 @@ function Inspector({ detail, day, reset }: Report & { day?: PersonDayPoint; rese
                 <em title="API list value per dollar of subscription spend, for requests with both prices">
                   {rate(ratio)}
                 </em>
+              ) : null}
+              {baseRatio ? (
+                <span title="1× baseline subsidization excluding temporary usage-multiplier promotions">
+                  ({rate(baseRatio)} base)
+                </span>
               ) : null}{" "}
               {money(info.listCostUsd)}
             </dd>
@@ -889,6 +895,11 @@ function Models({ detail }: Report) {
                         <em title="API list value per dollar of subscription spend, for requests with both prices">
                           {rate(row.subsidyMultiplier)}
                         </em>
+                      )}
+                      {row.baseSubsidyMultiplier !== null && (
+                        <span title="1× baseline subsidization excluding temporary usage-multiplier promotions">
+                          ({rate(row.baseSubsidyMultiplier)} base)
+                        </span>
                       )}{" "}
                       {money(row.listCostUsd)}
                     </dd>

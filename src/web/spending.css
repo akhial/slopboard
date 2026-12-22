@@ -436,6 +436,13 @@
 .sp-details dd a {
   color: var(--hot);
 }
+.sp-base {
+  display: block;
+  font: 500 0.72rem / 1.25 var(--mono);
+  color: var(--muted);
+  margin-top: 0.12rem;
+  white-space: nowrap;
+}
 .sp-notes {
   margin-top: -0.25rem;
 }

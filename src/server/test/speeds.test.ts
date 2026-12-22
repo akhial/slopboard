@@ -86,8 +86,9 @@ describe("Codex service tiers", () => {
         }));
         await db.sql`insert into events ${db.sql(legacy)}`;
         await db.sql`delete from events_dirty_bucket_log`;
-        await db.sql.unsafe(await Bun.file(`${dir}/013_codex_speed.sql`).text());
-        await db.sql.unsafe(await Bun.file(`${dir}/014_codex_tiers.sql`).text());
+        for (const file of (await readdir(dir)).sort()) {
+          if (file.endsWith(".sql") && file >= "013") await db.sql.unsafe(await Bun.file(`${dir}/${file}`).text());
+        }
         const rows = await db.sql<
           { speed: string | null }[]
         >`select speed, service_tier, effective_service_tier, response_service_tier, upstream_service_tier from events_v order by event_id`;
@@ -149,7 +150,9 @@ describe("Codex service tiers", () => {
         ) select events_rollup_bucket_utc(ts), key_hash, provider, model, requested_model, speed,
           false, false, false, false, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 900, 2, 0, ts, ts
           from events limit 1`;
-        await db.sql.unsafe(await Bun.file(`${dir}/014_codex_tiers.sql`).text());
+        for (const file of (await readdir(dir)).sort()) {
+          if (file.endsWith(".sql") && file >= "014") await db.sql.unsafe(await Bun.file(`${dir}/${file}`).text());
+        }
         const board = await buildBoard(db.sql, "UTC", "all", 0);
         const stats = board.models[0]!.codexSpeeds;
         expect(stats).toHaveLength(2);

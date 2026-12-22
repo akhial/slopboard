@@ -430,6 +430,7 @@ export async function buildPersonDetail(
            r.total_tokens,
            r.sub_cost_usd,
            ${ROLLUP_API_COST_SQL} as api_cost_usd,
+           r.usage_multiplier,
            r.quota_weeks,
            (r.bucket_utc at time zone $${periodRollup.nextIdx}) as local_ts
          from events_bucket_rollup r
@@ -450,7 +451,9 @@ export async function buildPersonDetail(
                sum(api_cost_usd)::float8 as list_cost,
                coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
                sum(api_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(api_cost_usd / usage_multiplier) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_base_api_cost,
                sum(sub_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_sub_cost,
+               coalesce(bool_or(usage_multiplier <> 1) filter (where has_sub_cost and api_cost_usd > 0), false) as has_promo,
                coalesce(sum(total_tokens) filter (where is_subagent), 0)::float8 as subagent_tokens,
                count(distinct local_ts::date)::int as active_days
              from base
@@ -509,7 +512,9 @@ export async function buildPersonDetail(
                sum(b.api_cost_usd)::float8 as list_cost,
                coalesce(sum(b.quota_weeks), 0)::float8 as quota_weeks,
                sum(b.api_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(b.api_cost_usd / b.usage_multiplier) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_base_api_cost,
                sum(b.sub_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_sub_cost,
+               coalesce(bool_or(b.usage_multiplier <> 1) filter (where b.has_sub_cost and b.api_cost_usd > 0), false) as has_promo,
                ${costMode === "subscription" ? "bool_or(b.has_sub_cost)" : "bool_or(b.has_list)"} as priced,
                bool_or(b.has_list) as list_priced
              from base b
@@ -531,7 +536,9 @@ export async function buildPersonDetail(
                sum(api_cost_usd)::float8 as list_cost,
                coalesce(sum(quota_weeks), 0)::float8 as quota_weeks,
                sum(api_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_api_cost,
-               sum(sub_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_sub_cost
+               sum(api_cost_usd / usage_multiplier) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_base_api_cost,
+               sum(sub_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_sub_cost,
+               coalesce(bool_or(usage_multiplier <> 1) filter (where has_sub_cost and api_cost_usd > 0), false) as has_promo
              from base
              group by provider_lower
            ) t
@@ -835,6 +842,10 @@ export async function buildPersonDetail(
     listCostUsd: sListCost,
     quotaWeeks: num(sRow?.quota_weeks),
     subsidyMultiplier: subsidyOf(numOrNull(sRow?.paired_api_cost), numOrNull(sRow?.paired_sub_cost)),
+    baseSubsidyMultiplier:
+      sRow?.has_promo === true
+        ? subsidyOf(numOrNull(sRow?.paired_base_api_cost), numOrNull(sRow?.paired_sub_cost))
+        : null,
     threads: num(periodThreadSub.summaryThreads),
     subagents: num(periodThreadSub.summarySubagents),
     subagentTokenShare: ratio(num(sRow?.subagent_tokens), sTokens.total),
@@ -872,6 +883,8 @@ export async function buildPersonDetail(
         listCostUsd,
         quotaWeeks: num(r.quota_weeks),
         subsidyMultiplier: subsidyOf(numOrNull(r.paired_api_cost), numOrNull(r.paired_sub_cost)),
+        baseSubsidyMultiplier:
+          r.has_promo === true ? subsidyOf(numOrNull(r.paired_base_api_cost), numOrNull(r.paired_sub_cost)) : null,
         priced,
         tokenShare: ratio(tokens.total, sTokens.total),
         costShare: sCost !== null && sCost > 0 && costUsd !== null ? ratio(costUsd, sCost) : null,
@@ -896,6 +909,8 @@ export async function buildPersonDetail(
         listCostUsd: costOf(requests, r.list_cost),
         quotaWeeks: num(r.quota_weeks),
         subsidyMultiplier: subsidyOf(numOrNull(r.paired_api_cost), numOrNull(r.paired_sub_cost)),
+        baseSubsidyMultiplier:
+          r.has_promo === true ? subsidyOf(numOrNull(r.paired_base_api_cost), numOrNull(r.paired_sub_cost)) : null,
       };
     })
     .sort(

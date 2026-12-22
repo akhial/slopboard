@@ -174,6 +174,7 @@ By default, Slopboard estimates each advance from first-day assignments and supp
 slop holders advance Memo claude 400 --month 2026-12
 ```
 
+- **Usage multipliers (promotions):** Temporary provider promotions (such as Anthropic's 2× usage window) live in `usage_multipliers`. During an active window, Slopboard normalizes empirical model-weight fitting, boundary-tick splitting, trailing estimates, and burn-sprint token projections while keeping real `quota_weeks` and `sub_cost_usd` truthful. Subsidization metrics report both the actual boosted value and the 1× baseline without promo.
 - **Public API list prices (`api_cost_usd`):** Input tokens, cache reads, cache writes (both 5-minute and 1-hour), and output tokens are each priced at their own LiteLLM rate (with `fast` multiplier where applicable). Used as relative intra-tick weights, shown in tooltips for comparison, and used as the fallback when no subscription data exists.
 - **Pricing limits.** Slopboard does not calculate separate priority premiums (including Codex Fast and Ultrafast), flex or batch discounts, long-context pricing above 200k/272k tokens, or per-image or per-search charges.
 
@@ -203,22 +204,23 @@ There is no login in front of `POST /api/sql`; see [Security notes](#security-no
 
 ### Tables and views
 
-| Table or view           | What it holds                                                                                                                                                     |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `events`                | One row per attempt sent to an AI provider. Holds extracted columns plus `raw`, the full record from the proxy with the plaintext key removed.                    |
-| `events_v`              | **Query this one.** `events` joined with `person_id`, `person_name`, `unassigned`, `price_source`, `api_cost_usd`, `sub_cost_usd`, `quota_weeks`, and `cost_usd`. |
-| `threads_v`             | One row per conversation thread: owner, start time, end time, tokens, cost (`sub_cost_usd`, `api_cost_usd`), subagents, and model.                                |
-| `subscriptions`         | Configured monthly price, billing day of month, and cancellation time per upstream `(provider, source)`.                                                          |
-| `subscription_periods`  | Paid UTC dates and prior subscription rates. Starts are inclusive and ends are exclusive.                                                                         |
-| `holder_advances`       | Recorded seat advances by month, holder and provider.                                                                                                             |
-| `quota_samples`         | Persisted weekly quota history synced from CLIProxyAPI `/v8/management/quota/history`.                                                                            |
-| `codex_quota_gaps`      | Meter points outside proxy event totals, used only for capacity planning.                                                                                         |
-| `people`, `api_keys`    | People and which key hash belongs to whom (`revoked_at` is filled in once a key is revoked).                                                                      |
-| `sessions`              | Session tree: `session_id`, `parent_session_id`, and `thread_id` (the root session of the tree).                                                                  |
-| `model_prices`          | LiteLLM's downloaded price list.                                                                                                                                  |
-| `model_price_overrides` | Manual model aliases and custom per-token prices.                                                                                                                 |
-| `model_pricing`         | The price each model resolves to, and where it came from (`manual`, `alias`, `exact`, `provider-prefix`, or `null` if unpriced).                                  |
-| `models`, `meta`        | Every model seen so far, plus small pieces of internal state.                                                                                                     |
+| Table or view           | What it holds                                                                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events`                | One row per attempt sent to an AI provider. Holds extracted columns plus `raw`, the full record from the proxy with the plaintext key removed.                                        |
+| `events_v`              | **Query this one.** `events` joined with `person_id`, `person_name`, `unassigned`, `price_source`, `api_cost_usd`, `sub_cost_usd`, `quota_weeks`, `usage_multiplier`, and `cost_usd`. |
+| `threads_v`             | One row per conversation thread: owner, start time, end time, tokens, cost (`sub_cost_usd`, `api_cost_usd`), subagents, and model.                                                    |
+| `subscriptions`         | Configured monthly price, billing day of month, and cancellation time per upstream `(provider, source)`.                                                                              |
+| `subscription_periods`  | Paid UTC dates and prior subscription rates. Starts are inclusive and ends are exclusive.                                                                                             |
+| `holder_advances`       | Recorded seat advances by month, holder and provider.                                                                                                                                 |
+| `quota_samples`         | Persisted weekly quota history synced from CLIProxyAPI `/v8/management/quota/history`.                                                                                                |
+| `usage_multipliers`     | Temporary provider usage-multiplier promotion windows (`provider`, `multiplier`, `starts_at`, `ends_at`, `note`).                                                                     |
+| `codex_quota_gaps`      | Meter points outside proxy event totals, used only for capacity planning.                                                                                                             |
+| `people`, `api_keys`    | People and which key hash belongs to whom (`revoked_at` is filled in once a key is revoked).                                                                                          |
+| `sessions`              | Session tree: `session_id`, `parent_session_id`, and `thread_id` (the root session of the tree).                                                                                      |
+| `model_prices`          | LiteLLM's downloaded price list.                                                                                                                                                      |
+| `model_price_overrides` | Manual model aliases and custom per-token prices.                                                                                                                                     |
+| `model_pricing`         | The price each model resolves to, and where it came from (`manual`, `alias`, `exact`, `provider-prefix`, or `null` if unpriced).                                                      |
+| `models`, `meta`        | Every model seen so far, plus small pieces of internal state.                                                                                                                         |
 
 ### Useful columns on `events`
 

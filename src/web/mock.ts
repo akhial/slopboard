@@ -1213,6 +1213,7 @@ export function mockBoard(
         costUsd: def?.price ? ma.cost / 50 : null,
         listCostUsd: def?.price ? ma.cost : null,
         subsidyMultiplier: def?.price && ma.cost > 0 ? 50 : null,
+        baseSubsidyMultiplier: null,
         priced: Boolean(def?.price),
         topPersonId: top === null ? null : (PEOPLE[top]?.id ?? null),
       };
@@ -1295,7 +1296,9 @@ export function mockBoard(
           subCostUsd !== null && subCostUsd > 0 && listCostUsd !== null && listCostUsd > 0
             ? listCostUsd / subCostUsd
             : null,
+        baseSubsidyMultiplier: null,
         apiUsdPerQuotaWeek: quotaWeeks > 0 && listCostUsd !== null ? listCostUsd / quotaWeeks : null,
+        baseApiUsdPerQuotaWeek: null,
         subUsdPerMillionEffTokens:
           subCostUsd !== null && subCostUsd > 0 && a.eff > 0 ? (subCostUsd / a.eff) * 1e6 : null,
         outputTokensPerSubDollar: subCostUsd !== null && subCostUsd > 0 && a.out > 0 ? a.out / subCostUsd : null,
@@ -1462,6 +1465,7 @@ export function mockBoard(
     const emptyHours = burnPerHour > 0 && remaining / burnPerHour < resetHoursAhead ? remaining / burnPerHour : null;
     return {
       provider,
+      usageMultiplier: null,
       accounts: accountRemainingPct.length,
       accountRemainingPct,
       accountFiveHour: [],
@@ -2063,6 +2067,7 @@ export function mockPersonDetail(
         listCostUsd,
         quotaWeeks: costUsd !== null ? costUsd / 45 : 0,
         subsidyMultiplier: priced && b.cost > 0 ? 50 : null,
+        baseSubsidyMultiplier: null,
         priced,
         tokenShare: periodSummary.total > 0 ? b.total / periodSummary.total : 0,
         costShare: sCost !== null && sCost > 0 && costUsd !== null ? Math.min(1, Math.max(0, costUsd / sCost)) : null,
@@ -2085,6 +2090,7 @@ export function mockPersonDetail(
         listCostUsd,
         quotaWeeks: costUsd !== null ? costUsd / 45 : 0,
         subsidyMultiplier: costUsd !== null && costUsd > 0 && listCostUsd !== null ? listCostUsd / costUsd : null,
+        baseSubsidyMultiplier: null,
       };
     })
     .sort(
@@ -2118,6 +2124,7 @@ export function mockPersonDetail(
       listCostUsd: sList,
       quotaWeeks: sCost !== null ? sCost / 45 : 0,
       subsidyMultiplier: sCost !== null && sCost > 0 && sList !== null ? sList / sCost : null,
+      baseSubsidyMultiplier: null,
       threads: periodSummary.threads.size,
       subagents: periodSummary.subs.size,
       subagentTokenShare: periodSummary.total > 0 ? subTokens / periodSummary.total : 0,

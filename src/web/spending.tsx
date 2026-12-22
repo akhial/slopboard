@@ -77,7 +77,9 @@ function caption(row: Line, sort: string, last: number | null, previous?: string
     case "output":
       return `${output === null ? "–" : compact(output)} out / $1`;
     case "ratio":
-      return `${multiplier(service?.subsidyMultiplier ?? null)} API value`;
+      return service?.baseSubsidyMultiplier !== null && service?.baseSubsidyMultiplier !== undefined
+        ? `${multiplier(service.subsidyMultiplier)} (${multiplier(service.baseSubsidyMultiplier)} base)`
+        : `${multiplier(service?.subsidyMultiplier ?? null)} API value`;
     case "requests":
       return `${count(row.requests)} requests`;
     case "list":
@@ -249,13 +251,27 @@ function Ledger({
                       <span className="sp-volume" title={`${full(row.tokens)} tokens`}>
                         {compact(row.tokens)} <span className="sr-only">tokens</span>
                       </span>
-                      <span className="sp-compare">
+                      <span
+                        className="sp-compare"
+                        title={
+                          !previous && service && isSub && service.baseSubsidyMultiplier !== null
+                            ? `${multiplier(service.subsidyMultiplier)} with promo · ${multiplier(service.baseSubsidyMultiplier)} without promo (1× baseline)`
+                            : undefined
+                        }
+                      >
                         <span className="sr-only">{comparison} </span>
-                        {previous
-                          ? change(row.cost, prior(row.id))
-                          : service && isSub
-                            ? multiplier(service.subsidyMultiplier)
-                            : count(row.requests)}
+                        {previous ? (
+                          change(row.cost, prior(row.id))
+                        ) : service && isSub ? (
+                          <>
+                            {multiplier(service.subsidyMultiplier)}
+                            {service.baseSubsidyMultiplier !== null && (
+                              <small className="sp-base">{multiplier(service.baseSubsidyMultiplier)} base</small>
+                            )}
+                          </>
+                        ) : (
+                          count(row.requests)
+                        )}
                       </span>
                       {isSub && (
                         <span className="sp-list">

@@ -89,7 +89,17 @@ function ProviderFacts({ row }: { row: ProviderEconomics }) {
     <>
       <div>
         <dt>API value / quota week</dt>
-        <dd>{row.apiUsdPerQuotaWeek === null ? "–" : usd(row.apiUsdPerQuotaWeek)}</dd>
+        <dd>
+          {row.apiUsdPerQuotaWeek === null ? "–" : usd(row.apiUsdPerQuotaWeek)}
+          {row.baseApiUsdPerQuotaWeek !== null && (
+            <small
+              className="sp-base"
+              title="1× baseline API value per weekly quota excluding temporary usage-multiplier promotions"
+            >
+              {usd(row.baseApiUsdPerQuotaWeek)} without promo
+            </small>
+          )}
+        </dd>
       </div>
       <div>
         <dt>Quota used</dt>
@@ -162,7 +172,17 @@ export function ServiceDetails({ board, row }: { board: Board; row: Service }) {
             </div>
             <div>
               <dt>API value / $1</dt>
-              <dd>{multiplier(row.subsidyMultiplier)}</dd>
+              <dd>
+                {multiplier(row.subsidyMultiplier)}
+                {row.baseSubsidyMultiplier !== null && (
+                  <small
+                    className="sp-base"
+                    title="1× baseline subsidization excluding temporary usage-multiplier promotions"
+                  >
+                    {multiplier(row.baseSubsidyMultiplier)} without promo
+                  </small>
+                )}
+              </dd>
             </div>
             <div>
               <dt>Output tokens / $1</dt>
@@ -189,6 +209,10 @@ export function ServiceDetails({ board, row }: { board: Board; row: Service }) {
 export function PriceNotes({ board }: { board: Board }) {
   const isSub = board.costMode === "subscription";
   const missing = board.models.filter((m) => !m.priced);
+  const hasPromo =
+    board.providerEconomics.some((p) => p.baseSubsidyMultiplier !== null || p.baseApiUsdPerQuotaWeek !== null) ||
+    board.models.some((m) => m.baseSubsidyMultiplier !== null) ||
+    board.pools.some((p) => p.usageMultiplier !== null);
   return (
     <details className="sp-notes">
       <summary>
@@ -212,6 +236,12 @@ export function PriceNotes({ board }: { board: Board }) {
             Subscription fees are allocated by billing cycle and measured quota use. API list value estimates the cost
             at public rates. Multipliers compare only requests with both prices.
           </p>
+          {hasPromo && (
+            <p>
+              During temporary provider usage-multiplier promotions, both the actual boosted subsidization and the 1×
+              baseline without promo are shown.
+            </p>
+          )}
           <p>Weighted tokens count fresh input once, cache reads at 0.1×, cache writes at 1.25× and output at 5×.</p>
         </>
       ) : (

@@ -132,7 +132,10 @@ export function Models({ board }: { board: Board }) {
                     {isSub && m.listCostUsd !== null && (
                       <p>
                         {usd(m.listCostUsd)} at API rates{" "}
-                        {m.subsidyMultiplier !== null && `· ${m.subsidyMultiplier.toFixed(1)}× subsidy`}
+                        {m.subsidyMultiplier !== null &&
+                          (m.baseSubsidyMultiplier !== null
+                            ? `· ${m.subsidyMultiplier.toFixed(1)}× subsidy (${m.baseSubsidyMultiplier.toFixed(1)}× without promo)`
+                            : `· ${m.subsidyMultiplier.toFixed(1)}× subsidy`)}
                       </p>
                     )}
                   </div>
