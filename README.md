@@ -119,7 +119,7 @@ slop people list
 
 ## Model prices
 
-Slopboard refreshes LiteLLM's public price list once a day. For models that LiteLLM does not list — or lists under a different name — you can check status, point a model at a LiteLLM name, or trigger a manual refresh:
+Slopboard refreshes LiteLLM's public price list once a day (and retries hourly whenever a newly seen model is still unpriced). For models that LiteLLM does not list — or lists under a different name — you can check status, point a model at a LiteLLM name, or trigger a manual refresh:
 
 ```bash
 slop prices status                                      # each model seen and where its price comes from
