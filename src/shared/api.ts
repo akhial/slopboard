@@ -96,6 +96,12 @@ export interface ModelRow {
   listCostUsd: number | null;
   /** API list USD per $1 of real subscription spend (paired events only), or null. */
   subsidyMultiplier: number | null;
+  /**
+   * 1x baseline subsidization without temporary usage-multiplier promotions
+   * (`sum(api / usage_multiplier) / sum(sub)` over paired events), or null
+   * when no paired events had an active promo usage multiplier.
+   */
+  baseSubsidyMultiplier: number | null;
   /** False when no price is known under the active cost mode, so costUsd is null. */
   priced: boolean;
   /** Person id with the most tokens on this model, or null. */
@@ -121,11 +127,22 @@ export interface ProviderEconomics {
   quotaWeeks: number;
   /**
    * Subsidization multiplier: API list USD per $1 of real subscription spend,
-   * measured strictly over events priced in both modes. Null if unavailable.
+   * measured strictly over events priced in both modes (includes active promos).
+   * Null if unavailable.
    */
   subsidyMultiplier: number | null;
-  /** Public API list USD delivered per 100% weekly quota (paired events only). */
+  /**
+   * 1x baseline subsidization without temporary usage-multiplier promotions,
+   * or null when no paired events had an active promo usage multiplier.
+   */
+  baseSubsidyMultiplier: number | null;
+  /** Public API list USD delivered per 100% weekly quota (paired events only, includes active promos). */
   apiUsdPerQuotaWeek: number | null;
+  /**
+   * 1x baseline API list USD per 100% weekly quota without promo usage multipliers,
+   * or null when no paired quota events had an active promo usage multiplier.
+   */
+  baseApiUsdPerQuotaWeek: number | null;
   /** Real subscription USD per 1M effective tokens (null if no sub spend). */
   subUsdPerMillionEffTokens: number | null;
   /** Output tokens delivered per $1 of real subscription spend (null if no sub spend). */
@@ -220,10 +237,20 @@ export interface PoolPoint {
   remaining: number;
 }
 
+/** Active temporary provider usage-multiplier promotion (e.g. 2x holiday promo). */
+export interface ActiveUsageMultiplier {
+  multiplier: number;
+  startsAt: string;
+  endsAt: string | null;
+  note: string | null;
+}
+
 /** Live weekly quota pool summary for one provider (no account identifiers). */
 export interface PoolStatus {
   /** Provider id, e.g. "claude", "codex", "antigravity". */
   provider: string;
+  /** Active temporary usage multiplier promo for this provider right now, or null at 1x. */
+  usageMultiplier: ActiveUsageMultiplier | null;
   /** Active accounts contributing to this pool. */
   accounts: number;
   /** Available weekly quota per active account (0..100), before plan weighting. */
@@ -571,6 +598,8 @@ export interface PersonModelRow {
   listCostUsd: number | null;
   quotaWeeks: number;
   subsidyMultiplier: number | null;
+  /** 1x baseline subsidization without promo usage multipliers, or null when none applied. */
+  baseSubsidyMultiplier: number | null;
   priced: boolean;
   /** Share of this person's total tokens in the selected period, 0..1. */
   tokenShare: number;
@@ -586,6 +615,8 @@ export interface PersonProviderRow {
   listCostUsd: number | null;
   quotaWeeks: number;
   subsidyMultiplier: number | null;
+  /** 1x baseline subsidization without promo usage multipliers, or null when none applied. */
+  baseSubsidyMultiplier: number | null;
 }
 
 export interface PersonSummary {
@@ -596,6 +627,8 @@ export interface PersonSummary {
   listCostUsd: number | null;
   quotaWeeks: number;
   subsidyMultiplier: number | null;
+  /** 1x baseline subsidization without promo usage multipliers, or null when none applied. */
+  baseSubsidyMultiplier: number | null;
   threads: number;
   subagents: number;
   subagentTokenShare: number;

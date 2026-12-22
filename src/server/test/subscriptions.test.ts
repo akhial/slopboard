@@ -791,8 +791,13 @@ describe("end-to-end subscription sync, board and CLI", () => {
 
   test("syncs quota history, computes exact real spend across Claude & Codex, leaves Antigravity unpriced, and serves subscription board", async () => {
     const now = Date.now();
-    // Anchor inside the current UTC month, 2 hours ago, so all events fall inside "today" and one billing cycle.
-    const t0 = now - 2 * HOUR;
+    // Anchor inside the current UTC day so all events fall inside "today" even right after UTC midnight.
+    const todayUtcStart = Date.UTC(
+      new Date(now).getUTCFullYear(),
+      new Date(now).getUTCMonth(),
+      new Date(now).getUTCDate(),
+    );
+    const t0 = Math.max(todayUtcStart, now - 2 * HOUR);
     const claudeReset = t0 + 5 * DAY;
     const codexReset = t0 + 4 * DAY;
 
@@ -964,7 +969,8 @@ describe("end-to-end subscription sync, board and CLI", () => {
     expect(syncRes.accounts).toBe(3);
 
     // Configure exact billing day for Claude Max20x via CLI and price the comped Pro account at $0 via CLI.
-    const billingDay = new Date(t0).getUTCDate();
+    // Anchor billingDay on the earlier bonus-reset sample so it and t0 always share one cycle near UTC midnight.
+    const billingDay = new Date(earlierInCycle - 2 * 60_000).getUTCDate();
     const setRes = await cli([
       "subscriptions",
       "set",

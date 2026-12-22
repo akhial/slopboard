@@ -23,6 +23,7 @@ import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 import { CODEX_SPEEDS_SQL, RECENT_TIER_SQL, recentCodex, speedsByModel, type ModelSpeedUsage } from "./speeds.ts";
 import { buildBoardSubscriptionOps, type SubscriptionTargets, type TargetRange } from "./subscription-plan.ts";
+import { loadUsageMultipliers } from "./usage-multipliers.ts";
 
 export const RANGES: readonly RangeKey[] = ["today", "7d", "30d", "all"];
 export const SHARED_ID = "shared";
@@ -396,6 +397,7 @@ export async function buildBoard(
     poolSubRows,
     subscriptionOps,
     holdersOverview,
+    usageMultipliers,
   ] = await Promise.all([
     query(sql, `select id, name from people order by id`),
     // 1. Single scan of compact 15-min bucket rollup for all range aggregates.
@@ -425,6 +427,7 @@ export async function buildBoard(
            r.total_tokens,
            r.sub_cost_usd,
            ${ROLLUP_API_COST_SQL} as api_cost_usd,
+           r.usage_multiplier,
            r.quota_weeks,
            r.ttft_sum_ms,
            r.ttft_count,
@@ -522,7 +525,9 @@ export async function buildBoard(
                sum(b.${costCol})::float8 as cost,
                sum(b.api_cost_usd)::float8 as list_cost,
                sum(b.api_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(b.api_cost_usd / b.usage_multiplier) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_base_api_cost,
                sum(b.sub_cost_usd) filter (where b.has_sub_cost and b.api_cost_usd is not null)::float8 as paired_sub_cost,
+               coalesce(bool_or(b.usage_multiplier <> 1) filter (where b.has_sub_cost and b.api_cost_usd > 0), false) as has_promo,
                ${costMode === "subscription" ? "bool_or(b.has_sub_cost)" : "bool_or(b.has_list)"} as priced,
                bool_or(b.has_list) as list_priced
              from base b
@@ -547,9 +552,13 @@ export async function buildBoard(
                bool_or(has_sub_cost) as has_sub,
                bool_or(has_list) as has_list,
                sum(api_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_api_cost,
+               sum(api_cost_usd / usage_multiplier) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_base_api_cost,
                sum(sub_cost_usd) filter (where has_sub_cost and api_cost_usd is not null)::float8 as paired_sub_cost,
+               coalesce(bool_or(usage_multiplier <> 1) filter (where has_sub_cost and api_cost_usd > 0), false) as has_promo,
                sum(quota_weeks) filter (where has_quota and api_cost_usd is not null)::float8 as paired_quota_weeks,
-               sum(api_cost_usd) filter (where has_quota and api_cost_usd is not null)::float8 as paired_quota_api_cost
+               sum(api_cost_usd) filter (where has_quota and api_cost_usd is not null)::float8 as paired_quota_api_cost,
+               sum(api_cost_usd / usage_multiplier) filter (where has_quota and api_cost_usd is not null)::float8 as paired_quota_base_api_cost,
+               coalesce(bool_or(usage_multiplier <> 1) filter (where has_quota and api_cost_usd > 0), false) as has_quota_promo
              from base
              group by provider_lower
            ) t
@@ -876,6 +885,7 @@ export async function buildBoard(
       tz,
       providers,
     }),
+    loadUsageMultipliers(sql),
   ]);
 
   const rollup = asJson<RangeRollupPayload>(rangeRollupRows[0]?.data);
@@ -1077,9 +1087,15 @@ export async function buildBoard(
       const priced = r.priced === true;
       const listPriced = r.list_priced === true;
       const pairedApi = numOrNull(r.paired_api_cost);
+      const pairedBaseApi = numOrNull(r.paired_base_api_cost);
       const pairedSub = numOrNull(r.paired_sub_cost);
+      const hasPromo = r.has_promo === true;
       const subsidyMultiplier =
         pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0 ? pairedApi / pairedSub : null;
+      const baseSubsidyMultiplier =
+        hasPromo && pairedBaseApi !== null && pairedSub !== null && pairedBaseApi > 0 && pairedSub > 0
+          ? pairedBaseApi / pairedSub
+          : null;
       return {
         model,
         displayName: displayModelName(model),
@@ -1091,6 +1107,7 @@ export async function buildBoard(
         costUsd: priced ? numOrNull(r.cost) : null,
         listCostUsd: listPriced ? numOrNull(r.list_cost) : null,
         subsidyMultiplier,
+        baseSubsidyMultiplier,
         priced,
         topPersonId: topPerson.get(model)?.id ?? null,
       };
@@ -1109,14 +1126,30 @@ export async function buildBoard(
       const subCostUsd = r.has_sub === true ? numOrNull(r.sub_cost) : null;
       const listCostUsd = r.has_list === true ? numOrNull(r.list_cost) : null;
       const pairedApi = numOrNull(r.paired_api_cost);
+      const pairedBaseApi = numOrNull(r.paired_base_api_cost);
       const pairedSub = numOrNull(r.paired_sub_cost);
+      const hasPromo = r.has_promo === true;
       const subsidyMultiplier =
         pairedApi !== null && pairedSub !== null && pairedApi > 0 && pairedSub > 0 ? pairedApi / pairedSub : null;
+      const baseSubsidyMultiplier =
+        hasPromo && pairedBaseApi !== null && pairedSub !== null && pairedBaseApi > 0 && pairedSub > 0
+          ? pairedBaseApi / pairedSub
+          : null;
       const pairedQuotaApi = numOrNull(r.paired_quota_api_cost);
+      const pairedQuotaBaseApi = numOrNull(r.paired_quota_base_api_cost);
       const pairedQuotaWeeks = numOrNull(r.paired_quota_weeks);
+      const hasQuotaPromo = r.has_quota_promo === true;
       const apiUsdPerQuotaWeek =
         pairedQuotaApi !== null && pairedQuotaWeeks !== null && pairedQuotaApi > 0 && pairedQuotaWeeks > 0
           ? pairedQuotaApi / pairedQuotaWeeks
+          : null;
+      const baseApiUsdPerQuotaWeek =
+        hasQuotaPromo &&
+        pairedQuotaBaseApi !== null &&
+        pairedQuotaWeeks !== null &&
+        pairedQuotaBaseApi > 0 &&
+        pairedQuotaWeeks > 0
+          ? pairedQuotaBaseApi / pairedQuotaWeeks
           : null;
       const subUsdPerMillionEffTokens =
         subCostUsd !== null && subCostUsd > 0 && effectiveTokens > 0 ? (subCostUsd / effectiveTokens) * 1e6 : null;
@@ -1135,7 +1168,9 @@ export async function buildBoard(
         listCostUsd,
         quotaWeeks: num(r.quota_weeks),
         subsidyMultiplier,
+        baseSubsidyMultiplier,
         apiUsdPerQuotaWeek,
+        baseApiUsdPerQuotaWeek,
         subUsdPerMillionEffTokens,
         outputTokensPerSubDollar,
         medianThreadSubCostUsd: numOrNull(tRow?.median_sub_cost),
@@ -1245,7 +1280,7 @@ export async function buildBoard(
     if (r.window_id === "five_hour") acc.fiveHour = sample;
     else acc.samples.push(sample);
   }
-  const pools = buildPoolStatuses([...poolInputs.values()], now.getTime(), providers);
+  const pools = buildPoolStatuses([...poolInputs.values()], now.getTime(), providers, usageMultipliers);
 
   // ---- monthly spend (all recorded months, newest first; refreshed with BoardCache)
   const byMonth = new Map<

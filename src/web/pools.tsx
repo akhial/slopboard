@@ -199,12 +199,25 @@ function PoolCard({ pool, now, timezone }: { pool: PoolStatus; now: number; time
   const ratio = pool.capacity ? Math.min(1, Math.max(0, pool.remaining / pool.capacity)) : 0;
   const clock = clockFor(timezone);
   const urgent = ratio <= 0.12;
+  const promo = pool.usageMultiplier;
+  const promoFactor = promo
+    ? `${Number.isInteger(promo.multiplier) ? promo.multiplier : promo.multiplier.toFixed(1)}×`
+    : null;
+  const promoTitle = promo
+    ? [promo.note, promo.endsAt ? `Ends ${clock.stamp(promo.endsAt)}` : null].filter(Boolean).join(" · ") || undefined
+    : undefined;
   return (
     <article className="panel u-pool" data-provider={pool.provider}>
       <div className="u-heading">
         <h3>
           <i className="provider-dot" />
           {providerLabel(pool.provider)}
+          {promo && promoFactor && (
+            <span className="u-promo-pill" title={promoTitle}>
+              {promoFactor} usage
+              {promo.endsAt ? ` · until ${clock.dayOfMonth(promo.endsAt)} ${clock.month(promo.endsAt)}` : ""}
+            </span>
+          )}
         </h3>
         <span className="u-caption">
           {pool.accounts} {pool.accounts === 1 ? "account" : "accounts"}

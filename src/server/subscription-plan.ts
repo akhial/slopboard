@@ -30,6 +30,12 @@ import {
   resolveEffectiveBillingDay,
   subscriptionEndsAtMs,
 } from "./subscriptions.ts";
+import {
+  averageUsageMultiplierOver,
+  loadUsageMultipliers,
+  usageMultiplierAt,
+  type UsageMultiplierWindow,
+} from "./usage-multipliers.ts";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
@@ -247,6 +253,7 @@ export interface PlanOptions {
   nowMs?: number;
   target?: TargetRange | null;
   horizonDays?: number;
+  usageMultipliers?: readonly UsageMultiplierWindow[];
 }
 
 // ------------------------------------------------------------ time & calendar math
@@ -1121,6 +1128,12 @@ export function planProviderSubscriptions(
   let plannedCyclesCount = 0;
   let plannedFiveResetCycles = 0;
 
+  const tokensPerQuotaWeekFor = (startMs: number, endMs: number): number | null => {
+    if (drainCurve.tokensPerQuotaWeek === null) return null;
+    if (!opts.usageMultipliers || opts.usageMultipliers.length === 0) return drainCurve.tokensPerQuotaWeek;
+    return drainCurve.tokensPerQuotaWeek * averageUsageMultiplierOver(opts.usageMultipliers, provider, startMs, endMs);
+  };
+
   // Whether a sprint exists (and how severe it is) follows the stable 21-day curve; the
   // displayed split of a live sprint follows the last-hour burn so it tracks active sprints.
   const displayedNormal = (acc: PlanAccountInput, startMs: number, runwayHours: number, quotaPct: number) => {
@@ -1188,7 +1201,7 @@ export function planProviderSubscriptions(
         ? ` (${Math.round(realAnchorRunwayHours)}h if using real Stripe cutoff)`
         : "";
     const shown = displayedNormal(acc, startMs, runwayHours, quotaPct);
-    const tpqw = drainCurve.tokensPerQuotaWeek;
+    const tpqw = tokensPerQuotaWeekFor(startMs, endMs);
     const requiredTokens = tpqw !== null ? Math.round((quotaPct / 100) * tpqw) : null;
     const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
     const backlogTokens = tpqw !== null ? Math.round((shown.backlogPct / 100) * tpqw) : null;
@@ -1249,7 +1262,7 @@ export function planProviderSubscriptions(
     const requiredPctPerHour = remPct / runwayHours;
     const shown = displayedNormal(r.input, nowMs, runwayHours, remPct);
     const acctSteady = r.input.monthlyCostUsd / STEADY_WEEKS_PER_MONTH;
-    const tpqw = drainCurve.tokensPerQuotaWeek;
+    const tpqw = tokensPerQuotaWeekFor(nowMs, nextResetMs);
     const requiredTokens = tpqw !== null ? Math.round((remPct / 100) * tpqw) : null;
     const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
     const backlogTokens = tpqw !== null ? Math.round((shown.backlogPct / 100) * tpqw) : null;
@@ -1629,7 +1642,11 @@ export function planProviderSubscriptions(
       lookbackDays: drainCurve.lookbackDays,
       avgPctPerHour: drainCurve.avgPctPerHour,
       avgWeeklyDemand: drainCurve.avgWeeklyDemand,
-      tokensPerQuotaWeek: drainCurve.tokensPerQuotaWeek,
+      tokensPerQuotaWeek:
+        drainCurve.tokensPerQuotaWeek !== null
+          ? drainCurve.tokensPerQuotaWeek *
+            (opts.usageMultipliers ? usageMultiplierAt(opts.usageMultipliers, provider, nowMs) : 1)
+          : null,
     },
     accounts: accountRecs,
     schedule,
@@ -1791,6 +1808,8 @@ export async function buildSubscriptionPlans(
 ): Promise<ProviderPlan[]> {
   const nowMs = opts.nowMs ?? Date.now();
   const providerFilter = opts.provider?.trim().toLowerCase() || null;
+
+  const usageMultipliers = await loadUsageMultipliers(sql);
 
   const subRows = await sql<Record<string, unknown>[]>`
     select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd,
@@ -2002,10 +2021,12 @@ export async function buildSubscriptionPlans(
     if (accounts.length === 0) continue;
 
     // Prefer the 15m rollup table (fast ~10ms), falling back to raw events when empty.
+    // Normalize historical tokens by usage_multiplier so the baseline rate represents 1x,
+    // then planProviderSubscriptions scales each sprint window by its active multiplier.
     let burnRows = await sql<Record<string, unknown>[]>`
       select date_trunc('hour', bucket_utc at time zone 'UTC') as hr,
              coalesce(sum(quota_weeks), 0)::float8 * 100.0 as pct,
-             coalesce(sum(total_tokens), 0)::float8 as tokens,
+             coalesce(sum(total_tokens / usage_multiplier), 0)::float8 as tokens,
              coalesce(sum(quota_weeks), 0)::float8 as qw
       from events_bucket_rollup
       where lower(provider) = ${provider}
@@ -2018,7 +2039,7 @@ export async function buildSubscriptionPlans(
       burnRows = await sql<Record<string, unknown>[]>`
         select date_trunc('hour', ts at time zone 'UTC') as hr,
                coalesce(sum(quota_weeks), 0)::float8 * 100.0 as pct,
-               coalesce(sum(total_tokens), 0)::float8 as tokens,
+               coalesce(sum(total_tokens / usage_multiplier_at(provider, ts)), 0)::float8 as tokens,
                coalesce(sum(quota_weeks), 0)::float8 as qw
         from events
         where lower(provider) = ${provider}
@@ -2074,6 +2095,7 @@ export async function buildSubscriptionPlans(
         nowMs,
         target: resolveProviderTarget(opts.target, provider),
         horizonDays: opts.horizonDays,
+        usageMultipliers,
       }),
     );
   }

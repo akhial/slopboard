@@ -24,6 +24,7 @@ import { UsageError } from "./keys.ts";
 import type { ProxyClient, QuotaHistoryAccount, QuotaHistoryResponse } from "./proxy.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 import { loadSubscriptionPeriods, periodAt, setPeriodStart, type SubscriptionPeriod } from "./subscription-periods.ts";
+import { loadUsageMultipliers, usageMultiplierFnFor, type UsageMultiplierWindow } from "./usage-multipliers.ts";
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -66,8 +67,8 @@ const WEIGHT_HALF_LIFE_MS = 7 * DAY_MS;
 const WEIGHT_MIN_CHUNKS = 6;
 /** Recent event fetch span for lightweight periodic weight-drift checks (covers active epoch + full 14d lookback). */
 const WEIGHT_LOOKBACK_FETCH_MS = WEIGHT_WINDOW_MS + WEIGHT_EPOCH_MS;
-/** Schema tag embedded in `subscriptions.applied_weights_v1` so upgrades invalidate pre-rolling cached weights. */
-const APPLIED_WEIGHTS_SCHEMA = "rolling-14d-v1";
+/** Schema tag embedded in `subscriptions.applied_weights_v1` so upgrades invalidate pre-multiplier cached weights. */
+const APPLIED_WEIGHTS_SCHEMA = "rolling-14d-v2";
 /** Anti-churn thresholds for events still inside an open (un-ticked) trailing batch. */
 const TRAILING_QUOTA_EPSILON = 1e-4;
 const TRAILING_COST_EPSILON = 0.005;
@@ -1162,10 +1163,20 @@ function effectiveTokensOf(ev: AttrEvent): number {
 /**
  * First pass over one account's stream: collects interior ~5% quota chunks
  * (for empirical model-weight fitting across all accounts of the same plan).
+ *
+ * When `usageMultiplierAt` is provided (e.g. a 2x promo window), each event's
+ * API cost and effective tokens are scaled by `1 / multiplier(ts)` so fitted
+ * `baselineRate` and per-model multipliers remain normalized to 1x even across
+ * chunks or rolling windows that straddle a promo boundary.
  */
-export function collectQuotaChunks(events: readonly AttrEvent[], samples: readonly QuotaPoint[]): QuotaChunk[] {
+export function collectQuotaChunks(
+  events: readonly AttrEvent[],
+  samples: readonly QuotaPoint[],
+  opts: { usageMultiplierAt?: (tsMs: number) => number } = {},
+): QuotaChunk[] {
   const items = mergeStream(events, samples);
   const chunks: QuotaChunk[] = [];
+  const multAt = opts.usageMultiplierAt;
 
   let hw: number | null = null;
   let curResetAtMs: number | null = null;
@@ -1193,11 +1204,13 @@ export function collectQuotaChunks(events: readonly AttrEvent[], samples: readon
       const batchByModel = new Map<string, number>();
       const batchByModelTok = new Map<string, number>();
       for (const ev of batchEvents) {
+        const rawMult = multAt ? multAt(ev.tsMs) : 1;
+        const mult = Number.isFinite(rawMult) && rawMult > 0 ? rawMult : 1;
         const tok = effectiveTokensOf(ev);
         if (tok > 0) {
-          batchByModelTok.set(ev.model, (batchByModelTok.get(ev.model) ?? 0) + tok);
+          batchByModelTok.set(ev.model, (batchByModelTok.get(ev.model) ?? 0) + tok / mult);
           if (ev.apiCostUsd !== null && ev.apiCostUsd > 0) {
-            batchByModel.set(ev.model, (batchByModel.get(ev.model) ?? 0) + ev.apiCostUsd);
+            batchByModel.set(ev.model, (batchByModel.get(ev.model) ?? 0) + ev.apiCostUsd / mult);
           } else {
             batchAllPriced = false;
           }
@@ -1296,6 +1309,8 @@ export function attributeAccountEventsWithState(
     weights: ModelWeights;
     /** Optional per-timestamp rolling weight resolver (defaults to `opts.weights`). */
     weightsAt?: (tsMs: number) => ModelWeights;
+    /** Optional active usage multiplier resolver at `tsMs` (defaults to 1). */
+    usageMultiplierAt?: (tsMs: number) => number;
     costPerWeekAt: (tsMs: number) => number | null;
     initial?: AttributionCheckpoint | null;
     codex?: CodexAccount;
@@ -1389,16 +1404,22 @@ export function attributeAccountEventsWithState(
     return opts.weightsAt(evs[evs.length - 1]!.tsMs);
   };
 
+  const multOf = (ev: AttrEvent): number => {
+    if (!opts.usageMultiplierAt) return 1;
+    const m = opts.usageMultiplierAt(ev.tsMs);
+    return Number.isFinite(m) && m > 0 ? m : 1;
+  };
+
   const apiWeight = (ev: AttrEvent, w: ModelWeights): number => {
     const api = ev.apiCostUsd ?? 0;
     if (api <= 0) return 0;
-    return api * (w.multipliers.get(ev.model) ?? 1);
+    return (api * (w.multipliers.get(ev.model) ?? 1)) / multOf(ev);
   };
 
   const tokenWeight = (ev: AttrEvent, w: ModelWeights): number => {
     const tok = effectiveTokensOf(ev);
     if (tok <= 0) return 0;
-    return tok * (w.tokenMultipliers?.get(ev.model) ?? 1);
+    return (tok * (w.tokenMultipliers?.get(ev.model) ?? 1)) / multOf(ev);
   };
 
   const batchCanUseApiCost = (evs: readonly AttrEvent[]): boolean => {
@@ -1593,6 +1614,7 @@ export function attributeAccountEvents(
   opts: {
     weights: ModelWeights;
     weightsAt?: (tsMs: number) => ModelWeights;
+    usageMultiplierAt?: (tsMs: number) => number;
     costPerWeekAt: (tsMs: number) => number | null;
   },
 ): Map<string, AttrResult> {
@@ -2151,6 +2173,7 @@ function collectAccountChunksByGroup(
   evs: readonly AttrEvent[],
   cleanSamples: readonly QuotaPoint[],
   chunksByGroup: Map<string, QuotaChunk[]>,
+  usageMultiplierAt?: (tsMs: number) => number,
 ): void {
   const segments = extractTierSegments(cleanSamples, provider);
   const push = (plan: string, chunks: QuotaChunk[]) => {
@@ -2162,7 +2185,7 @@ function collectAccountChunksByGroup(
   };
   if (segments.length <= 1) {
     const plan = effectiveAccountPlan(provider, sub, discoveredPlan, segments);
-    push(plan, collectQuotaChunks(evs, cleanSamples));
+    push(plan, collectQuotaChunks(evs, cleanSamples, { usageMultiplierAt }));
     return;
   }
   for (let i = 0; i < segments.length; i++) {
@@ -2173,7 +2196,7 @@ function collectAccountChunksByGroup(
     if (segEvs.length === 0) continue;
     const segSamples = cleanSamples.filter((s) => s.tsMs >= fromMs && s.tsMs < toMs);
     const plan = i === segments.length - 1 ? effectiveAccountPlan(provider, sub, discoveredPlan, segments) : seg.plan;
-    push(plan, collectQuotaChunks(segEvs, segSamples));
+    push(plan, collectQuotaChunks(segEvs, segSamples, { usageMultiplierAt }));
   }
 }
 
@@ -3040,11 +3063,23 @@ export class SubscriptionSyncEngine {
   private cleanSamplesByAccount = new Map<string, QuotaPoint[]>();
   private planByAccount = new Map<string, string>();
   private rates = new Map<string, ModelRate>();
+  private usageMultipliers: UsageMultiplierWindow[] = [];
+  private usageMultiplierFns = new Map<string, (tsMs: number) => number>();
   private weightsByGroup = new Map<string, ModelWeights>();
   private weightSchedulesByGroup = new Map<string, GroupWeightSchedule>();
   private accounts = new Map<string, AccountCacheState>();
 
   constructor(private readonly sql: Db) {}
+
+  private usageMultiplierFn(provider: string): (tsMs: number) => number {
+    const key = provider.toLowerCase();
+    let fn = this.usageMultiplierFns.get(key);
+    if (!fn) {
+      fn = usageMultiplierFnFor(this.usageMultipliers, key);
+      this.usageMultiplierFns.set(key, fn);
+    }
+    return fn;
+  }
 
   private async fetchConfigStamp(): Promise<string> {
     const [row] = await this.sql<Record<string, unknown>[]>`
@@ -3056,7 +3091,16 @@ export class SubscriptionSyncEngine {
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from subscription_periods) as periods,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_prices) as price_at,
         (select to_char(max(updated_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') from model_price_overrides) as ovr_at,
-        (select count(*) from model_price_overrides) as ovr_n`;
+        (select count(*) from model_price_overrides) as ovr_n,
+        (select coalesce(
+          string_agg(
+            id::text || ':' || provider || ':' || multiplier::text || ':' ||
+            to_char(starts_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || ':' ||
+            coalesce(to_char(ends_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), ''),
+            ',' order by id
+          ),
+          ''
+        ) from usage_multipliers) as usage_mults`;
     return [
       row?.sub_at,
       row?.sub_n,
@@ -3066,6 +3110,7 @@ export class SubscriptionSyncEngine {
       row?.price_at,
       row?.ovr_at,
       row?.ovr_n,
+      row?.usage_mults,
     ]
       .map((v) => String(v ?? ""))
       .join("|");
@@ -3078,7 +3123,7 @@ export class SubscriptionSyncEngine {
    */
   async syncFull(opts: { forceWeights?: boolean; exact?: boolean; nowMs?: number } = {}): Promise<RecomputeResult> {
     const nowMs = opts.nowMs ?? Date.now();
-    const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw, periods] = await Promise.all([
+    const [stamp, subRows, sampleRows, rates, eventRows, persistedRaw, periods, usageMultipliers] = await Promise.all([
       this.fetchConfigStamp(),
       this.sql<Record<string, unknown>[]>`
         select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, note, updated_at
@@ -3101,6 +3146,7 @@ export class SubscriptionSyncEngine {
         ? getMeta<unknown>(this.sql, APPLIED_WEIGHTS_KEY).catch(() => null)
         : Promise.resolve(null),
       loadSubscriptionPeriods(this.sql),
+      loadUsageMultipliers(this.sql),
     ]);
 
     // Until the transaction commits, none of the new cached inputs are
@@ -3110,6 +3156,8 @@ export class SubscriptionSyncEngine {
     this.configStamp = stamp;
     this.subs = parseSubscriptions(subRows);
     this.periods = periods;
+    this.usageMultipliers = usageMultipliers;
+    this.usageMultiplierFns = new Map();
     const parsedSamples = parseQuotaSamples(sampleRows);
     this.samplesByAccount = parsedSamples.samplesByAccount;
     this.planByAccount = parsedSamples.planByAccount;
@@ -3141,7 +3189,15 @@ export class SubscriptionSyncEngine {
       const provider = evs[0]!.provider;
       const sub = this.subs.get(key) ?? null;
       const samples = this.cleanSamplesByAccount.get(key) ?? [];
-      collectAccountChunksByGroup(provider, sub, this.planByAccount.get(key) ?? null, evs, samples, chunksByGroup);
+      collectAccountChunksByGroup(
+        provider,
+        sub,
+        this.planByAccount.get(key) ?? null,
+        evs,
+        samples,
+        chunksByGroup,
+        this.usageMultiplierFn(provider),
+      );
     }
 
     const candidateSchedules = new Map<string, GroupWeightSchedule>();
@@ -3208,6 +3264,7 @@ export class SubscriptionSyncEngine {
       const { results, trailingIds, checkpoint } = attributeAccountEventsWithState(evs, cleanSamples, {
         weights,
         weightsAt,
+        usageMultiplierAt: this.usageMultiplierFn(provider),
         costPerWeekAt,
         codex:
           provider === "codex"
@@ -3323,7 +3380,15 @@ export class SubscriptionSyncEngine {
       const provider = evs[0]!.provider;
       const sub = this.subs.get(key) ?? null;
       const samples = (this.cleanSamplesByAccount.get(key) ?? []).filter((s) => s.tsMs >= fetchSinceMs);
-      collectAccountChunksByGroup(provider, sub, this.planByAccount.get(key) ?? null, evs, samples, chunksByGroup);
+      collectAccountChunksByGroup(
+        provider,
+        sub,
+        this.planByAccount.get(key) ?? null,
+        evs,
+        samples,
+        chunksByGroup,
+        this.usageMultiplierFn(provider),
+      );
     }
 
     // Require the group's latest chunk to be recent enough that its full 14-day window
@@ -3519,6 +3584,7 @@ export class SubscriptionSyncEngine {
       const { results, trailingIds, checkpoint } = attributeAccountEventsWithState(tailEvents, cleanSamples, {
         weights,
         weightsAt,
+        usageMultiplierAt: this.usageMultiplierFn(state.provider),
         costPerWeekAt: costFn.costPerWeekAt,
         initial: initialCheckpoint,
         codex:
