@@ -4,6 +4,27 @@
 import { getMeta, setMeta, type Db } from "./db.ts";
 
 const REFRESHED_KEY = "prices.refreshed_at";
+const HOUR_MS = 3_600_000;
+const DEFAULT_UNPRICED_REFRESH_HOURS = 1;
+const DEFAULT_NUDGE_COOLDOWN_MS = 5 * 60_000;
+
+export interface PriceRefreshOptions {
+  /** Retry interval in hours while any seen model is unpriced (default: min(everyHours, 1)). */
+  unpricedEveryHours?: number;
+  /** How often the background timer checks staleness (default: 1 hour). */
+  checkIntervalMs?: number;
+  /** Minimum delay between nudge-triggered checks (default: 5 minutes). */
+  nudgeCooldownMs?: number;
+  /** Called after a refresh inserts or updates at least one model price. */
+  onChanged?: (result: { models: number; changed: number }) => void;
+  log?: (message: string) => void;
+}
+
+export interface PriceRefreshHandle {
+  /** Re-checks whether unpriced models warrant an earlier LiteLLM refresh (throttled). */
+  nudge: () => void;
+  stop: () => void;
+}
 
 interface PriceRow {
   id: string;
@@ -92,24 +113,51 @@ export async function refreshPrices(sql: Db, url: string): Promise<{ models: num
   return { models: rows.length, changed };
 }
 
-/** Refreshes now if the list is older than `everyHours`, then keeps checking hourly. */
+async function hasUnpricedModels(sql: Db): Promise<boolean> {
+  const [row] = await sql<{ has_unpriced: boolean }[]>`
+    select exists (
+      select 1 from model_pricing where price_source is null and model <> 'unknown'
+    ) as has_unpriced`;
+  return row?.has_unpriced === true;
+}
+
+/**
+ * Refreshes now if the list is older than `everyHours` — or older than
+ * `unpricedEveryHours` (default 1 h) while any seen model is unpriced — then
+ * keeps checking hourly.
+ */
 export function schedulePriceRefresh(
   sql: Db,
   url: string,
   everyHours: number,
-  log: (message: string) => void = (m) => console.log(`[prices] ${m}`),
-): { stop: () => void } {
+  options: PriceRefreshOptions | ((message: string) => void) = {},
+): PriceRefreshHandle {
+  const opts: PriceRefreshOptions = typeof options === "function" ? { log: options } : options;
+  const log = opts.log ?? ((m: string) => console.log(`[prices] ${m}`));
+  const unpricedEveryHours = Math.min(everyHours, opts.unpricedEveryHours ?? DEFAULT_UNPRICED_REFRESH_HOURS);
+  const checkIntervalMs = opts.checkIntervalMs ?? HOUR_MS;
+  const nudgeCooldownMs = opts.nudgeCooldownMs ?? DEFAULT_NUDGE_COOLDOWN_MS;
+
   let busy = false;
+  let stopped = false;
+  let lastCheckAt = 0;
+
   const check = async () => {
-    if (busy) return;
+    if (busy || stopped) return;
     busy = true;
+    lastCheckAt = Date.now();
     try {
       const last = await getMeta<string>(sql, REFRESHED_KEY);
-      const ageHours = (Date.now() - Date.parse(last ?? "")) / 3_600_000;
+      const ageHours = (Date.now() - Date.parse(last ?? "")) / HOUR_MS;
       // Never refreshed, or an unreadable timestamp: both mean "do it now".
-      if (!(ageHours < everyHours)) {
-        const { models, changed } = await refreshPrices(sql, url);
-        log(`loaded ${models} models from LiteLLM, ${changed} new or changed`);
+      const due = !(ageHours < everyHours);
+      const retryForUnpriced = !due && !(ageHours < unpricedEveryHours) && (await hasUnpricedModels(sql));
+      if (due || retryForUnpriced) {
+        const res = await refreshPrices(sql, url);
+        log(
+          `loaded ${res.models} models from LiteLLM, ${res.changed} new or changed${retryForUnpriced ? " (unpriced models present)" : ""}`,
+        );
+        if (res.changed > 0 && !stopped) opts.onChanged?.(res);
       }
     } catch (error) {
       log(`refresh failed, keeping the prices already stored: ${(error as Error).message}`);
@@ -118,6 +166,16 @@ export function schedulePriceRefresh(
     }
   };
   void check();
-  const timer = setInterval(() => void check(), 3_600_000);
-  return { stop: () => clearInterval(timer) };
+  const timer = setInterval(() => void check(), checkIntervalMs);
+  return {
+    nudge: () => {
+      if (stopped || busy) return;
+      if (Date.now() - lastCheckAt < nudgeCooldownMs) return;
+      void check();
+    },
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
 }

@@ -43,8 +43,6 @@ if (config.databaseRoUrl) {
   log("POST /api/sql disabled: DATABASE_RO_URL is not set");
 }
 
-const prices = schedulePriceRefresh(sql, config.pricesUrl, config.pricesRefreshHours);
-
 const proxyClient =
   config.proxyUrl && config.proxyManagementKey ? new ProxyClient(config.proxyUrl, config.proxyManagementKey) : null;
 const subscriptions = scheduleSubscriptionSync(
@@ -52,6 +50,9 @@ const subscriptions = scheduleSubscriptionSync(
   config.collectorEnabled ? proxyClient : null,
   config.subscriptionSyncSeconds,
 );
+const prices = schedulePriceRefresh(sql, config.pricesUrl, config.pricesRefreshHours, {
+  onChanged: () => subscriptions.nudge(),
+});
 
 let collector: Collector | null = null;
 if (!config.collectorEnabled) {
@@ -67,7 +68,10 @@ if (!config.collectorEnabled) {
     pollIntervalMs: config.pollIntervalMs,
     batch: config.pollBatch,
     maxPending: config.maxPending,
-    onStored: (_stored, accounts) => subscriptions.nudge(accounts),
+    onStored: (_stored, accounts) => {
+      subscriptions.nudge(accounts);
+      prices.nudge();
+    },
   });
   await collector.start();
   log(`collecting from ${config.proxyUrl} every ${config.pollIntervalMs} ms`);
