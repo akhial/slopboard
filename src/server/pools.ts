@@ -13,9 +13,7 @@ import {
   extractTierSegments,
   filterGlitchSamples,
   isPlanTierChange,
-  resolveEffectiveBillingDay,
   resolveEffectivePlanOverride,
-  subscriptionEndsAtMs,
   type QuotaPoint,
   type TierSegment,
 } from "./subscriptions.ts";
@@ -63,10 +61,11 @@ export interface PoolAccountInput {
   source: string;
   /** Explicit plan from `subscriptions`, or null. */
   explicitPlan: string | null;
-  /** Explicit billing day (1..31) from `subscriptions`, or null. */
-  billingDay?: number | null;
-  /** Timestamp (ms) when the subscription was cancelled, or null. */
-  cancelledAtMs?: number | null;
+  /**
+   * When paid service ends (ms), or null while it renews. Callers resolve this from the
+   * full sample history: `samples` is too short to show the upgrade that set the billing day.
+   */
+  endsAtMs?: number | null;
   /** Timestamp (ms) when the subscription row was last updated, or null. */
   subUpdatedAtMs?: number | null;
   /** Raw seven_day samples for this account. */
@@ -544,14 +543,7 @@ function preparePools(
     if (nowMs - latest.tsMs > ACTIVE_SAMPLE_MAX_AGE_MS) continue;
 
     const segments = extractTierSegments(clean, provider);
-    const { billingDay } = resolveEffectiveBillingDay(
-      provider,
-      acc.billingDay ?? null,
-      acc.subUpdatedAtMs ?? null,
-      segments,
-      acc.cancelledAtMs,
-    );
-    const endsAtMs = subscriptionEndsAtMs(acc.cancelledAtMs ?? null, billingDay);
+    const endsAtMs = acc.endsAtMs ?? null;
     if (endsAtMs !== null && nowMs >= endsAtMs) continue;
 
     const { currentPlan, planChanges } = resolvePlans(

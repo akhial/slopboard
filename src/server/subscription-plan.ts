@@ -1878,6 +1878,7 @@ export async function buildSubscriptionPlans(
 
   // Group accounts by provider.
   const inputsByProvider = new Map<string, PlanAccountInput[]>();
+  const endsAtByKey = new Map<string, number | null>();
   const allKeys = new Set([...samplesByKey.keys(), ...subsByKey.keys()]);
   for (const key of allKeys) {
     const [provider, source] = key.split("\0") as [string, string];
@@ -1897,6 +1898,9 @@ export async function buildSubscriptionPlans(
       segments,
       cancelledAtMs,
     );
+    const effectiveDay = billingDay ?? 1;
+    const endsAtMs = subscriptionEndsAtMs(cancelledAtMs, effectiveDay);
+    endsAtByKey.set(key, endsAtMs);
 
     let upgradeTimeOfDayMs: number | null = null;
     if (inferredFromUpgrade) {
@@ -1920,9 +1924,6 @@ export async function buildSubscriptionPlans(
     const explicitCost = sub ? numOrNull(sub.monthly_cost_usd) : null;
     const monthlyCostUsd = explicitCost ?? defaultPlanMonthlyCost(provider, plan);
     if (monthlyCostUsd === null || monthlyCostUsd <= 0) continue;
-
-    const effectiveDay = billingDay ?? 1;
-    const endsAtMs = subscriptionEndsAtMs(cancelledAtMs, effectiveDay);
 
     let resetAnchorMs: number | null = null;
     for (let i = clean.length - 1; i >= 0; i--) {
@@ -1971,8 +1972,7 @@ export async function buildSubscriptionPlans(
       provider,
       source,
       explicitPlan: sub?.plan ? String(sub.plan) : null,
-      billingDay: sub && sub.billing_day !== null && sub.billing_day !== undefined ? num(sub.billing_day) : null,
-      cancelledAtMs: sub ? toMsOrNull(sub.cancelled_at) : null,
+      endsAtMs: endsAtByKey.get(key) ?? null,
       subUpdatedAtMs: sub ? toMsOrNull(sub.updated_at) : null,
       samples: (samplesByKey.get(key) ?? []).filter((pt) => pt.tsMs >= poolSampleFromMs),
     });

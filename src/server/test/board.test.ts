@@ -5,6 +5,7 @@ import { AWARDS, buildAwards, type PersonStats } from "../awards.ts";
 import { BoardCache, buildBoard, RANGES, resetBoardCaches, streakDays } from "../board.ts";
 import { hashApiKey, insertEvents, normalizeRecord, type EventRow } from "../ingest.ts";
 import { refreshPrices } from "../prices.ts";
+import { listSubscriptions } from "../subscriptions.ts";
 import { usageRecord, type SyntheticRecord } from "../synthetic.ts";
 import { assertBoard } from "./contract.ts";
 import { createTestDb, SETUP_TIMEOUT, type TestDb } from "./pg.ts";
@@ -120,6 +121,32 @@ describe("board", () => {
       expect((await board("7d", ["claude"])).pools.map((p) => p.provider)).toEqual(["claude"]);
     } finally {
       await db.sql`delete from quota_samples where source in ('a', 'b', 'c', 'd', 'short-only')`;
+    }
+  });
+
+  test("a cancelled account stays in its pool until billing says it ends, even once its upgrade is over 14 days old", async () => {
+    // Upgraded 16 days ago, so billing renews on that day and not on the older stored day,
+    // which passed yesterday. The pool only loads 14 days of samples and cannot see the upgrade.
+    const at = (daysAgo: number) => new Date(now - daysAgo * DAY);
+    const source = "upgraded-then-cancelled";
+    await db.sql`insert into subscriptions (provider, source, billing_day, cancelled_at, updated_at)
+      values ('claude', ${source}, ${at(1).getUTCDate()}, ${at(8)}, ${at(25)})`;
+    await db.sql`insert into quota_samples (provider, source, window_id, ts, used_pct, reset_at, plan) values
+      ('claude', ${source}, 'seven_day', ${at(20)}, 10, ${at(15)}, 'max5'),
+      ('claude', ${source}, 'seven_day', ${at(16)}, 0, ${at(9)}, 'max20'),
+      ('claude', ${source}, 'seven_day', ${new Date(now - HOUR)}, 20, ${at(-5)}, 'max20'),
+      ('claude', ${source}, 'seven_day', ${new Date(now)}, 33, ${at(-5)}, 'max20')`;
+    try {
+      const account = (await listSubscriptions(db.sql, now, { includeEventStats: false })).find(
+        (s) => s.source === source,
+      )!;
+      expect(Date.parse(account.endsAt!)).toBeGreaterThan(now);
+      const pool = (await board("7d")).pools.find((p) => p.provider === "claude");
+      expect(pool).toMatchObject({ accounts: 1, remaining: 67 });
+      expect(pool!.burnPerHour).toBeCloseTo(13, 0);
+    } finally {
+      await db.sql`delete from quota_samples where source = ${source}`;
+      await db.sql`delete from subscriptions where source = ${source}`;
     }
   });
 
