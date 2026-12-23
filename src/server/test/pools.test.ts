@@ -232,9 +232,7 @@ describe("buildPoolStatuses", () => {
   });
 
   test("excludes expired cancelled accounts immediately and drops upcoming expirations from projections", () => {
-    const cancelledAt = Date.parse("2026-12-11T22:00:00.000Z");
-
-    // 1. Before Dec 15: account with billingDay=15 is still active, but its Dec 16 reset
+    // 1. Before Dec 15: account ending Dec 15 is still active, but its Dec 16 reset
     //    must NOT be projected and its remaining quota must drop to 0 at Dec 15 00:00Z.
     const beforeExpiry = Date.parse("2026-12-12T12:00:00.000Z");
     const dec15 = Date.parse("2026-12-15T00:00:00.000Z");
@@ -247,15 +245,13 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "cancelling",
           explicitPlan: "max20",
-          billingDay: 15,
-          cancelledAtMs: cancelledAt,
+          endsAtMs: dec15,
           samples: [{ tsMs: beforeExpiry - 10 * MIN, usedPct: 20, resetAtMs: dec16Reset }],
         },
         {
           provider: "claude",
           source: "active",
           explicitPlan: "max20",
-          billingDay: 26,
           samples: [{ tsMs: beforeExpiry - 10 * MIN, usedPct: 40, resetAtMs: dec17Reset }],
         },
       ],
@@ -285,15 +281,13 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "cancelling",
           explicitPlan: "max20",
-          billingDay: 15,
-          cancelledAtMs: cancelledAt,
+          endsAtMs: dec15,
           samples: [{ tsMs: Date.parse("2026-12-14T23:00:00.000Z"), usedPct: 90, resetAtMs: dec16Reset }],
         },
         {
           provider: "claude",
           source: "active",
           explicitPlan: "max20",
-          billingDay: 26,
           samples: [{ tsMs: afterExpiry - 10 * MIN, usedPct: 40, resetAtMs: dec17Reset }],
         },
       ],
@@ -308,7 +302,6 @@ describe("buildPoolStatuses", () => {
 
   test("drains an expiring cancelled account ahead of later-resetting accounts in pool projection", () => {
     const now = Date.parse("2026-12-14T00:00:00.000Z");
-    const cancelledAt = Date.parse("2026-12-11T22:00:00.000Z");
     const dec15 = Date.parse("2026-12-15T00:00:00.000Z"); // 24h from now
     const dec17Reset = Date.parse("2026-12-17T00:00:00.000Z"); // 72h from now
     const dec18Reset = Date.parse("2026-12-18T00:00:00.000Z"); // 96h from now
@@ -323,8 +316,7 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "expiring",
           explicitPlan: "max20",
-          billingDay: 15,
-          cancelledAtMs: cancelledAt,
+          endsAtMs: dec15,
           samples: [
             { tsMs: now - 1 * HOUR, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
             { tsMs: now - 5 * MIN, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
@@ -334,7 +326,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "active",
           explicitPlan: "max20",
-          billingDay: 26,
           samples: [
             { tsMs: now - 1 * HOUR, usedPct: 10, resetAtMs: dec17Reset, plan: "max20" },
             { tsMs: now - 5 * MIN, usedPct: 11.833, resetAtMs: dec17Reset, plan: "max20" },
@@ -361,8 +352,7 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "expiring-idle",
           explicitPlan: "max20",
-          billingDay: 15,
-          cancelledAtMs: cancelledAt,
+          endsAtMs: dec15,
           samples: [
             { tsMs: now - 1 * HOUR, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
             { tsMs: now - 5 * MIN, usedPct: 60, resetAtMs: dec18Reset, plan: "max20" },
@@ -372,7 +362,6 @@ describe("buildPoolStatuses", () => {
           provider: "claude",
           source: "active-30m-later",
           explicitPlan: "max20",
-          billingDay: 26,
           samples: [
             { tsMs: now - 1 * HOUR, usedPct: 10, resetAtMs: dec15Plus30m, plan: "max20" },
             { tsMs: now - 5 * MIN, usedPct: 11.833, resetAtMs: dec15Plus30m, plan: "max20" },

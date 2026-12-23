@@ -23,6 +23,7 @@ import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 import { CODEX_SPEEDS_SQL, RECENT_TIER_SQL, recentCodex, speedsByModel, type ModelSpeedUsage } from "./speeds.ts";
 import { buildBoardSubscriptionOps, type SubscriptionTargets, type TargetRange } from "./subscription-plan.ts";
+import { listSubscriptions } from "./subscriptions.ts";
 import { loadUsageMultipliers } from "./usage-multipliers.ts";
 
 export const RANGES: readonly RangeKey[] = ["today", "7d", "30d", "all"];
@@ -396,7 +397,7 @@ export async function buildBoard(
     poolSampleRows,
     poolSubRows,
     subscriptionOps,
-    holdersOverview,
+    { subscriptions, holdersOverview },
     usageMultipliers,
   ] = await Promise.all([
     query(sql, `select id, name from people order by id`),
@@ -871,7 +872,7 @@ export async function buildBoard(
     ),
     query(
       sql,
-      `select lower(provider) as provider, source, plan, billing_day, cancelled_at, updated_at
+      `select lower(provider) as provider, source, plan, updated_at
        from subscriptions ${whereP(1)}`,
       withP([]),
     ),
@@ -880,11 +881,13 @@ export async function buildBoard(
       providers,
       target: subscriptionTarget,
     }),
-    buildHolderOverview(sql, {
-      nowMs: now.getTime(),
-      tz,
-      providers,
-    }),
+    // Holder billing and the quota pools share one account list so they agree on when each account ends.
+    listSubscriptions(sql, now.getTime(), { includeEventStats: false, includeHistoryOnly: true }).then(
+      async (subscriptions) => ({
+        subscriptions,
+        holdersOverview: await buildHolderOverview(sql, { nowMs: now.getTime(), tz, providers, subscriptions }),
+      }),
+    ),
     loadUsageMultipliers(sql),
   ]);
 
@@ -1231,23 +1234,21 @@ export async function buildBoard(
     string,
     {
       plan: string | null;
-      billingDay: number | null;
-      cancelledAtMs: number | null;
       updatedAtMs: number | null;
     }
   >();
   for (const r of poolSubRows) {
     const provider = String(r.provider).toLowerCase();
     const source = String(r.source);
-    const cancelledDate = date(r.cancelled_at);
     const updatedDate = date(r.updated_at);
     poolSubs.set(`${provider}\0${source}`, {
       plan: r.plan ? String(r.plan) : null,
-      billingDay: r.billing_day === null || r.billing_day === undefined ? null : num(r.billing_day),
-      cancelledAtMs: cancelledDate ? cancelledDate.getTime() : null,
       updatedAtMs: updatedDate ? updatedDate.getTime() : null,
     });
   }
+  const endsAtByKey = new Map(
+    subscriptions.map((s) => [`${s.provider}\0${s.source}`, s.endsAt === null ? null : Date.parse(s.endsAt)]),
+  );
   const poolInputs = new Map<string, PoolAccountInput>();
   for (const r of poolSampleRows) {
     const provider = String(r.provider).toLowerCase();
@@ -1260,8 +1261,7 @@ export async function buildBoard(
         provider,
         source,
         explicitPlan: sub?.plan ?? null,
-        billingDay: sub?.billingDay ?? null,
-        cancelledAtMs: sub?.cancelledAtMs ?? null,
+        endsAtMs: endsAtByKey.get(key) ?? null,
         subUpdatedAtMs: sub?.updatedAtMs ?? null,
         samples: [],
       };
