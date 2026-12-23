@@ -3,6 +3,7 @@ import type { Board, PersonRow } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { go, personHref, rangeInfo } from "./data.ts";
 import { clockFor, compact as short, count, full, hourLabel, pct, usd } from "./format.ts";
+import { atHourlyPace } from "./pace.ts";
 import {
   Avatar,
   contenders,
@@ -69,7 +70,7 @@ function Details({ person: p, board }: { person: PersonRow; board: Board }) {
         <span>
           {full(p.tokens.total)} tokens{teamTokens > 0 && ` · ${pct(p.tokens.total / teamTokens)} of team`}
         </span>
-        <Spark values={p.costSpark} id={p.id} />
+        <Spark values={atHourlyPace(p.costSpark, board)} id={p.id} />
       </div>
       <SplitBar tokens={p.tokens} />
       <SplitLegend tokens={p.tokens} />
@@ -205,7 +206,7 @@ function Row({
         ))}
         {trend && (
           <td className="col-trend">
-            <Spark values={p.costSpark} id={p.id} />
+            <Spark values={atHourlyPace(p.costSpark, board)} id={p.id} />
           </td>
         )}
         <td className="col-more">
@@ -460,7 +461,7 @@ export function Standings({ board, compact = false }: { board: Board; compact?: 
                     className="col-trend"
                     title={
                       board.timeline.unit === "hour"
-                        ? `${label("costUsd", board)} per hour`
+                        ? `${label("costUsd", board)} per hour, with the current hour projected at its pace so far`
                         : `${label("costUsd", board)} per day`
                     }
                   >
