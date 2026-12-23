@@ -4,6 +4,7 @@ import { Icon } from "./art.tsx";
 import { colourOf } from "./colors.ts";
 import { go, personHref, rangeInfo } from "./data.ts";
 import { clockFor, compact, full, hourLabel, pct, WEEKDAYS } from "./format.ts";
+import { atHourlyPace, hourInProgress } from "./pace.ts";
 import { personStyle, useSize } from "./ui.tsx";
 
 /** A single keyboard stop for a whole series or grid. Touch keeps the readout after lifting a finger. */
@@ -70,6 +71,10 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
   const filtered = selected.length !== people.length;
   const value = (id: string, i: number) => series[id]?.[i] ?? 0;
   const totals = buckets.map((_, i) => selected.reduce((sum, p) => sum + value(p.id, i), 0));
+  // Readouts keep the real counts. Only the drawn heights project the hour in progress.
+  const projecting = hourInProgress(board) !== null;
+  const drawn = atHourlyPace(totals, board);
+  const drawnSeries = new Map(selected.map(({ id }) => [id, atHourlyPace(series[id] ?? [], board)]));
   const teamTotal =
     active === null ? board.totals.tokens.total : people.reduce((sum, p) => sum + value(p.id, active), 0);
   const visible = active === null ? selected.reduce((sum, p) => sum + p.tokens.total, 0) : (totals[active] ?? 0);
@@ -77,7 +82,7 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
   const focus = active !== null && buckets[active] ? date(buckets[active]) : null;
   const peak = Math.max(...totals, 0);
   const peakAt = buckets[totals.indexOf(peak)];
-  const max = niceCeil(peak);
+  const max = niceCeil(Math.max(...drawn, 0));
   const height = Math.min(14 * rem, Math.max(10 * rem, width * 0.36));
   const left = 3 * rem,
     right = width - 0.5 * rem,
@@ -89,7 +94,9 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
   const labelEvery = Math.max(1, Math.ceil(((n <= 7 && unit === "day" ? 2.15 : 3.85) * rem) / step));
   const label = (iso: string) =>
     unit === "hour" ? clock.time(iso) : n <= 7 ? clock.weekday(iso) : clock.date(iso).slice(4);
-  const path = totals.map((amount, i) => `${i ? "L" : "M"}${x(i)} ${y(amount)}`).join(" ");
+  const points = drawn.map((amount, i) => `${x(i)} ${y(amount)}`);
+  const path = `M${points.join(" L")}`;
+  const solid = projecting ? points.slice(0, -1) : points;
   const placeholder = !people.length
     ? "No tokens in this range."
     : !selected.length
@@ -110,7 +117,10 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
             <h2>Token traffic</h2>
             <p className="u-total" role="status">
               <b title={full(visible)}>{compact(visible)}</b>
-              <span>{focus ?? (filtered ? "Selected" : rangeInfo(board.range).label)}</span>
+              <span>
+                {focus ?? (filtered ? "Selected" : rangeInfo(board.range).label)}
+                {projecting && active === n - 1 && ` so far · on pace for ${compact(drawn[active] ?? 0)}`}
+              </span>
             </p>
           </div>
           <div className="u-mode" role="group" aria-label="Chart type">
@@ -161,7 +171,24 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
                   {!stacked && (
                     <>
                       <path d={`${path} L${x(n - 1)} ${bottom} L${x(0)} ${bottom} Z`} fill={`url(#${gradient})`} />
-                      <path d={path} fill="none" stroke="var(--u-trace)" strokeWidth={2.75} strokeLinejoin="round" />
+                      {solid.length > 0 && (
+                        <path
+                          d={`M${solid.join(" L")}`}
+                          fill="none"
+                          stroke="var(--u-trace)"
+                          strokeWidth={2.75}
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {projecting && n > 1 && (
+                        <path
+                          d={`M${points.slice(-2).join(" L")}`}
+                          fill="none"
+                          stroke="var(--u-trace)"
+                          strokeWidth={2.75}
+                          strokeDasharray="5 4"
+                        />
+                      )}
                     </>
                   )}
                   {buckets.map((iso, i) => {
@@ -174,7 +201,7 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
                         {stacked ? (
                           <g opacity={active === null || isActive ? 1 : 0.5}>
                             {selected.map(({ id }) => {
-                              const v = value(id, i);
+                              const v = drawnSeries.get(id)?.[i] ?? 0;
                               if (!v) return null;
                               sum += v;
                               return (
@@ -185,6 +212,7 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
                                   y={y(sum)}
                                   height={Math.max(0.5, y(sum - v) - y(sum))}
                                   fill={colourOf(id)}
+                                  fillOpacity={projecting && i === last ? 0.55 : 1}
                                   stroke="var(--card)"
                                   strokeWidth={barWidth > 4 ? 1 : 0}
                                 />
@@ -197,7 +225,7 @@ export function Timeline({ board, children }: { board: Board; children: ReactNod
                             {(isActive || n <= 12 || i === last) && (
                               <circle
                                 cx={x(i)}
-                                cy={y(totals[i] ?? 0)}
+                                cy={y(drawn[i] ?? 0)}
                                 r={isActive ? 5 : 3.5}
                                 stroke="var(--card)"
                                 strokeWidth={1.75}

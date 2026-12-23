@@ -4,6 +4,7 @@ import { Icon } from "./art.tsx";
 import { go, hrefFor, personHref, providerLabel, rangeInfo } from "./data.ts";
 import { Film } from "./film.tsx";
 import { compact, count, full, pct, usd } from "./format.ts";
+import { atHourlyPace } from "./pace.ts";
 import race from "./race.mp4";
 import poster from "./race.webp";
 import { contenders, Num } from "./ui.tsx";
@@ -59,7 +60,10 @@ export function Leader({ board }: { board: Board }) {
 function Traffic({ board }: { board: Board }) {
   const { buckets, series } = board.timeline;
   const lines = Object.values(series);
-  const totals = buckets.map((_, i) => lines.reduce((sum, line) => sum + (line[i] ?? 0), 0));
+  const totals = atHourlyPace(
+    buckets.map((_, i) => lines.reduce((sum, line) => sum + (line[i] ?? 0), 0)),
+    board,
+  );
   if (totals.length < 2) return null;
   const peak = Math.max(...totals, 1);
   const step = 240 / (totals.length - 1);
