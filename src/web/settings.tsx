@@ -293,6 +293,7 @@ function Dashboard({ auth }: { auth: AdminAuth }) {
                 subscriptions={state.subscriptions}
                 providers={state.targets.providers}
                 paymentCards={state.paymentCards}
+                forecast={state.cardForecast}
                 save={save}
               />
             )}

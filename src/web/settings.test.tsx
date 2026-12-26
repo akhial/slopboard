@@ -36,6 +36,7 @@ const state: AdminState = {
     },
   ],
   paymentCards: [],
+  cardForecast: null,
   holders: {
     overview: board.holders,
     monthlyBilling: [],
@@ -184,6 +185,89 @@ test("target ranges validate, save optional defaults and reset to the environmen
   });
   await page.click("Reset to defaults");
   expect(page.calls.at(-2)?.body).toEqual({ targets: null });
+});
+
+test("pending cancellations keep access but cost nothing on the card or in the assignment preview", async () => {
+  const card = { id: "grey", brand: "grey" as const, last4: "4242", label: null, createdAt: "2025-01-01T00:00:00Z" };
+  await using page = await settings({
+    ...state,
+    paymentCards: [card],
+    subscriptions: [
+      {
+        ...state.subscriptions[0]!,
+        paymentCardId: card.id,
+        cancelledAt: "2026-12-10T00:00:00Z",
+        endsAt: "2099-01-12T00:00:00Z",
+      },
+    ],
+  });
+  await page.click("Subscriptions");
+  expect(document.querySelector(".subscription-status")?.textContent).toBe("Cancelling");
+  expect(document.querySelector(".subscription-cost")?.textContent).toBe("No charge");
+  expect(document.querySelector(".subscription-meta")?.textContent).toContain("Ends 12 Jan");
+  expect(document.querySelector(".payment-card-total")?.textContent).toBe("$0/mo");
+  await page.click("Assign accounts");
+  expect(document.querySelector(".payment-card-assign-summary")?.textContent).toContain("$0/mo");
+});
+
+test("top-up forecast shows each card, unassigned charges and dated planner actions independently of filters", async () => {
+  const charge = {
+    provider: "claude",
+    source: "alice@example.org",
+    amountUsd: 200,
+    date: "2027-01-12",
+    paymentCardId: "grey",
+    kind: "renewal" as const,
+  };
+  await using page = await settings({
+    ...state,
+    paymentCards: [
+      { id: "grey", brand: "grey", last4: "4242", label: null, createdAt: "2026-12-01" },
+      { id: "wise", brand: "wise", last4: "1234", label: null, createdAt: "2026-12-01" },
+    ],
+    cardForecast: {
+      months: [
+        { month: "2026-12", charges: [] },
+        {
+          month: "2027-01",
+          charges: [
+            charge,
+            { ...charge, source: "bob", paymentCardId: "wise", kind: "resubscribe", date: "2027-01-15" },
+            { ...charge, source: "eve", paymentCardId: null, amountUsd: 19.99, date: "2027-01-18" },
+          ],
+        },
+      ],
+      shortfalls: [{ provider: "claude", min: 3, projected: 2 }],
+    },
+  });
+  await page.click("Subscriptions");
+  const forecast = document.querySelector(".card-forecast")!;
+  expect([...forecast.querySelectorAll("thead th")].map((cell) => cell.textContent)).toEqual([
+    "Month · UTC",
+    "Grey · 4242",
+    "Wise · 1234",
+    "No card",
+    "Total",
+  ]);
+  expect([...forecast.querySelectorAll("td")].map((cell) => cell.textContent)).toEqual([
+    "$0",
+    "$0",
+    "$0",
+    "$0",
+    "$200",
+    "$200",
+    "$19.99",
+    "$419.99",
+  ]);
+  expect(forecast.textContent).toContain("target minimum 3");
+  await page.click("Rest of Dec 2026");
+  expect(forecast.textContent).toContain("No charges planned");
+  await act(async () => page.input("cardFilter", "grey"));
+  await page.click("Jan 2027");
+  expect(forecast.querySelectorAll(".card-forecast-charge")).toHaveLength(3);
+  expect(forecast.textContent).toContain("15 Jan");
+  expect(forecast.textContent).toContain("Resubscribe · Wise · 1234");
+  expect(forecast.textContent).not.toContain("No charges planned");
 });
 
 test("lapsed subscriptions show no recurring charge and contribute nothing to the card total", async () => {

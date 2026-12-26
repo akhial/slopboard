@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
 import {
+  type AdminCardCharge,
+  type AdminCardForecast,
   type AdminPaymentCard,
   type AdminSubscription,
   PAYMENT_CARD_BRANDS,
@@ -8,7 +10,14 @@ import {
 import { adminRequest } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
-import { PaymentCard, paymentCardBrandLabel, paymentCardOptionLabel, paymentCardTitle } from "./payment-cards.tsx";
+import { dayLabel, monthLabel } from "./format.ts";
+import {
+  PaymentCard,
+  paymentCardBrandLabel,
+  paymentCardChipLabel,
+  paymentCardOptionLabel,
+  paymentCardTitle,
+} from "./payment-cards.tsx";
 import { field, type Save, submit } from "./settings-controls.tsx";
 import "./settings-cards.css";
 
@@ -26,17 +35,9 @@ export function compareProviders(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-function isLapsed(endsAt: string | null) {
-  return endsAt !== null && Date.parse(endsAt) <= Date.now();
-}
-
-function isActive(sub: AdminSubscription) {
-  return !isLapsed(sub.endsAt);
-}
-
-function statusOf(sub: AdminSubscription) {
-  if (isLapsed(sub.endsAt)) return "Lapsed";
-  return sub.cancelledAt ? "Cancelling" : "Active";
+export function subscriptionStatus({ endsAt, cancelledAt }: AdminSubscription) {
+  if (endsAt && Date.parse(endsAt) <= Date.now()) return "Lapsed";
+  return cancelledAt || endsAt ? "Cancelling" : "Active";
 }
 
 function accountKey(provider: string, source: string) {
@@ -47,12 +48,14 @@ type PanelMode = { kind: "assign"; cardId: string } | { kind: "edit"; cardId: st
 
 export function PaymentCardsPanel({
   cards,
+  forecast,
   subscriptions,
   selectedCard,
   onSelectCard,
   save,
 }: {
   cards: AdminPaymentCard[];
+  forecast: AdminCardForecast | null;
   subscriptions: AdminSubscription[];
   selectedCard: string;
   onSelectCard: (next: string) => void;
@@ -64,26 +67,34 @@ export function PaymentCardsPanel({
 
   const statsByCard = new Map<
     string,
-    { activeCount: number; inactiveCount: number; monthlyUsd: number; byProvider: Map<string, number> }
+    {
+      renewingCount: number;
+      cancellingCount: number;
+      inactiveCount: number;
+      monthlyUsd: number;
+      byProvider: Map<string, number>;
+    }
   >();
-  let unassignedActiveCount = 0;
+  let unassignedRenewingCount = 0;
 
   for (const sub of subscriptions) {
-    const active = isActive(sub);
+    const status = subscriptionStatus(sub);
     if (!sub.paymentCardId || !cardsById.has(sub.paymentCardId)) {
-      if (active) unassignedActiveCount += 1;
+      if (status === "Active") unassignedRenewingCount += 1;
       continue;
     }
     let entry = statsByCard.get(sub.paymentCardId);
     if (!entry) {
-      entry = { activeCount: 0, inactiveCount: 0, monthlyUsd: 0, byProvider: new Map() };
+      entry = { renewingCount: 0, cancellingCount: 0, inactiveCount: 0, monthlyUsd: 0, byProvider: new Map() };
       statsByCard.set(sub.paymentCardId, entry);
     }
-    if (active) {
-      entry.activeCount += 1;
+    if (status === "Active") {
+      entry.renewingCount += 1;
       entry.monthlyUsd += sub.monthlyCostUsd ?? 0;
       const p = sub.provider.toLowerCase();
       entry.byProvider.set(p, (entry.byProvider.get(p) ?? 0) + 1);
+    } else if (status === "Cancelling") {
+      entry.cancellingCount += 1;
     } else {
       entry.inactiveCount += 1;
     }
@@ -99,7 +110,7 @@ export function PaymentCardsPanel({
           <Icon name="card" /> Payment cards <span className="settings-count">{cards.length}</span>
         </h3>
         <div className="payment-cards-status">
-          {cards.length > 0 && unassignedActiveCount > 0 && (
+          {cards.length > 0 && unassignedRenewingCount > 0 && (
             <button
               type="button"
               className="payment-card-filter-pill"
@@ -107,7 +118,7 @@ export function PaymentCardsPanel({
               aria-pressed={selectedCard === "none"}
               onClick={() => onSelectCard(selectedCard === "none" ? "" : "none")}
             >
-              {unassignedActiveCount} without a card
+              {unassignedRenewingCount} without a card
             </button>
           )}
           {selectedCard && (
@@ -122,8 +133,6 @@ export function PaymentCardsPanel({
         <div className="payment-card-grid">
           {cards.map((card) => {
             const stats = statsByCard.get(card.id);
-            const activeCount = stats?.activeCount ?? 0;
-            const inactiveCount = stats?.inactiveCount ?? 0;
             const monthlyUsd = stats?.monthlyUsd ?? 0;
             const providers = stats ? [...stats.byProvider.entries()].sort(([a], [b]) => compareProviders(a, b)) : [];
             const selected = selectedCard === card.id;
@@ -158,29 +167,27 @@ export function PaymentCardsPanel({
                       <b>{title}</b>
                       {subtitle && <small>{subtitle}</small>}
                     </span>
-                    <strong className="payment-card-total">
+                    <strong
+                      className="payment-card-total"
+                      title="Current renewing subscriptions before planner changes"
+                    >
                       {dollars(monthlyUsd)}
                       <small>/mo</small>
                     </strong>
                   </div>
                   <div className="payment-card-breakdown">
-                    {activeCount > 0 ? (
+                    {stats ? (
                       <>
-                        <span>
-                          {activeCount} {activeCount === 1 ? "account" : "accounts"}
-                        </span>
+                        {stats.renewingCount > 0 && <span>{stats.renewingCount} renewing</span>}
                         {providers.map(([provider, count]) => (
                           <span key={provider} className="payment-card-prov" data-provider={provider}>
                             <i className="provider-dot" aria-hidden="true" />
                             {count} {providerLabel(provider)}
                           </span>
                         ))}
-                        {inactiveCount > 0 && <span>+{inactiveCount} inactive</span>}
+                        {stats.cancellingCount > 0 && <span>{stats.cancellingCount} cancelling</span>}
+                        {stats.inactiveCount > 0 && <span>{stats.inactiveCount} inactive</span>}
                       </>
-                    ) : inactiveCount > 0 ? (
-                      <span>
-                        {inactiveCount} inactive {inactiveCount === 1 ? "account" : "accounts"}
-                      </span>
                     ) : (
                       <span>No accounts assigned</span>
                     )}
@@ -211,6 +218,8 @@ export function PaymentCardsPanel({
         <p>Add your Grey or Wise cards to track which payment method each subscription uses.</p>
       )}
 
+      {forecast && cards.length > 0 && <CardForecast forecast={forecast} cards={cards} subscriptions={subscriptions} />}
+
       {activeMode?.kind === "assign" && activeModeCard && (
         <AssignAccountsEditor
           key={activeModeCard.id}
@@ -227,10 +236,7 @@ export function PaymentCardsPanel({
           <CardForm
             key={activeModeCard.id}
             card={activeModeCard}
-            assignedCount={
-              (statsByCard.get(activeModeCard.id)?.activeCount ?? 0) +
-              (statsByCard.get(activeModeCard.id)?.inactiveCount ?? 0)
-            }
+            assignedCount={subscriptions.filter((sub) => sub.paymentCardId === activeModeCard.id).length}
             save={save}
             onDone={(deleted) => {
               setMode(null);
@@ -251,6 +257,107 @@ export function PaymentCardsPanel({
           }}
         />
       </details>
+    </section>
+  );
+}
+
+function chargeTotal(charges: AdminCardCharge[]) {
+  return dollars(charges.reduce((sum, c) => sum + Math.round(c.amountUsd * 100), 0) / 100);
+}
+
+function CardForecast({
+  forecast,
+  cards,
+  subscriptions,
+}: {
+  forecast: AdminCardForecast;
+  cards: AdminPaymentCard[];
+  subscriptions: AdminSubscription[];
+}) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const { months, shortfalls } = forecast;
+  const labels = new Map<string | null, string>(cards.map((card) => [card.id, paymentCardChipLabel(card)]));
+  if (months.some((m) => m.charges.some((c) => !c.paymentCardId))) labels.set(null, "No card");
+  const renewing = subscriptions.filter((s) => subscriptionStatus(s) === "Active");
+  const unpriced = renewing.filter((s) => s.monthlyCostUsd === null).length;
+
+  return (
+    <section className="card-forecast" aria-label="Top-up forecast">
+      <h3>Top-up forecast</h3>
+      <p>
+        Estimated USD charges under your planner targets, including restarts needed to keep the minimum active.
+        Cancelling accounts don’t renew. Providers without targets keep their current renewals.
+      </p>
+      <div className="card-forecast-scroll">
+        <table aria-label="Projected charges by card and month">
+          <thead>
+            <tr>
+              <th scope="col">Month · UTC</th>
+              {[...labels].map(([id, label]) => (
+                <th key={id ?? "none"} scope="col">
+                  {label}
+                </th>
+              ))}
+              <th scope="col">Total</th>
+            </tr>
+          </thead>
+          {months.map(({ month, charges }, index) => {
+            const open = expanded === month;
+            const label = index === 0 ? `Rest of ${monthLabel(month)}` : monthLabel(month);
+            const byCard = Map.groupBy(charges, (c) => c.paymentCardId);
+            return (
+              <tbody key={month}>
+                <tr>
+                  <th scope="row">
+                    <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : month)}>
+                      <Icon name="chevron" /> {label}
+                    </button>
+                  </th>
+                  {[...labels.keys()].map((id) => (
+                    <td key={id ?? "none"}>{chargeTotal(byCard.get(id) ?? [])}</td>
+                  ))}
+                  <td>{chargeTotal(charges)}</td>
+                </tr>
+                {open && (
+                  <tr>
+                    <td colSpan={labels.size + 2}>
+                      {charges.length === 0 && <p>No charges planned.</p>}
+                      {charges.map((c) => (
+                        <div className="card-forecast-charge" key={accountKey(c.provider, c.source) + c.date}>
+                          <time dateTime={c.date}>{dayLabel(c.date, false)}</time>
+                          <span>
+                            <bdi>{c.source}</bdi>
+                            <small>
+                              {providerLabel(c.provider)} · {c.kind === "renewal" ? "Renewal" : "Resubscribe"} ·{" "}
+                              {labels.get(c.paymentCardId)}
+                            </small>
+                          </span>
+                          <b>{dollars(c.amountUsd)}</b>
+                        </div>
+                      ))}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            );
+          })}
+        </table>
+      </div>
+      <small>Renewals due today are treated as paid. Expand a month to see charge dates and accounts.</small>
+      {shortfalls.map(({ provider, min, projected }) => (
+        <small key={provider} className="card-forecast-warning">
+          {providerLabel(provider)} may fall to {projected} active (target minimum {min}). Additional subscriptions are
+          excluded.
+        </small>
+      ))}
+      {unpriced > 0 && (
+        <small className="card-forecast-warning">
+          {unpriced} unpriced {unpriced === 1 ? "account" : "accounts"} excluded.
+        </small>
+      )}
+      {renewing.some((s) => s.billingDay === null && s.monthlyCostUsd) && (
+        <small>Unknown billing days are estimated on the 1st of each month.</small>
+      )}
     </section>
   );
 }
@@ -416,7 +523,7 @@ function AssignAccountsEditor({
       return next;
     });
 
-  let selectedActiveMonthlyUsd = 0;
+  let selectedRenewingUsd = 0;
   let addedCount = 0;
   let removedCount = 0;
   let movedCount = 0;
@@ -425,7 +532,7 @@ function AssignAccountsEditor({
     const key = accountKey(sub.provider, sub.source);
     const isNow = selected.has(key);
     const wasBefore = initialKeys.has(key);
-    if (isNow && isActive(sub)) selectedActiveMonthlyUsd += sub.monthlyCostUsd ?? 0;
+    if (isNow && subscriptionStatus(sub) === "Active") selectedRenewingUsd += sub.monthlyCostUsd ?? 0;
     if (isNow && !wasBefore) {
       addedCount += 1;
       if (sub.paymentCardId && sub.paymentCardId !== card.id && cardsById.has(sub.paymentCardId)) movedCount += 1;
@@ -464,7 +571,7 @@ function AssignAccountsEditor({
             {selected.size} {selected.size === 1 ? "account" : "accounts"}
           </b>
           <span>·</span>
-          <b>{dollars(selectedActiveMonthlyUsd)}/mo</b>
+          <b>{dollars(selectedRenewingUsd)}/mo</b>
         </span>
       </div>
       <div className="card-assign-groups">
@@ -491,7 +598,7 @@ function AssignAccountsEditor({
                   const checked = selected.has(key);
                   const otherCard =
                     sub.paymentCardId && sub.paymentCardId !== card.id ? cardsById.get(sub.paymentCardId) : null;
-                  const status = statusOf(sub);
+                  const status = subscriptionStatus(sub);
                   return (
                     <label key={key} className="card-assign-item">
                       <input type="checkbox" checked={checked} onChange={() => toggle(key)} />

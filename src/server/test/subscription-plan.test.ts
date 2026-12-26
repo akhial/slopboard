@@ -457,6 +457,45 @@ describe("planProviderSubscriptions", () => {
     expect(idle.paceMultiplier).toBe(0);
   });
 
+  test("charges for a two-month resubscription land in separate months within the forecast", () => {
+    const account = {
+      ...makeFleet()[0]!,
+      endsAtMs: Date.parse("2027-01-15T00:00:00Z"),
+      cancelledAtMs: Date.parse("2027-01-05T00:00:00Z"),
+      resetAnchorMs: Date.parse("2027-02-02T07:00:00Z"),
+    };
+    const forecast = (horizonDays: number) =>
+      planProviderSubscriptions("claude", [account], buildDrainCurve([]), {
+        nowMs: Date.parse("2027-02-01T09:00:00Z"),
+        target: { min: 1, max: 1 },
+        horizonDays,
+        billingForecast: true,
+      });
+    expect(forecast(27).charges).toHaveLength(1);
+    expect(forecast(28).charges).toEqual([
+      { source: account.source, date: "2027-02-01", kind: "resubscribe" },
+      { source: account.source, date: "2027-03-01", kind: "renewal" },
+    ]);
+  });
+
+  test("the forecast budgets a restart now if waiting for a cheaper window would break the minimum", () => {
+    const account = {
+      ...makeFleet()[0]!,
+      endsAtMs: Date.parse("2027-01-15T00:00:00Z"),
+      cancelledAtMs: Date.parse("2027-01-05T00:00:00Z"),
+      resetAnchorMs: Date.parse("2027-02-07T07:00:00Z"),
+    };
+    const opts = { nowMs: Date.parse("2027-02-01T09:00:00Z"), target: { min: 1, max: 1 }, horizonDays: 5 };
+    const regular = planProviderSubscriptions("claude", [account], buildDrainCurve([]), opts);
+    expect(regular.minActive).toBe(0);
+    const forecast = planProviderSubscriptions("claude", [account], buildDrainCurve([]), {
+      ...opts,
+      billingForecast: true,
+    });
+    expect(forecast.minActive).toBe(1);
+    expect(forecast.charges).toEqual([{ source: account.source, date: "2027-02-01", kind: "resubscribe" }]);
+  });
+
   test("trims excess ongoing accounts down to targetMax", () => {
     const fleet = makeFleet().map((a) => ({ ...a, cancelledAtMs: null, endsAtMs: null }));
     const plan = planProviderSubscriptions("claude", fleet, variableBurnCurve(), {
@@ -651,6 +690,14 @@ describe("planProviderSubscriptions", () => {
     expect(rec.currentCycle!.lastResetUsableFrac).toBeCloseTo(0.1, 4);
     expect(rec.currentCycle!.exitCostPerReset).toBeCloseTo(200 / 4.1, 2);
     expect(rec.action).toBe("uncancel");
+
+    const forecast = planProviderSubscriptions("claude", [account], curve, {
+      nowMs,
+      billingForecast: true,
+      horizonDays: 1,
+    });
+    expect(forecast.accounts[0]!.action).toBe("keep-cancelled");
+    expect(forecast.charges.some((c) => c.kind === "renewal")).toBeFalse();
 
     // Where undoing cancellation isn't possible, the expiry sprint must agree with the cycle price.
     const locked = planProviderSubscriptions("antigravity", [{ ...account, provider: "antigravity" }], curve, {

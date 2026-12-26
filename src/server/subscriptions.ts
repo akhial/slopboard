@@ -2664,7 +2664,25 @@ export async function deleteSubscription(sql: Db, provider: string, source: stri
   });
 }
 
+/** Share the weekly history between account summaries and the billing forecast. */
+export async function loadSubscriptionInputs(sql: Db) {
+  const [subRows, sampleRows] = await Promise.all([
+    sql<Record<string, unknown>[]>`
+      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, updated_at, created_at
+      from subscriptions`,
+    sql<Record<string, unknown>[]>`
+      select provider, source, ts, used_pct::float8 as used_pct, reset_at, plan
+      from quota_samples
+      where window_id = ${SEVEN_DAY_WINDOW}
+      order by provider, source, ts`,
+  ]);
+  return { subRows, sampleRows };
+}
+
+export type SubscriptionInputs = Awaited<ReturnType<typeof loadSubscriptionInputs>>;
+
 export interface ListSubscriptionsOptions {
+  inputs?: Promise<SubscriptionInputs>;
   /** Include closed periods of removed manual accounts for holder reports. */
   includeHistoryOnly?: boolean;
   /** Include per-account event/quota/cost aggregates from `events_source_buckets`. Default true. */
@@ -2683,15 +2701,8 @@ export async function listSubscriptions(
   if (includeEventStats && !opts.rollupsFresh) {
     await ensureRollupsFresh(sql);
   }
-  const [subRows, sampleRows, eventAggRows, periodsByAccount] = await Promise.all([
-    sql<Record<string, unknown>[]>`
-      select provider, source, plan, monthly_cost_usd::float8 as monthly_cost_usd, billing_day, cancelled_at, updated_at, created_at
-      from subscriptions`,
-    sql<Record<string, unknown>[]>`
-      select provider, source, ts, used_pct, reset_at, plan
-      from quota_samples
-      where window_id = ${SEVEN_DAY_WINDOW}
-      order by provider, source, ts`,
+  const [{ subRows, sampleRows }, eventAggRows, periodsByAccount] = await Promise.all([
+    opts.inputs ?? loadSubscriptionInputs(sql),
     includeEventStats
       ? (sql.unsafe(`
           select

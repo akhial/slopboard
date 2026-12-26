@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   type AdminCancelSubscriptionResult,
+  type AdminCardForecast,
   type AdminPaymentCard,
   type AdminSubscription,
   type AdminSyncSubscriptionsResult,
@@ -13,19 +14,10 @@ import { providerLabel } from "./data.ts";
 import { dayLabel } from "./format.ts";
 import { GoogleUltraBadge } from "./google-ultra.tsx";
 import { PaymentCard, paymentCardBrandLabel, paymentCardChipLabel, paymentCardOptionLabel } from "./payment-cards.tsx";
-import { compareProviders, PaymentCardsPanel } from "./settings-cards.tsx";
+import { compareProviders, PaymentCardsPanel, subscriptionStatus } from "./settings-cards.tsx";
 import { field, Provider, type Save, SettingsRow, SettingsSelect, submit } from "./settings-controls.tsx";
 
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format;
-
-function isLapsed(endsAt: string | null) {
-  return endsAt !== null && Date.parse(endsAt) <= Date.now();
-}
-
-function statusOf({ endsAt, cancelledAt }: AdminSubscription) {
-  if (isLapsed(endsAt)) return "Lapsed";
-  return cancelledAt ? "Cancelling" : "Active";
-}
 
 function planDisplayName(provider: string, plan: string | null) {
   if (!plan) return "No plan";
@@ -62,11 +54,13 @@ export function Subscriptions({
   subscriptions,
   providers,
   paymentCards,
+  forecast,
   save,
 }: {
   subscriptions: AdminSubscription[];
   providers: string[];
   paymentCards: AdminPaymentCard[];
+  forecast: AdminCardForecast | null;
   save: Save;
 }) {
   const [query, setQuery] = useState("");
@@ -79,7 +73,7 @@ export function Subscriptions({
 
   const matches = subscriptions.filter((sub) => {
     const card = sub.paymentCardId ? (cardsById.get(sub.paymentCardId) ?? null) : null;
-    if (status && statusOf(sub) !== status) return false;
+    if (status && subscriptionStatus(sub) !== status) return false;
     if (effectiveCardFilter === "none" && card !== null) return false;
     if (effectiveCardFilter && effectiveCardFilter !== "none" && card?.id !== effectiveCardFilter) return false;
     if (!search) return true;
@@ -146,6 +140,7 @@ export function Subscriptions({
       )}
       <PaymentCardsPanel
         cards={paymentCards}
+        forecast={forecast}
         subscriptions={subscriptions}
         selectedCard={effectiveCardFilter}
         onSelectCard={setCardFilter}
@@ -421,8 +416,8 @@ function Account({
   const [editing, setEditing] = useState(false);
   const { provider, source, currentCycle, cancelledAt, endsAt, billingDay, monthlyCostUsd } = sub;
   const account = { provider, source };
-  const lapsed = isLapsed(endsAt);
-  const status = statusOf(sub);
+  const status = subscriptionStatus(sub);
+  const lapsed = status === "Lapsed";
   const planName = planDisplayName(provider, sub.plan);
   // Antigravity cannot undo a pending cancellation, so it has no undo action.
   const locked = cancelledAt !== null && !lapsed && !canUncancel(provider);
@@ -498,7 +493,7 @@ function Account({
               )
             )}
             <span className="subscription-cost">
-              {lapsed ? (
+              {status !== "Active" ? (
                 "No charge"
               ) : monthlyCostUsd === null ? (
                 "Unpriced"

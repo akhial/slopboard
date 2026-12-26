@@ -13,6 +13,7 @@ import type {
   AdminTargetsState,
 } from "../shared/api.ts";
 import { sortAvailableProviders } from "./board.ts";
+import { buildCardForecast } from "./card-forecast.ts";
 import type { Db } from "./db.ts";
 import {
   buildHolderMonthlyBilling,
@@ -27,7 +28,7 @@ import { listPaymentCards } from "./payment-cards.ts";
 import type { ProxyClient } from "./proxy.ts";
 import { ensureRollupsFresh } from "./rollups.ts";
 import type { SubscriptionTargets, TargetRange } from "./subscription-plan.ts";
-import { listSubscriptions } from "./subscriptions.ts";
+import { listSubscriptions, loadSubscriptionInputs } from "./subscriptions.ts";
 
 export const ADMIN_COOKIE_NAME = "slopboard_admin";
 const SESSION_TTL_SECONDS = 30 * 86_400; // 30 days
@@ -324,6 +325,7 @@ export async function buildAdminState(
   const today = todayInTz(nowMs, boardTz);
   await ensureRollupsFresh(sql);
 
+  const inputs = loadSubscriptionInputs(sql);
   const [
     targetInfo,
     subs,
@@ -336,7 +338,7 @@ export async function buildAdminState(
     eventProviderRows,
   ] = await Promise.all([
     loadEffectiveSubscriptionTargets(sql, envFallbackTargets),
-    listSubscriptions(sql, nowMs, { rollupsFresh: true, includeHistoryOnly: true }),
+    listSubscriptions(sql, nowMs, { rollupsFresh: true, includeHistoryOnly: true, inputs }),
     sql<{ provider: string; source: string; note: string | null; payment_card_id: string | null }[]>`
       select provider, source, note, payment_card_id from subscriptions`,
     listPaymentCards(sql),
@@ -489,6 +491,9 @@ export async function buildAdminState(
     targets,
     subscriptions,
     paymentCards,
+    cardForecast: paymentCards.length
+      ? await buildCardForecast(sql, await inputs, subscriptions, targets.effective, nowMs)
+      : null,
     holders,
     people,
     keys,

@@ -827,6 +827,20 @@ export interface AdminPaymentCard {
   createdAt: string;
 }
 
+export interface AdminCardCharge {
+  provider: string;
+  source: string;
+  paymentCardId: string | null;
+  amountUsd: number;
+  date: string;
+  kind: "renewal" | "resubscribe";
+}
+
+export interface AdminCardForecast {
+  months: { month: string; charges: AdminCardCharge[] }[];
+  shortfalls: { provider: string; min: number; projected: number }[];
+}
+
 export interface AdminSubscription {
   provider: string;
   source: string;
@@ -890,6 +904,7 @@ export interface AdminState {
   targets: AdminTargetsState;
   subscriptions: AdminSubscription[];
   paymentCards: AdminPaymentCard[];
+  cardForecast: AdminCardForecast | null;
   holders: AdminHoldersState;
   people: AdminPerson[];
   keys: AdminKey[];
