@@ -14,7 +14,9 @@
 
 import {
   type AdminSubscription,
+  type AdminTargetRange,
   type BurnSprintAlert,
+  type RotationBudgetEstimate,
   canUncancel as providerCanUncancel,
   recommendedSlotsForTarget,
   resetsOnResubscribe as providerResetsOnResubscribe,
@@ -22,16 +24,19 @@ import {
 } from "../shared/api.ts";
 import { type Db, num, numOrNull } from "./db.ts";
 import { currentPoolBurnRates, type PoolAccountInput } from "./pools.ts";
+import { planRotationBudget } from "./rotation-budget.ts";
 import {
+  type AccountSummary,
   type BillingCycle,
   billingCycleFor,
   defaultPlanMonthlyCost,
   extractTierSegments,
   filterGlitchSamples,
+  listSubscriptions,
   loadSubscriptionInputs,
   type QuotaPoint,
-  type SubscriptionInputs,
   resolveEffectiveBillingDay,
+  type SubscriptionInputs,
   subscriptionEndsAtMs,
 } from "./subscriptions.ts";
 import {
@@ -239,6 +244,7 @@ export interface ProviderPlan {
   /** Cash due on cycle starts, excluding the already-paid current term. */
   charges: { source: string; date: string; kind: "renewal" | "resubscribe" }[];
   minActive: number;
+  budget?: RotationBudgetEstimate;
   /** Upcoming tight-runway windows where normal burn won't drain 100% without extra backlog load. */
   burnSprints: BurnSprint[];
   /** Projected blended $/reset across cycles completed/started during the horizon. */
@@ -250,15 +256,13 @@ export interface ProviderPlan {
   warnings: string[];
 }
 
-export interface TargetRange {
-  min: number;
-  max: number;
-}
+export type TargetRange = AdminTargetRange;
 
 /** Optional per-provider target map (key `"*"` applies as default to all providers). */
 export type SubscriptionTargets = Record<string, TargetRange>;
 
 export interface PlanOptions {
+  paidHistory?: readonly AccountSummary[];
   /** Model recorded subscriptions without undoing cancellations or inferring lapse from idle quota. */
   billingForecast?: boolean;
   nowMs?: number;
@@ -863,7 +867,8 @@ export function planProviderSubscriptions(
   const horizonDays = opts.horizonDays ?? 90;
   const sortedInputs = [...inputs].sort((a, b) => a.source.localeCompare(b.source));
 
-  const states = sortedInputs.map((acc) => accountStateOf(acc, nowMs, opts.billingForecast));
+  const budget = opts.target?.budget;
+  const states = sortedInputs.map((acc) => accountStateOf(acc, nowMs, !!budget || opts.billingForecast));
   const currentActive = states.filter((s) => s !== "lapsed").length;
   const nonCancelled = states.filter((s) => s === "active").length;
 
@@ -882,8 +887,12 @@ export function planProviderSubscriptions(
     Math.min(currentActive || sortedInputs.length, nonCancelled > 0 ? nonCancelled : currentActive || 1),
   );
   const defaultMax = Math.max(defaultMin, currentActive || sortedInputs.length);
-  const targetMin = Math.min(sortedInputs.length, opts.target?.min ?? defaultMin);
-  const targetMax = Math.min(sortedInputs.length, Math.max(targetMin, opts.target?.max ?? defaultMax));
+  const targetMin = opts.target?.budget
+    ? opts.target.min
+    : Math.min(sortedInputs.length, opts.target?.min ?? defaultMin);
+  const targetMax = opts.target?.budget
+    ? opts.target.max
+    : Math.min(sortedInputs.length, Math.max(targetMin, opts.target?.max ?? defaultMax));
 
   // Step 1: Per-account standalone cycle analysis.
   interface WorkingRec {
@@ -904,13 +913,17 @@ export function planProviderSubscriptions(
     plannedFutureExitMs: number | null;
   }
 
+  function resubscribeWindow(account: PlanAccountInput, startMs: number, searchDays?: number) {
+    return findBestResubscribeWindow(startMs, account.resetAnchorMs, account.monthlyCostUsd, drainCurve, searchDays, {
+      fiveHourSharePct: account.fiveHourSharePct,
+      resetsOnResubscribe: floatingReset,
+    });
+  }
+
   const recs: WorkingRec[] = sortedInputs.map((acc, idx) => {
     const state = states[idx]!;
     if (state === "lapsed" && (acc.resetAnchorMs !== null || floatingReset)) {
-      const nextResub = findBestResubscribeWindow(nowMs, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve, undefined, {
-        fiveHourSharePct: acc.fiveHourSharePct,
-        resetsOnResubscribe: floatingReset,
-      });
+      const nextResub = budget ? null : resubscribeWindow(acc, nowMs);
       return {
         input: acc,
         state,
@@ -979,17 +992,7 @@ export function planProviderSubscriptions(
     );
     const m1 = evaluateMarginal(c0, [c1], acc.monthlyCostUsd);
     const m2 = evaluateMarginal(c0, [c1, c2], acc.monthlyCostUsd);
-    const nextResub = findBestResubscribeWindow(
-      cycle0.endMs,
-      acc.resetAnchorMs,
-      acc.monthlyCostUsd,
-      drainCurve,
-      undefined,
-      {
-        fiveHourSharePct: acc.fiveHourSharePct,
-        resetsOnResubscribe: floatingReset,
-      },
-    );
+    const nextResub = budget ? null : resubscribeWindow(acc, cycle0.endMs);
 
     let cutoffNote: string | null = null;
     const passiveLastResetUsable = c0.resetCount > 0 ? drainCurve.usableFraction(c0.lastResetRunwayHours) : 0;
@@ -1072,11 +1075,57 @@ export function planProviderSubscriptions(
     };
   });
 
+  // Budget mode reserves specific windows across the fleet. Reuse the same
+  // expiry, action, burn sprint and charge projection as range mode below.
+  const rotation =
+    budget && opts.target
+      ? planRotationBudget({
+          slots: recs.map((r) => ({
+            account: r.input,
+            paidUntil:
+              r.state === "lapsed" ? null : (r.input.endsAtMs ?? billingCycleFor(nowMs, r.input.billingDay).endMs),
+          })),
+          budget,
+          target: opts.target,
+          nowMs,
+          horizonDays,
+          history: opts.paidHistory ?? [],
+          demand: drainCurve.avgWeeklyDemand,
+          windowFor: (account, start) => resubscribeWindow(account, start, 0),
+        })
+      : null;
+
+  if (rotation) {
+    for (const r of recs) {
+      const next = rotation.purchases.find((p) => p.account === r.input)?.window ?? null;
+      r.nextResub = next;
+      r.plannedFutureExitMs = null;
+      if (r.state === "lapsed") {
+        r.action = next?.startDate === isoDateUtc(nowMs) ? "resubscribe" : "stay-lapsed";
+        r.reason = next ? `five-reset purchase ${next.startDate}` : "no purchase scheduled within budget";
+        continue;
+      }
+      const end = r.input.endsAtMs ?? billingCycleFor(nowMs, r.input.billingDay).endMs;
+      // An uninterrupted renewal keeps the current phase even when restarting would reset it.
+      const renew =
+        r.state === "active" &&
+        next &&
+        next.startDate === isoDateUtc(end) &&
+        r.c1?.cycle.endMs === next.endMs &&
+        r.c1.resetCount === 5 &&
+        r.c1.lastResetUsableFrac >= CLEAN_FULL_DAY_USABLE;
+      r.plannedEndMs = renew ? null : end;
+      r.action = renew ? "keep" : r.state === "cancelling" ? "keep-cancelled" : "cancel";
+      r.reason = renew ? `five-reset renewal ${isoDateUtc(end)}` : `use paid term until ${isoDateUtc(end)}`;
+      if (renew) r.nextResub = null;
+    }
+  }
+
   // Step 2: Balance immediate actions against [targetMin, targetMax].
   // 2a. If ongoing (non-cancelling) count exceeds targetMax, cancel excess accounts
   //     (preferring accounts with lowest exitCostPerReset, then most redundant reset phase).
-  let ongoingRecs = recs.filter((r) => r.state !== "lapsed" && r.plannedEndMs === null);
-  while (ongoingRecs.length > targetMax) {
+  const ongoingRecs = recs.filter((r) => r.state !== "lapsed" && r.plannedEndMs === null);
+  while (!rotation && ongoingRecs.length > targetMax) {
     const activePhases = ongoingRecs
       .map((r) => resetPhaseHoursFromMonday(r.input.resetAnchorMs))
       .filter((h): h is number => h !== null);
@@ -1122,7 +1171,7 @@ export function planProviderSubscriptions(
   // 2b. If currently active count is already below targetMin, immediately recommend resubscribing
   //     lapsed slots that have a clean 5-reset window starting today (within 24h).
   const activeTodayCount = recs.filter((r) => r.state !== "lapsed").length;
-  if (activeTodayCount < targetMin) {
+  if (!rotation && activeTodayCount < targetMin) {
     const needed = targetMin - activeTodayCount;
     const activePhases = recs
       .filter((r) => r.state !== "lapsed")
@@ -1192,6 +1241,7 @@ export function planProviderSubscriptions(
     };
   });
 
+  const purchasesByDay = rotation && Map.groupBy(rotation.purchases, (p) => p.start);
   const schedule: ScheduledStep[] = [];
   const charges: ProviderPlan["charges"] = [];
   let minActive = slots.length;
@@ -1378,18 +1428,19 @@ export function planProviderSubscriptions(
   // Record immediate `NOW` actions (cancel / uncancel) and credit current 5-reset exits to planned stats.
   for (const s of slots) {
     const rec = s.rec;
-    if (rec.action === "cancel" && rec.c0) {
+    if (rec.action === "cancel" && (rec.c0 || rotation)) {
+      const cycle = rec.c0?.cycle ?? billingCycleFor(nowMs, rec.input.billingDay);
       schedule.push({
         date: isoDateUtc(nowMs),
         tsMs: nowMs,
         kind: "cancel",
         source: rec.input.source,
-        cycleLabel: `${isoDateUtc(rec.c0.cycle.startMs)}..${isoDateUtc(rec.c0.cycle.endMs)}`,
-        resetCount: rec.c0.resetCount,
-        runwayHours: Math.round(rec.c0.lastResetRunwayHours),
-        costPerReset: rec.c0.exitCostPerReset,
+        cycleLabel: `${isoDateUtc(cycle.startMs)}..${isoDateUtc(cycle.endMs)}`,
+        resetCount: rec.c0?.resetCount ?? null,
+        runwayHours: rec.c0 ? Math.round(rec.c0.lastResetRunwayHours) : null,
+        costPerReset: rec.c0?.exitCostPerReset ?? null,
         activeAfter: countActive(),
-        note: `cancel now -> ends ${isoDateUtc(rec.c0.cycle.endMs)}`,
+        note: `cancel now -> ends ${isoDateUtc(cycle.endMs)}`,
       });
     } else if (rec.action === "uncancel" && rec.c0) {
       schedule.push({
@@ -1493,7 +1544,7 @@ export function planProviderSubscriptions(
         const isCleanFiveExit =
           cNow.resetCount >= 5 && cNow.exitCostPerReset < acctSteady && mNext.costPerReset >= acctSteady - 0.5;
 
-        if (isCleanFiveExit && s.cancelEmittedForEndMs !== curCycle.endMs) {
+        if ((rotation || isCleanFiveExit) && s.cancelEmittedForEndMs !== curCycle.endMs) {
           s.endsAtMs = curCycle.endMs;
           s.cancelEmittedForEndMs = curCycle.endMs;
           plannedTotalCost += s.rec.input.monthlyCostUsd;
@@ -1522,15 +1573,24 @@ export function planProviderSubscriptions(
     //      - active count is below `targetMin`, OR
     //      - active count is below `targetMax` AND either an active slot expires within 7d
     //        or the slot starts a clean 5-reset cycle ($<= steady - $4) that improves stagger.
-    const checkResubscribe = () => {
+    const chooseWindow = () => {
+      if (purchasesByDay) {
+        const today = purchasesByDay.get((dayMs - startDayMs) / DAY_MS);
+        for (const purchase of today ?? []) {
+          const slot = slots.find((s) => s.rec.input === purchase.account);
+          // Ongoing renewals are already charged in step 2.
+          if (slot && !slot.active) return { slot, win: purchase.window };
+        }
+        return null;
+      }
       const curActive = countActive();
-      if (curActive >= targetMax) return false;
+      if (curActive >= targetMax) return null;
       const expiringSoon = slots.filter(
         (s) => s.active && s.endsAtMs !== null && s.endsAtMs > dayMs && s.endsAtMs <= dayMs + 7 * DAY_MS,
       ).length;
       const projectedShortfall = curActive - expiringSoon < targetMin;
       const needsFill = curActive < targetMin || projectedShortfall || curActive < targetMax;
-      if (!needsFill) return false;
+      if (!needsFill) return null;
 
       const activePhases = slots
         .filter((s) => s.active)
@@ -1584,9 +1644,12 @@ export function planProviderSubscriptions(
         eligible.push({ slot: s, win, score });
       }
 
-      if (eligible.length === 0) return false;
       eligible.sort((a, b) => b.score - a.score || a.slot.rec.input.source.localeCompare(b.slot.rec.input.source));
-      const chosen = eligible[0]!;
+      return eligible[0];
+    };
+    const checkResubscribe = () => {
+      const chosen = chooseWindow();
+      if (!chosen) return false;
       const s = chosen.slot;
       const w = chosen.win;
 
@@ -1666,7 +1729,16 @@ export function planProviderSubscriptions(
       warnings.push(r.cutoffNote);
     }
   }
-  if (opts.target) {
+  if (rotation) {
+    const { firstBreach, longestGapDays, availableUsd } = rotation.estimate;
+    if (firstBreach)
+      warnings.push(
+        `Coverage below ${targetMin} exceeds the gap limit on ${firstBreach} with a longest gap of ${longestGapDays} days. Purchases must fit the budget and provide five usable resets.`,
+      );
+    if (availableUsd < 0) warnings.push(`Paid terms exceed the available budget by $${(-availableUsd).toFixed(2)}.`);
+    if (!floatingReset && sortedInputs.some((a) => a.resetAnchorMs === null))
+      warnings.push("Missing weekly reset history prevents new purchases for those accounts.");
+  } else if (opts.target) {
     const slotAdvice = recommendedSlotsForTarget(opts.target.min, opts.target.max);
     if (slotAdvice) {
       if (sortedInputs.length < slotAdvice.minSlots) {
@@ -1755,6 +1827,7 @@ export function planProviderSubscriptions(
     schedule,
     charges,
     minActive,
+    ...(rotation ? { budget: rotation.estimate } : {}),
     burnSprints,
     plannedCostPerReset: plannedTotalUsableResets > 0 ? plannedTotalCost / plannedTotalUsableResets : null,
     plannedCyclesCount,
@@ -1933,6 +2006,8 @@ export async function buildSubscriptionPlans(
   opts: {
     provider?: string | null;
     forecast?: { inputs: SubscriptionInputs; subscriptions: readonly AdminSubscription[] };
+    inputs?: Promise<SubscriptionInputs>;
+    paidHistory?: Promise<readonly AccountSummary[]> | readonly AccountSummary[];
     target?: TargetRange | SubscriptionTargets | null;
     horizonDays?: number;
     nowMs?: number;
@@ -1943,7 +2018,20 @@ export async function buildSubscriptionPlans(
 
   const usageMultipliers = await loadUsageMultipliers(sql);
 
-  const { subRows, sampleRows } = opts.forecast?.inputs ?? (await loadSubscriptionInputs(sql));
+  const inputs = opts.forecast?.inputs ?? (await (opts.inputs ?? loadSubscriptionInputs(sql)));
+  const { subRows, sampleRows } = inputs;
+  // Both reminder and card paths use the same paid dates, including lapsed
+  // periods. Don't add a history lookup for existing range-only installations.
+  const hasBudgets = opts.target && ("budget" in opts.target || Object.values(opts.target).some((t) => t?.budget));
+  const paidHistory = hasBudgets
+    ? await (opts.paidHistory ??
+        listSubscriptions(sql, nowMs, {
+          inputs: Promise.resolve(inputs),
+          includeHistoryOnly: true,
+          includeEventStats: false,
+        }))
+    : [];
+  const budgetAccounts = new Map(paidHistory.map((s) => [`${s.provider.toLowerCase()}\0${s.source}`, s]));
   const forecastByKey =
     opts.forecast && new Map(opts.forecast.subscriptions.map((s) => [`${s.provider.toLowerCase()}\0${s.source}`, s]));
 
@@ -2009,7 +2097,9 @@ export async function buildSubscriptionPlans(
     const [provider, source] = key.split("\0") as [string, string];
     const sub = subsByKey.get(key);
 
-    const forecast = forecastByKey?.get(key);
+    const budgetAccount = resolveProviderTarget(opts.target, provider)?.budget ? budgetAccounts.get(key) : undefined;
+    if (budgetAccount?.historyOnly) continue;
+    const forecast = budgetAccount ?? forecastByKey?.get(key);
     if (forecastByKey && (!forecast || !resolveProviderTarget(opts.target, provider))) continue;
     const rawSamples = samplesByKey.get(key) ?? [];
     const clean = filterGlitchSamples(rawSamples);
@@ -2138,8 +2228,9 @@ export async function buildSubscriptionPlans(
   // Choose providers to plan: explicit filter, else default to providers with >= 2 accounts (or all if none have >= 2).
   let providers = [...inputsByProvider.keys()].sort();
   if (!providerFilter) {
-    const multi = providers.filter((p) => (inputsByProvider.get(p)?.length ?? 0) >= 2);
-    if (multi.length > 0) providers = multi;
+    const hasMultiple = (p: string) => (inputsByProvider.get(p)?.length ?? 0) >= 2;
+    if (providers.some(hasMultiple))
+      providers = providers.filter((p) => hasMultiple(p) || resolveProviderTarget(opts.target, p)?.budget);
   }
 
   // Pull hourly burn curve per provider over the last 21 days.
@@ -2223,6 +2314,7 @@ export async function buildSubscriptionPlans(
       planProviderSubscriptions(provider, accounts, drainCurve, {
         nowMs,
         billingForecast: !!opts.forecast,
+        paidHistory: paidHistory.filter((s) => s.provider.toLowerCase() === provider),
         target: resolveProviderTarget(opts.target, provider),
         horizonDays: opts.horizonDays,
         usageMultipliers,
@@ -2370,6 +2462,8 @@ export async function buildBoardSubscriptionOps(
   opts: {
     nowMs?: number;
     providers?: readonly string[] | null;
+    inputs?: Promise<SubscriptionInputs>;
+    paidHistory?: Promise<readonly AccountSummary[]>;
     target?: TargetRange | SubscriptionTargets | null;
   } = {},
 ): Promise<{ burnSprints: BurnSprintAlert[]; reminders: SubscriptionReminder[] }> {
@@ -2398,6 +2492,8 @@ export async function buildBoardSubscriptionOps(
     provider: effectiveProviders && effectiveProviders.length === 1 ? effectiveProviders[0]! : "all",
     target: opts.target ?? null,
     horizonDays: 60,
+    inputs: opts.inputs,
+    paidHistory: opts.paidHistory,
     nowMs,
   });
   return extractBoardSubscriptionOps(plans, nowMs, effectiveProviders);

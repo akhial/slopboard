@@ -6,7 +6,7 @@ import {
   isoDateUtc,
   resolveProviderTarget,
 } from "./subscription-plan.ts";
-import { billingCycleFor, type SubscriptionInputs } from "./subscriptions.ts";
+import { type AccountSummary, billingCycleFor, type SubscriptionInputs } from "./subscriptions.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -17,6 +17,7 @@ export async function buildCardForecast(
   subscriptions: readonly AdminSubscription[],
   targets: AdminTargetMap,
   nowMs: number,
+  paidHistory?: readonly AccountSummary[],
 ): Promise<AdminCardForecast> {
   const now = new Date(nowMs);
   const monthStart = (offset: number) => Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1);
@@ -25,6 +26,7 @@ export async function buildCardForecast(
     month: isoDateUtc(monthStart(i)).slice(0, 7),
     charges: [],
   }));
+  const budgets: NonNullable<AdminCardForecast["budgets"]> = {};
   const shortfalls: AdminCardForecast["shortfalls"] = [];
   const add = (sub: AdminSubscription, date: string, kind: "renewal" | "resubscribe") => {
     if (!sub.monthlyCostUsd) return;
@@ -48,6 +50,7 @@ export async function buildCardForecast(
         horizonDays: Math.ceil((end - nowMs) / DAY_MS) - 1,
         target: targets,
         forecast: { inputs, subscriptions },
+        paidHistory,
       })
     : [];
   for (const [provider, accounts] of byProvider) {
@@ -55,7 +58,9 @@ export async function buildCardForecast(
     if (target) {
       const plan = plans.find((p) => p.provider === provider);
       const projected = plan?.minActive ?? 0;
-      if (projected < target.min) shortfalls.push({ provider, min: target.min, projected });
+      if (plan?.budget) budgets[provider] = plan.budget;
+      if (projected < target.min && (!plan?.budget || plan.budget.firstBreach))
+        shortfalls.push({ provider, min: target.min, projected });
       const bySource = new Map(accounts.map((s) => [s.source, s]));
       for (const charge of plan?.charges ?? []) {
         const sub = bySource.get(charge.source);
@@ -74,5 +79,5 @@ export async function buildCardForecast(
     }
   }
   for (const month of months) month.charges.sort((a, b) => a.date.localeCompare(b.date));
-  return { months, shortfalls };
+  return { months, shortfalls, ...(Object.keys(budgets).length ? { budgets } : {}) };
 }

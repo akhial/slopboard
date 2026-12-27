@@ -777,9 +777,28 @@ export function resetsOnResubscribe(provider: string): boolean {
   return provider.trim().toLowerCase() === "antigravity";
 }
 
+export interface RotationBudget {
+  monthlyUsd: number;
+  maxGapDays: number;
+  /** UTC activation day, preserved by the server across edits. */
+  startsOn?: string;
+}
+
 export interface AdminTargetRange {
   min: number;
   max: number;
+  /** Only buy one-month terms with five usable weekly resets. */
+  budget?: RotationBudget;
+}
+
+export interface RotationBudgetEstimate {
+  availableUsd: number;
+  plannedUsd: number;
+  days: number;
+  overlapDays: number;
+  shortfallDays: number;
+  longestGapDays: number;
+  firstBreach: string | null;
 }
 
 export type AdminTargetMap = Record<string, AdminTargetRange>;
@@ -847,6 +866,7 @@ export interface AdminCardCharge {
 }
 
 export interface AdminCardForecast {
+  budgets?: Record<string, RotationBudgetEstimate>;
   months: { month: string; charges: AdminCardCharge[] }[];
   shortfalls: { provider: string; min: number; projected: number }[];
 }

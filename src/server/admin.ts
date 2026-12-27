@@ -14,6 +14,7 @@ import type {
 } from "../shared/api.ts";
 import { sortAvailableProviders } from "./board.ts";
 import { buildCardForecast } from "./card-forecast.ts";
+import { parseIsoDate } from "./dates.ts";
 import type { Db } from "./db.ts";
 import {
   buildHolderMonthlyBilling,
@@ -198,7 +199,7 @@ function normalizeFallbackTargets(
   const out: SubscriptionTargets = {};
   for (const [k, v] of entries) {
     if (v && Number.isInteger(v.min) && Number.isInteger(v.max) && v.min >= 1 && v.max >= v.min) {
-      out[k.toLowerCase()] = { min: v.min, max: v.max };
+      out[k.toLowerCase()] = { ...v };
     }
   }
   return Object.keys(out).length > 0 ? out : null;
@@ -224,7 +225,30 @@ export function validateSubscriptionTargets(raw: unknown): SubscriptionTargets {
     if (typeof max !== "number" || !Number.isInteger(max) || max < min || max > 500) {
       throw new UsageError(`target max for "${key}" must be an integer >= min (${min}) and <= 500`);
     }
-    out[key] = { min, max };
+    const range: TargetRange = { min, max };
+    if ("budget" in val) {
+      if (key === "*") throw new UsageError("set a budget on an individual provider");
+      const budget = val.budget;
+      if (!budget || typeof budget !== "object" || Array.isArray(budget)) {
+        throw new UsageError(`invalid budget for "${key}"`);
+      }
+      const { monthlyUsd, maxGapDays, startsOn } = budget as Record<string, unknown>;
+      if (
+        typeof monthlyUsd !== "number" ||
+        !(monthlyUsd > 0 && monthlyUsd <= 1_000_000) ||
+        Math.round(monthlyUsd * 100) / 100 !== monthlyUsd
+      ) {
+        throw new UsageError(
+          `monthly budget for "${key}" must be a positive USD amount up to 1,000,000 with at most two decimals`,
+        );
+      }
+      if (typeof maxGapDays !== "number" || !Number.isInteger(maxGapDays) || maxGapDays < 0 || maxGapDays > 31) {
+        throw new UsageError(`maximum gap for "${key}" must be 0–31 days`);
+      }
+      range.budget = { monthlyUsd, maxGapDays };
+      if (typeof startsOn === "string") range.budget.startsOn = parseIsoDate(startsOn);
+    }
+    out[key] = range;
   }
   return out;
 }
@@ -282,6 +306,13 @@ export async function saveSubscriptionTargets(
     return null;
   }
   const clean = validateSubscriptionTargets(targets);
+  if (Object.values(clean).some((t) => t.budget)) {
+    const { targets: previous } = await loadEffectiveSubscriptionTargets(sql, null);
+    const today = new Date(Date.now()).toISOString().slice(0, 10);
+    for (const [provider, range] of Object.entries(clean)) {
+      if (range.budget) range.budget.startsOn = previous?.[provider]?.budget?.startsOn ?? today;
+    }
+  }
   const serialized = JSON.stringify(clean);
   await sql`
     insert into meta (key, value, updated_at)
@@ -491,9 +522,10 @@ export async function buildAdminState(
     targets,
     subscriptions,
     paymentCards,
-    cardForecast: paymentCards.length
-      ? await buildCardForecast(sql, await inputs, subscriptions, targets.effective, nowMs)
-      : null,
+    cardForecast:
+      paymentCards.length || Object.values(targets.effective).some((t) => t.budget)
+        ? await buildCardForecast(sql, await inputs, subscriptions, targets.effective, nowMs, subs)
+        : null,
     holders,
     people,
     keys,

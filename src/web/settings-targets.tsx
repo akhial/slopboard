@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { type AdminState, type AdminTargetMap, recommendedSlotsForTarget } from "../shared/api.ts";
+import {
+  type AdminState,
+  type AdminTargetMap,
+  type RotationBudgetEstimate,
+  recommendedSlotsForTarget,
+} from "../shared/api.ts";
 import { adminRequest } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
@@ -7,7 +12,7 @@ import { field, Provider, type Save, submit } from "./settings-controls.tsx";
 
 const sources = { db: "Database override", env: "Server defaults", none: "No targets set" };
 
-type DraftMap = Record<string, { min: string; max: string }>;
+type DraftMap = Record<string, { min: string; max: string; budget: boolean }>;
 
 function draftsFrom(effective: AdminTargetMap, providers: readonly string[]): DraftMap {
   const next: DraftMap = {};
@@ -16,6 +21,7 @@ function draftsFrom(effective: AdminTargetMap, providers: readonly string[]): Dr
     next[id] = {
       min: range ? String(range.min) : "",
       max: range ? String(range.max) : "",
+      budget: !!range?.budget,
     };
   }
   return next;
@@ -132,6 +138,18 @@ function Limit({
   );
 }
 
+function BudgetSummary({ estimate }: { estimate: RotationBudgetEstimate }) {
+  const { availableUsd, plannedUsd, days, overlapDays, shortfallDays, longestGapDays, firstBreach } = estimate;
+  return (
+    <div className="target-advice" data-tone={firstBreach || availableUsd < 0 ? "warn" : "muted"}>
+      <b>Saved plan</b> · ${availableUsd.toFixed(2)} available now · ${plannedUsd.toFixed(2)} planned over {days} days
+      <br />
+      {days - overlapDays - shortfallDays} days at target · {overlapDays} above · {shortfallDays} below · longest gap{" "}
+      {longestGapDays}d{firstBreach && <strong> · Gap limit exceeded on {firstBreach}</strong>}
+    </div>
+  );
+}
+
 export function Targets({ state, save }: { state: AdminState; save: Save }) {
   const { targets, subscriptions } = state;
   const active = new Map<string, number>();
@@ -151,11 +169,8 @@ export function Targets({ state, save }: { state: AdminState; save: Save }) {
     setDrafts(draftsFrom(targets.effective, [...targets.providers, "*"]));
   }, [targets.effective, targets.providers]);
 
-  const setDraft = (id: string, limit: "min" | "max", next: string) =>
-    setDrafts((prev) => ({
-      ...prev,
-      [id]: { min: prev[id]?.min ?? "", max: prev[id]?.max ?? "", [limit]: next },
-    }));
+  const setDraft = (id: string, patch: Partial<DraftMap[string]>) =>
+    setDrafts((prev) => ({ ...prev, [id]: { ...prev[id]!, ...patch } }));
 
   const update = async (ranges: AdminTargetMap | null) => {
     await adminRequest("/targets", "PUT", { targets: ranges });
@@ -167,13 +182,19 @@ export function Targets({ state, save }: { state: AdminState; save: Save }) {
       for (const provider of providers) {
         const min = Number(field(data, `${provider}.min`));
         const max = Number(field(data, `${provider}.max`));
-        if (!min && !max) continue;
+        const withBudget = data.has(`${provider}.monthlyUsd`);
+        if (!min && !max && !withBudget) continue;
         if (!min || !max || min > max) {
           throw new Error(
             `Enter both limits for ${provider === "*" ? "the default" : providerLabel(provider)} with the minimum no higher than the maximum.`,
           );
         }
-        ranges[provider] = { min, max };
+        const range = { min, max };
+        if (withBudget) {
+          const monthlyUsd = Number(field(data, `${provider}.monthlyUsd`));
+          const maxGapDays = Number(field(data, `${provider}.maxGapDays`));
+          ranges[provider] = { ...range, budget: { monthlyUsd, maxGapDays } };
+        } else ranges[provider] = range;
       }
       return update(ranges);
     }),
@@ -186,7 +207,10 @@ export function Targets({ state, save }: { state: AdminState; save: Save }) {
           <Icon name="database" /> {sources[targets.source]}
         </span>
       </div>
-      <p>Set the active range for each provider. Slot recommendations target 5-reset rotation across the year.</p>
+      <p>
+        Set the active range for each provider. With a budget, Min is the desired count and Max limits overlap and extra
+        capacity.
+      </p>
       <div className="settings-targets">
         <div className="target-columns">
           <span>Provider</span>
@@ -196,7 +220,10 @@ export function Targets({ state, save }: { state: AdminState; save: Save }) {
         {providers.map((id) => {
           const activeCount = active.get(id) ?? 0;
           const totalCount = total.get(id) ?? 0;
-          const advice = slotAdviceFor(id, drafts, totalCount);
+          const enabled = drafts[id]?.budget;
+          const budget = targets.effective[id]?.budget;
+          const estimate = state.cardForecast?.budgets?.[id];
+          const advice = enabled ? null : slotAdviceFor(id, drafts, totalCount);
           const detail =
             id === "*"
               ? "Fallback"
@@ -208,14 +235,69 @@ export function Targets({ state, save }: { state: AdminState; save: Save }) {
                 id={id}
                 limit="min"
                 value={targets.effective[id]?.min}
-                onDraft={(next) => setDraft(id, "min", next)}
+                onDraft={(next) => setDraft(id, { min: next })}
               />
               <Limit
                 id={id}
                 limit="max"
                 value={targets.effective[id]?.max}
-                onDraft={(next) => setDraft(id, "max", next)}
+                onDraft={(next) => setDraft(id, { max: next })}
               />
+              {id !== "*" && (
+                <div className="target-budget">
+                  <label className="settings-check">
+                    <input
+                      type="checkbox"
+                      aria-label={`${providerLabel(id)} five-reset budget`}
+                      checked={!!enabled}
+                      onChange={(event) => setDraft(id, { budget: event.currentTarget.checked })}
+                    />
+                    Budget for five-reset terms only
+                  </label>
+                  {enabled && (
+                    <>
+                      <label>
+                        Monthly budget (USD)
+                        <input
+                          type="number"
+                          name={`${id}.monthlyUsd`}
+                          inputMode="decimal"
+                          required
+                          min="0.01"
+                          max="1000000"
+                          step="any"
+                          defaultValue={budget?.monthlyUsd}
+                        />
+                      </label>
+                      <label>
+                        Max gap (days)
+                        <input
+                          type="number"
+                          name={`${id}.maxGapDays`}
+                          inputMode="numeric"
+                          required
+                          min="0"
+                          max="31"
+                          defaultValue={budget?.maxGapDays ?? 1}
+                        />
+                      </label>
+                      <p className="target-advice">
+                        Unused funds carry forward over 12 UTC months. Only one-month terms with five usable resets
+                        qualify. The planner allows up to the selected number of consecutive days below Min.
+                      </p>
+                      {estimate ? (
+                        <BudgetSummary estimate={estimate} />
+                      ) : (
+                        budget && (
+                          <p className="target-advice" data-tone="warn">
+                            No priced accounts to plan for this provider.
+                          </p>
+                        )
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
               {advice && (
                 <p className="target-advice" data-tone={advice.tone}>
                   {advice.text}

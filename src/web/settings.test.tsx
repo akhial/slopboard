@@ -187,6 +187,55 @@ test("target ranges validate, save optional defaults and reset to the environmen
   expect(page.calls.at(-2)?.body).toEqual({ targets: null });
 });
 
+test("planner budgets are opt-in per provider and accept a zero-day gap", async () => {
+  await using page = await settings();
+  const toggle = document.querySelector<HTMLInputElement>('[aria-label="Claude five-reset budget"]')!;
+  expect(toggle.checked).toBeFalse();
+  await act(async () => toggle.click());
+  expect(document.querySelector<HTMLInputElement>('[name="claude.maxGapDays"]')?.value).toBe("1");
+  expect(document.querySelector('[name="codex.monthlyUsd"]')).toBeNull();
+  page.input("claude.monthlyUsd", "800.25");
+  page.input("claude.maxGapDays", "0");
+  await page.click("Save targets");
+  expect(page.calls.at(-2)?.body).toEqual({
+    targets: { claude: { min: 2, max: 4, budget: { monthlyUsd: 800.25, maxGapDays: 0 } } },
+  });
+});
+
+test("saved budgets show the projected shortfall without a card and can return to a range", async () => {
+  await using page = await settings({
+    ...state,
+    targets: {
+      ...state.targets,
+      effective: { claude: { min: 1, max: 2, budget: { monthlyUsd: 270, maxGapDays: 1 } } },
+    },
+    cardForecast: {
+      months: [],
+      shortfalls: [],
+      budgets: {
+        claude: {
+          availableUsd: 70,
+          plannedUsd: 400,
+          days: 90,
+          overlapDays: 9,
+          shortfallDays: 3,
+          longestGapDays: 2,
+          firstBreach: "2027-02-28",
+        },
+      },
+    },
+  });
+  expect(document.body.textContent).toContain("$70.00 available now");
+  expect(document.body.textContent).toContain("78 days at target");
+  expect(document.body.textContent).toContain("Gap limit exceeded on 2027-02-28");
+  const toggle = document.querySelector<HTMLInputElement>('[aria-label="Claude five-reset budget"]')!;
+  expect(toggle.checked).toBeTrue();
+  await act(async () => toggle.click());
+  expect(document.querySelector('[name="claude.monthlyUsd"]')).toBeNull();
+  await page.click("Save targets");
+  expect(page.calls.at(-2)?.body).toEqual({ targets: { claude: { min: 1, max: 2 } } });
+});
+
 test("pending cancellations keep access but cost nothing on the card or in the assignment preview", async () => {
   const card = { id: "grey", brand: "grey" as const, last4: "4242", label: null, createdAt: "2025-01-01T00:00:00Z" };
   await using page = await settings({

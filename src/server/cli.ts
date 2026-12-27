@@ -4,7 +4,7 @@
 //   bun run src/server/cli.ts keys add <name>
 //   docker compose -f deploy/compose.yaml exec app bun run src/server/cli.ts keys list
 
-import { loadEffectiveSubscriptionTargets } from "./admin.ts";
+import { loadEffectiveSubscriptionTargets, validateSubscriptionTargets } from "./admin.ts";
 import { loadConfig } from "./config.ts";
 import { connect, type Db, migrate } from "./db.ts";
 import {
@@ -71,8 +71,9 @@ const USAGE = `slopboard admin
   prices unset <model>       Remove a manual alias or price.
   subscriptions list         Show every upstream subscription account, cycle rate and real spend.
   subscriptions plan [--provider <name>] [--target <N|MIN-MAX>] [--horizon <days>] [--json]
-                             Recommend which accounts to cancel, keep, or resubscribe to maximize
-                             5-reset (~$40/reset) cycles within your target active count.
+                             Plan cancellations and restarts using saved targets or an override.
+                             With --provider and --target, add --monthly-budget <usd> [--max-gap-days <days>]
+                             to preview a new five-reset budget without changing Settings.
   subscriptions set <provider> <account> [--cost <usd>] [--billing-day <1-31>] [--plan <plan>] [--from <YYYY-MM-DD>] [--note <text>]
                              Set pricing or the current paid period's start, then recompute.
   subscriptions cancel <provider> <account> [--at <iso-timestamp>]
@@ -163,6 +164,15 @@ function printSubscriptionPlan(plan: ProviderPlan, timeZone: string): void {
   out(
     `${plan.provider.toUpperCase()} rotation plan — target ${targetLabel} active of ${plan.totalSlots} slots (${plan.currentActive} active now, ${plan.horizonDays}d horizon)`,
   );
+  if (plan.budget) {
+    const b = plan.budget;
+    out(
+      `Five-reset terms only · $${b.availableUsd.toFixed(2)} available now · $${b.plannedUsd.toFixed(2)} planned over ${b.days} days`,
+    );
+    out(
+      `${b.days - b.overlapDays - b.shortfallDays} days at target · ${b.overlapDays} above · ${b.shortfallDays} below · longest gap ${b.longestGapDays}d`,
+    );
+  }
   const burnDesc =
     plan.drainCurve.source === "empirical"
       ? `empirical ${plan.drainCurve.lookbackDays}d (${plan.drainCurve.avgPctPerHour.toFixed(1)}%/h` +
@@ -299,6 +309,8 @@ const VALUE_OPTIONS = new Set([
   "--at",
   "--provider",
   "--target",
+  "--monthly-budget",
+  "--max-gap-days",
   "--horizon",
   "--from",
   "--month",
@@ -586,6 +598,19 @@ async function run(argv: string[]): Promise<number> {
           const loaded = await loadEffectiveSubscriptionTargets(sql, config.subscriptionTarget);
           target = loaded.targets;
         }
+        const monthly = options.get("--monthly-budget");
+        const gap = options.get("--max-gap-days");
+        const provider = options.get("--provider")?.trim().toLowerCase();
+        if (monthly !== undefined) {
+          if (!provider || provider === "all" || !targetRaw) {
+            throw new UsageError("--monthly-budget requires one --provider and an explicit --target");
+          }
+          target = validateSubscriptionTargets({
+            [provider]: { ...target, budget: { monthlyUsd: Number(monthly), maxGapDays: Number(gap ?? 1) } },
+          });
+        } else if (gap !== undefined) {
+          throw new UsageError("--max-gap-days requires --monthly-budget");
+        }
         const horizonRaw = options.get("--horizon");
         let horizonDays = 90;
         if (horizonRaw !== undefined) {
@@ -595,7 +620,7 @@ async function run(argv: string[]): Promise<number> {
           }
         }
         const plans = await buildSubscriptionPlans(sql, {
-          provider: options.get("--provider") ?? null,
+          provider,
           target,
           horizonDays,
         });
