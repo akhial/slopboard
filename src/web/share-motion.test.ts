@@ -1,37 +1,77 @@
 import { expect, test } from "bun:test";
 import { CARD_SIZE } from "./share-card.ts";
-import { frameMs, motionMs, numberWheels, wheelPosition } from "./share-motion.ts";
+import { counterReadings, cumulativeShare, frameMs, grow, motionMs, wheelPosition } from "./share-motion.ts";
 import { cards } from "./share-stats.ts";
 
-test("rolling counters preserve units, price qualifiers and separators", () => {
-  for (const value of ["87.2M", "$102,345+", "<$0.01", "Unpriced", ">99.9%", "0.0%", "16 models"]) {
-    const glyphs = numberWheels(value, 0);
-    expect(glyphs.map((g) => g.text).join("")).toBe(value);
-    for (const { text, index, faces } of glyphs) {
-      expect(value.slice(index, index + text.length)).toBe(text);
-      if (!faces.length) {
-        expect(text).not.toMatch(/[1-9]/);
-        continue;
-      }
-      expect(faces[0]).toBe(Number(text));
-      expect(faces.at(-1)).toBe(Number(text));
-      expect(Math.min(...faces)).toBeGreaterThanOrEqual(0);
-      for (let i = 2; i < faces.length; i++) expect(faces[i]).toBe(faces[i - 1]! + 1);
-    }
+test("the first reading hides the magnitude and qualifiers until the count reaches its target", () => {
+  for (const [value, zero] of [
+    ["87.2M", "0"],
+    ["1B", "0"],
+    ["$102,345+", "$0"],
+    ["<$0.01", "$0"],
+    ["$49.99", "$0"],
+    [">99.9%", "0%"],
+    ["0.0%", "0%"],
+    ["1 model", "0 models"],
+    ["16 models", "0 models"],
+    ["12 other models", "0 other models"],
+    ["Unpriced", "Unpriced"],
+  ] as const) {
+    const columns = counterReadings(value, 7);
+    const readings = columns.map((row) => row.join(""));
+    expect(readings[0]).toBe(zero);
+    expect(readings.at(-1)).toBe(value);
+    expect(columns.every((row) => row.length === columns[0]!.length)).toBe(true);
+    if (zero !== value) expect(readings.slice(0, -1)).not.toContain(value);
   }
 });
 
-test("even long counters land in order and settle before the final hold", () => {
-  const wheels = numberWheels("9,876,543,210", 870).filter((g) => g.faces.length);
-  expect(wheels).toHaveLength(9);
-  for (const [i, { at, faces }] of wheels.entries()) {
-    if (i) expect(at).toBeGreaterThan(wheels[i - 1]!.at);
-    const steps = faces.length - 1;
-    const samples = Array.from({ length: motionMs / frameMs + 1 }, (_, f) => wheelPosition(f * frameMs - at, steps));
-    expect(samples[0]).toBe(0);
-    expect(samples.at(-1)).toBe(steps);
-    expect(Math.max(...samples)).toBeGreaterThan(steps);
-    expect(Math.max(...samples)).toBeLessThan(steps + 0.04);
+test("digits, decimal points and grouping separators enter only when needed", () => {
+  const read = (s: string) => counterReadings(s, 4).map((r) => r.join(""));
+  expect(read("$2,000+")).toEqual(["$0", "$500", "$1,000", "$1,500", "$2,000+"]);
+  expect(read("1B")).toEqual(["0", "0.2B", "0.5B", "0.7B", "1B"]);
+  expect(read("2 other models")).toEqual(["0 other models", "1 other model", "2 other models"]);
+  expect(read("7.80M")).toEqual(["0", "1.95M", "3.90M", "5.85M", "7.80M"]);
+});
+
+test("the main counter follows the chart through uneven days and waits for the final notch", () => {
+  const daily = [0, 12, 12, 100];
+  expect(cumulativeShare(daily, 0)).toBe(0);
+  expect(cumulativeShare(daily, 1 / 6)).toBe(0.06);
+  expect(cumulativeShare(daily, 0.5)).toBe(0.12);
+  expect(cumulativeShare(daily, 1)).toBe(1);
+  const read = (totals: number[]) => counterReadings("100M", 3, totals).map((r) => r.join(""));
+  expect(read(daily)).toEqual(["0", "12M", "12M", "100M"]);
+  expect(read([0, 55, 100, 100])).toEqual(["0", "55M", "99M", "100M"]);
+});
+
+test("bars and model tiles start at zero, wait their turn and grow without shrinking", () => {
+  for (const delay of [0, 0.2, 0.5, 1]) {
+    const frames = Array.from({ length: motionMs / frameMs + 1 }, (_, i) => grow(i * frameMs, delay));
+    expect(frames[0]).toBe(0);
+    expect(frames.at(-1)).toBe(1);
+    expect(frames.every((h, i) => !i || h >= frames[i - 1]!)).toBe(true);
+    expect(frames.some((h) => h > 0 && h < 1)).toBe(true);
+  }
+  expect(grow(500, 0)).toBeGreaterThan(0);
+  expect(grow(500, 1)).toBe(0);
+});
+
+test("the last counters settle on the exact value before the hold", () => {
+  for (const [start, duration] of [
+    [0, 1440],
+    [240, 1080],
+    [860, 580],
+  ] as const) {
+    const steps = Math.round(duration / 155);
+    const positions = Array.from({ length: motionMs / frameMs + 1 }, (_, i) =>
+      wheelPosition(i * frameMs - start, duration, steps),
+    );
+    expect(positions[0]).toBe(0);
+    expect(positions[start / frameMs]).toBe(0);
+    expect(positions.at(-1)).toBe(steps);
+    expect(Math.max(...positions)).toBeGreaterThan(steps);
+    expect(Math.max(...positions)).toBeLessThan(steps + 0.04);
   }
 });
 
