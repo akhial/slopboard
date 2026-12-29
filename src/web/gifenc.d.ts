@@ -1,6 +1,7 @@
 declare module "gifenc" {
   type Palette = number[][];
   export function quantize(data: Uint8ClampedArray, colors: number): Palette;
+  export function nearestColorIndex(palette: Palette, pixel: number[]): number;
   export function applyPalette(data: Uint8ClampedArray, palette: Palette): Uint8Array;
   export function GIFEncoder(): {
     writeFrame(

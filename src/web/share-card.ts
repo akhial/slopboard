@@ -1,4 +1,5 @@
 import { compact, dayLabel, full, monthLabel } from "./format.ts";
+import { ease, frameMs, motionMs, rollingNumber } from "./share-motion.ts";
 import { type Card, cards, shareDescription, type ShareStats, tokenPercent } from "./share-stats.ts";
 
 export type CardTheme = "light" | "dark";
@@ -44,6 +45,7 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
   ctx.fillStyle = c.bg;
   ctx.fillRect(0, 0, CARD_SIZE, CARD_SIZE);
 
+  const counters: ((ms: number) => void)[] = [];
   function text(
     value: string,
     x: number,
@@ -55,18 +57,31 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
       align = "left",
       max = width,
       spacing = 0,
-    }: { weight?: number; color?: string; align?: CanvasTextAlign; max?: number; spacing?: number } = {},
+      rollAt,
+    }: {
+      weight?: number;
+      color?: string;
+      align?: CanvasTextAlign;
+      max?: number;
+      spacing?: number;
+      rollAt?: number;
+    } = {},
   ) {
     ctx.fillStyle = color;
     ctx.font = `${weight} ${size}px "Inter Tight Variable", sans-serif`;
-    ctx.letterSpacing = `${size * spacing}px`;
+    const tracking = `${size * spacing}px`;
+    ctx.letterSpacing = tracking;
     ctx.textAlign = align;
     const measured = ctx.measureText(value).width;
     const ratio = Math.min(1, max / measured);
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(ratio, ratio);
-    ctx.fillText(value, 0, 0);
+    if (scale === 1 && rollAt !== undefined && /\d/.test(value)) {
+      counters.push(rollingNumber(ctx, value, size, tracking, rollAt));
+    } else {
+      ctx.fillText(value, 0, 0);
+    }
     ctx.restore();
     return measured * ratio;
   }
@@ -79,19 +94,19 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
   text(stats.period, right, 102, 34, { ...label, align: "right", max: 545 });
   if (stats.filter) text(stats.filter, right, 146, 29, { ...label, align: "right", max: 550 });
 
-  function metric(x: number, y: number, title: string, value: string, max = 428) {
+  function metric(x: number, y: number, title: string, value: string, rollAt: number, max = 428) {
     text(title, x, y, 37, { ...label, max });
-    text(value, x - 2, y + 85, 78, { ...number, max });
+    text(value, x - 2, y + 85, 78, { ...number, max, rollAt });
   }
 
   function totals() {
-    const tokens = text(stats.tokens, left - 7, 320, 200, { ...number, max: 646 });
+    const tokens = text(stats.tokens, left - 7, 320, 200, { ...number, max: 646, rollAt: 0 });
     text("tokens", left + tokens + 20, 320, 86, number);
-    const price = text(stats.apiValue, left, 407, 61, { ...number, color: c.accent, max: 505 });
+    const price = text(stats.apiValue, left, 407, 61, { ...number, color: c.accent, max: 505, rollAt: 220 });
     text("API equivalent", left + price + 20, 407, 52, label);
 
     stats.highlights.forEach(({ label, value }, i) => {
-      metric(i % 2 ? 573 : left, i < 2 ? 726 : 910, label, value);
+      metric(i % 2 ? 573 : left, i < 2 ? 726 : 910, label, value, 510 + i * 110);
     });
 
     // Each point is the running token total at the end of a day (or interval).
@@ -105,9 +120,7 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
     fill.addColorStop(0, `${c.accent}50`);
     fill.addColorStop(1, c.bg);
     const heights = cumulative.map((n) => bottom - (n / max) * (bottom - top));
-    return (progress: number) => {
-      ctx.fillStyle = c.bg;
-      ctx.fillRect(left - 24, top - 17, width + 48, bottom - top + 42);
+    function trace(progress: number, dot: number) {
       const end = progress * (heights.length - 1);
       const index = Math.floor(end);
       const x = left + end * step;
@@ -125,17 +138,28 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(x, y, 14, 0, Math.PI * 2);
+      ctx.arc(x, y, 14 * dot, 0, Math.PI * 2);
       ctx.fillStyle = c.accent;
       ctx.fill();
+    }
+    return (ms: number) => {
+      const progress = ease((ms - 200) / 1190);
+      // Leave a faint track while the leading dot draws the line.
+      if (progress < 1) {
+        const fade = ease(ms / 260);
+        ctx.globalAlpha = (1 - fade * 0.86) * (1 - ease((progress - 0.92) / 0.08));
+        trace(1, 1 - fade);
+        ctx.globalAlpha = 1;
+      }
+      if (progress > 0) trace(progress, ease((ms - 200) / 100));
     };
   }
 
   function activity() {
-    const streak = text(full(stats.streak), left - 5, 310, 162, { ...number, max: 395 });
+    const streak = text(full(stats.streak), left - 5, 310, 162, { ...number, max: 395, rollAt: 0 });
     text(stats.streak === 1 ? "day" : "days", left + streak + 24, 310, 78, number);
     text("Current streak", left, 376, 42, label);
-    text(full(stats.activeDays), right, 310, 148, { ...number, align: "right", max: 305 });
+    text(full(stats.activeDays), right, 310, 148, { ...number, align: "right", max: 305, rollAt: 180 });
     text(stats.activeDays === 1 ? "Active day" : "Active days", right, 376, 42, { ...label, align: "right" });
 
     const start = left + 115;
@@ -160,15 +184,12 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
       text(date, mid, bottom + 47, 29, { ...label, align: "center" });
     }
 
-    metric(left, 916, "Daily average", stats.dailyAverage);
-    metric(573, 916, `Peak on ${dayLabel(chart.peakDay, false)}`, compact(chart.peak));
-    // Only restore the plot during animation, leaving all the type untouched.
-    const axis = scale === 1 ? ctx.getImageData(start, top - 1, right - start, bottom - top + 2) : null;
-    return (progress: number) => {
-      if (axis) ctx.putImageData(axis, start, top - 1);
+    metric(left, 916, "Daily average", stats.dailyAverage, 670);
+    metric(573, 916, `Peak on ${dayLabel(chart.peakDay, false)}`, compact(chart.peak), 870);
+    return (ms: number) => {
       chart.bars.forEach((value, i) => {
         if (!value) return;
-        const h = Math.max(4, ((bottom - top) * value) / chart.peak) * grow(progress, i / chart.bars.length);
+        const h = Math.max(4, ((bottom - top) * value) / chart.peak) * grow(ms, i / chart.bars.length);
         ctx.fillStyle = value === chart.peak ? c.accent : c.bar;
         ctx.beginPath();
         ctx.roundRect(start + pitch * (i + 0.5) - barWidth / 2, bottom - h, barWidth, h, [6, 6, 0, 0]);
@@ -183,6 +204,7 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
       ...label,
       align: "right",
       max: 280,
+      rollAt: 0,
     });
     const colors: string[] = [];
     const columns = 25;
@@ -202,18 +224,15 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
       ctx.roundRect(left, y - 30, 30, 30, 6);
       ctx.fill();
       text(row.name, left + 52, y, 40, { max: 670, weight: 510 });
-      text(tokenPercent(row.share), right, y, 40, { align: "right", weight: 610 });
+      text(tokenPercent(row.share), right, y, 40, { align: "right", weight: 610, rollAt: 200 + i * 110 });
     });
     if (!mix.rows.length) text("No model breakdown available", left, 535, 46, label);
-    return (progress: number) => {
-      if (!colors.length) return;
-      ctx.fillStyle = c.bg;
-      ctx.fillRect(left, gridTop, width, pitch * rows);
+    return (ms: number) => {
       colors.forEach((color, i) => {
         const col = Math.floor(i / rows);
         const row = i % rows;
         const side = pitch - 6;
-        const size = side * grow(progress, (col + row * 0.6) / (columns + rows * 0.6));
+        const size = side * grow(ms, (col + row * 0.6) / (columns + rows * 0.6));
         const offset = (side - size) / 2;
         ctx.fillStyle = color;
         ctx.beginPath();
@@ -223,14 +242,22 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
     };
   }
 
-  const frame = { totals, activity, models }[card]();
-  frame(1);
+  const plot = { totals, activity, models }[card]();
+  // Keep the labels and axes stationary while the digits and chart move.
+  const base = scale === 1 ? ctx.getImageData(0, 0, CARD_SIZE, CARD_SIZE) : null;
+  function frame(ms: number) {
+    if (base) ctx.putImageData(base, 0, 0);
+    for (const draw of counters) draw(ms);
+    plot(ms);
+  }
+  frame(motionMs);
   return { canvas, ctx, frame };
 }
 
-function grow(progress: number, offset: number) {
-  const t = Math.min(1, Math.max(0, (progress - offset * 0.56) / 0.44));
-  return 0.1 + 0.9 * t * t * (3 - 2 * t);
+function grow(ms: number, offset: number) {
+  const out = ease((ms - offset * 160) / 260);
+  const rise = ease((ms - 270 - offset * 830) / 450);
+  return 1 - 0.9 * out * (1 - rise);
 }
 
 function loadFonts(stats: ShareStats) {
@@ -271,7 +298,7 @@ export async function zipPngs(stats: ShareStats, getPng: ReturnType<typeof creat
 
 export async function renderGif(stats: ShareStats, choice: Card | "all", theme: CardTheme, signal: AbortSignal) {
   await loadFonts(stats);
-  const { GIFEncoder, applyPalette, quantize } = await import("gifenc");
+  const { GIFEncoder, applyPalette, quantize, nearestColorIndex } = await import("gifenc");
   const gif = GIFEncoder();
   const size = CARD_SIZE;
   for (const card of choice === "all" ? cards : [choice]) {
@@ -281,22 +308,41 @@ export async function renderGif(stats: ShareStats, choice: Card | "all", theme: 
     const poster = pixels();
     const palette = quantize(poster, 255);
     const table = [...palette, [0, 0, 0]];
-    const previous = applyPalette(poster, palette);
+    const cover = applyPalette(poster, palette);
+    // gifenc normally rebuilds its color lookup for every full frame. Reuse the
+    // poster's color matches so stationary antialiased edges never shimmer.
+    const colors = new Map<number, number>();
+    let previous = new Uint32Array(poster.buffer);
+    for (let i = 0; i < previous.length; i++) colors.set(previous[i]!, cover[i]!);
+    const delta = new Uint8Array(previous.length);
     // The first full frame doubles as a poster. Later slides have their own local color table.
-    gif.writeFrame(previous, size, size, { palette: table, delay: 350, dispose: 1 });
-    for (let i = -9; i <= 30; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      signal.throwIfAborted();
-      frame(i < 0 ? -i / 10 : i / 30);
-      // Leave the previous frame in place and only encode pixels that changed.
-      const next = applyPalette(pixels(), palette);
-      for (let j = 0; j < next.length; j++) {
-        if (next[j] === previous[j]) next[j] = palette.length;
-        else previous[j] = next[j]!;
+    gif.writeFrame(cover, size, size, { palette: table, delay: 220, dispose: 1 });
+    let lastYield = performance.now();
+    for (let ms = frameMs; ms <= motionMs; ms += frameMs) {
+      if (performance.now() - lastYield >= 16) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        lastYield = performance.now();
       }
-      gif.writeFrame(next, size, size, {
+      signal.throwIfAborted();
+      frame(ms);
+      const data = pixels();
+      const next = new Uint32Array(data.buffer);
+      delta.fill(palette.length);
+      for (let i = 0; i < next.length; i++) {
+        const color = next[i]!;
+        if (color === previous[i]) continue;
+        let index = colors.get(color);
+        if (index === undefined) {
+          const j = i * 4;
+          index = nearestColorIndex(palette, [data[j]!, data[j + 1]!, data[j + 2]!]);
+          colors.set(color, index);
+        }
+        delta[i] = index;
+      }
+      previous = next;
+      gif.writeFrame(delta, size, size, {
         palette: choice === "all" && card !== cards[0] ? table : undefined,
-        delay: i === 30 ? 3000 : 40,
+        delay: ms === motionMs ? 2400 : frameMs,
         transparent: true,
         transparentIndex: palette.length,
         dispose: 1,
