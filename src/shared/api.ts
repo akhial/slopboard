@@ -767,6 +767,16 @@ export function canUncancel(provider: string): boolean {
   return provider.trim().toLowerCase() !== "antigravity";
 }
 
+/**
+ * Whether a provider starts a fresh 7-day weekly quota reset cadence from the
+ * moment you resubscribe (first prompt) rather than preserving a fixed
+ * account-level weekly reset phase across lapses. Antigravity (Google One)
+ * resets on resubscribe; Claude keeps a fixed weekly reset phase.
+ */
+export function resetsOnResubscribe(provider: string): boolean {
+  return provider.trim().toLowerCase() === "antigravity";
+}
+
 export interface AdminTargetRange {
   min: number;
   max: number;

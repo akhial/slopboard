@@ -17,6 +17,7 @@ import {
   type BurnSprintAlert,
   canUncancel as providerCanUncancel,
   recommendedSlotsForTarget,
+  resetsOnResubscribe as providerResetsOnResubscribe,
   type SubscriptionReminder,
 } from "../shared/api.ts";
 import { type Db, num, numOrNull } from "./db.ts";
@@ -543,12 +544,22 @@ function evaluateMarginal(c0: CycleEval, extraCycles: readonly CycleEval[], mont
  */
 export function findBestResubscribeWindow(
   availableFromMs: number,
-  resetAnchorMs: number,
+  resetAnchorMs: number | null,
   monthlyCostUsd: number,
   drainCurve: DrainCurve,
   searchDays = 40,
-  opts: { allowTwoMonthBridge?: boolean; fiveHourSharePct?: number | null } = {},
+  opts: {
+    allowTwoMonthBridge?: boolean;
+    fiveHourSharePct?: number | null;
+    /** Provider starts a fresh 7-day cadence on resubscribe (e.g. Antigravity) rather than keeping a fixed phase. */
+    resetsOnResubscribe?: boolean;
+    /** Active weekly reset phases (hours from Monday 00:00Z) to stagger against when phase is floating. */
+    preferredStaggerAgainst?: readonly number[];
+  } = {},
 ): ResubscribeWindow | null {
+  const floating = opts.resetsOnResubscribe === true;
+  if (!floating && resetAnchorMs === null) return null;
+
   const floorDayMs = Date.UTC(
     new Date(availableFromMs).getUTCFullYear(),
     new Date(availableFromMs).getUTCMonth(),
@@ -579,7 +590,8 @@ export function findBestResubscribeWindow(
       endMs = addOneBillingMonthUtc(endMs, anchorDay);
     }
     const days = Math.round((endMs - dayStart) / DAY_MS);
-    const resets = resetsInRange(resetScanStartMs, endMs, resetAnchorMs);
+    const effectiveAnchorMs = floating ? dayStart : resetAnchorMs!;
+    const resets = resetsInRange(resetScanStartMs, endMs, effectiveAnchorMs);
     if (resets.length === 0) return;
     const lastReset = resets[resets.length - 1]!;
     const runwayMs = endMs - lastReset;
@@ -591,7 +603,9 @@ export function findBestResubscribeWindow(
     const effectiveResets = resets.length - 1 + burnable;
     const totalCost = months * monthlyCostUsd;
     const costPerReset = effectiveResets > 0 ? totalCost / effectiveResets : Infinity;
-    const missed = resetsInRange(availableFromMs, resetScanStartMs, resetAnchorMs).length;
+    const missed = floating
+      ? Math.max(0, Math.floor((startMs - availableFromMs) / WEEK_MS))
+      : resetsInRange(availableFromMs, resetScanStartMs, effectiveAnchorMs).length;
     candidates.push({
       startDate: isoDateUtc(dayStart),
       startMs,
@@ -617,21 +631,25 @@ export function findBestResubscribeWindow(
     const dayStart = floorDayMs + d * DAY_MS;
     const dayEnd = dayStart + DAY_MS;
     // A "full-day" candidate must still capture all resets even if the user resubscribes
-    // late in that UTC day (so its resets must fall at or after `dayEnd`).
+    // late in that UTC day (for fixed-phase providers, resets must fall at or after `dayEnd`;
+    // for reset-on-resubscribe providers, the 7-day cadence starts from `dayStart`).
     if (dayEnd > availableFromMs) {
       const startMs = Math.max(dayStart, availableFromMs);
+      const scanStart = floating ? dayStart : dayEnd;
       for (const months of monthOptions) {
-        pushCandidate(dayStart, startMs, dayEnd, months, true, null);
+        pushCandidate(dayStart, startMs, scanStart, months, true, null);
       }
     }
 
-    // Check if a weekly reset happens on this UTC day after availableFromMs (same-day pre-reset window).
-    const dayResets = resetsInRange(Math.max(dayStart, availableFromMs + MINUTE_MS), dayEnd, resetAnchorMs);
-    for (const r of dayResets) {
-      const preResetStart = Math.max(availableFromMs, dayStart, r - 2 * HOUR_MS);
-      if (preResetStart < r) {
-        for (const months of monthOptions) {
-          pushCandidate(dayStart, preResetStart, preResetStart, months, false, `before ${formatResetPhase(r)}`);
+    if (!floating) {
+      // Check if a weekly reset happens on this UTC day after availableFromMs (same-day pre-reset window).
+      const dayResets = resetsInRange(Math.max(dayStart, availableFromMs + MINUTE_MS), dayEnd, resetAnchorMs!);
+      for (const r of dayResets) {
+        const preResetStart = Math.max(availableFromMs, dayStart, r - 2 * HOUR_MS);
+        if (preResetStart < r) {
+          for (const months of monthOptions) {
+            pushCandidate(dayStart, preResetStart, preResetStart, months, false, `before ${formatResetPhase(r)}`);
+          }
         }
       }
     }
@@ -650,8 +668,24 @@ export function findBestResubscribeWindow(
     if (fullDayBest.length > 0) {
       fullDayBest.sort((a, b) => a.startMs - b.startMs || b.lastResetRunwayHours - a.lastResetRunwayHours);
       const earliestStart = fullDayBest[0]!.startMs;
+      const staggerPhases = opts.preferredStaggerAgainst;
+      if (floating && staggerPhases && staggerPhases.length > 0) {
+        const withinWeek = fullDayBest.filter((c) => c.startMs - earliestStart <= 6 * DAY_MS);
+        withinWeek.sort(
+          (a, b) =>
+            marginalGapReduction(staggerPhases, resetPhaseHoursFromMonday(b.resets[0]!)) -
+              marginalGapReduction(staggerPhases, resetPhaseHoursFromMonday(a.resets[0]!)) ||
+            b.passiveUsable - a.passiveUsable ||
+            b.lastResetRunwayHours - a.lastResetRunwayHours ||
+            a.startMs - b.startMs,
+        );
+        return stripCandidate(withinWeek[0]!);
+      }
       const within1d = fullDayBest.filter((c) => c.startMs - earliestStart <= DAY_MS);
-      within1d.sort((a, b) => b.passiveUsable - a.passiveUsable || b.lastResetRunwayHours - a.lastResetRunwayHours);
+      within1d.sort(
+        (a, b) =>
+          b.passiveUsable - a.passiveUsable || b.lastResetRunwayHours - a.lastResetRunwayHours || a.startMs - b.startMs,
+      );
       return stripCandidate(within1d[0]!);
     }
     bestMissed.sort(
@@ -822,6 +856,9 @@ export function planProviderSubscriptions(
   // Google One (Antigravity) does not allow undoing a pending cancellation: once
   // cancelled, the slot runs to cycle end and re-enters the rotation pool.
   const canUncancel = !opts.billingForecast && providerCanUncancel(provider);
+  // Antigravity starts a fresh 7-day weekly reset clock when you resubscribe & prompt,
+  // rather than preserving the pre-lapse weekly reset weekday.
+  const floatingReset = providerResetsOnResubscribe(provider);
 
   const defaultMin = Math.max(
     1,
@@ -852,27 +889,10 @@ export function planProviderSubscriptions(
 
   const recs: WorkingRec[] = sortedInputs.map((acc, idx) => {
     const state = states[idx]!;
-    if (acc.resetAnchorMs === null) {
-      return {
-        input: acc,
-        state,
-        c0: null,
-        c1: null,
-        c2: null,
-        m1: null,
-        m2: null,
-        nextResub: null,
-        action: state === "lapsed" ? "stay-lapsed" : state === "cancelling" ? "keep-cancelled" : "keep",
-        reason: "no seven_day reset history yet",
-        cutoffNote: null,
-        plannedEndMs: state === "lapsed" ? acc.endsAtMs : acc.endsAtMs,
-        plannedFutureExitMs: null,
-      };
-    }
-
-    if (state === "lapsed") {
+    if (state === "lapsed" && (acc.resetAnchorMs !== null || floatingReset)) {
       const nextResub = findBestResubscribeWindow(nowMs, acc.resetAnchorMs, acc.monthlyCostUsd, drainCurve, undefined, {
         fiveHourSharePct: acc.fiveHourSharePct,
+        resetsOnResubscribe: floatingReset,
       });
       return {
         input: acc,
@@ -889,6 +909,24 @@ export function planProviderSubscriptions(
           : "lapsed",
         cutoffNote: null,
         plannedEndMs: acc.endsAtMs ?? nowMs,
+        plannedFutureExitMs: null,
+      };
+    }
+
+    if (acc.resetAnchorMs === null) {
+      return {
+        input: acc,
+        state,
+        c0: null,
+        c1: null,
+        c2: null,
+        m1: null,
+        m2: null,
+        nextResub: null,
+        action: state === "lapsed" ? "stay-lapsed" : state === "cancelling" ? "keep-cancelled" : "keep",
+        reason: "no seven_day reset history yet",
+        cutoffNote: null,
+        plannedEndMs: state === "lapsed" ? acc.endsAtMs : acc.endsAtMs,
         plannedFutureExitMs: null,
       };
     }
@@ -932,6 +970,7 @@ export function planProviderSubscriptions(
       undefined,
       {
         fiveHourSharePct: acc.fiveHourSharePct,
+        resetsOnResubscribe: floatingReset,
       },
     );
 
@@ -1078,17 +1117,16 @@ export function planProviderSubscriptions(
       .sort((a, b) => {
         const cDiff = a.nextResub!.costPerReset - b.nextResub!.costPerReset;
         if (Math.abs(cDiff) > 0.75) return cDiff;
-        return (
-          marginalGapReduction(activePhases, resetPhaseHoursFromMonday(b.input.resetAnchorMs)) -
-          marginalGapReduction(activePhases, resetPhaseHoursFromMonday(a.input.resetAnchorMs))
-        );
+        const aPhase = resetPhaseHoursFromMonday(floatingReset ? a.nextResub!.resets[0]! : a.input.resetAnchorMs);
+        const bPhase = resetPhaseHoursFromMonday(floatingReset ? b.nextResub!.resets[0]! : b.input.resetAnchorMs);
+        return marginalGapReduction(activePhases, bPhase) - marginalGapReduction(activePhases, aPhase);
       });
 
     for (const pick of lapsedReady.slice(0, needed)) {
       pick.action = "resubscribe";
       const w = pick.nextResub!;
       pick.reason = `resubscribe ${w.startDate}${w.beforeResetLabel ? ` (${w.beforeResetLabel})` : ""} + cancel for ${w.endDate} (${w.resetCount} resets, $${w.costPerReset.toFixed(2)})`;
-      const ph = resetPhaseHoursFromMonday(pick.input.resetAnchorMs);
+      const ph = resetPhaseHoursFromMonday(floatingReset ? w.resets[0]! : pick.input.resetAnchorMs);
       if (ph !== null) activePhases.push(ph);
     }
   }
@@ -1099,6 +1137,8 @@ export function planProviderSubscriptions(
     active: boolean;
     /** Billing day while active. */
     billingDay: number;
+    /** Active weekly reset anchor (updated on resubscribe for floating-reset providers). */
+    resetAnchorMs: number | null;
     /** Scheduled expiry ms if currently set to cancel at cycle end; null if ongoing. */
     endsAtMs: number | null;
     /** Current cycle startMs while active. */
@@ -1115,6 +1155,7 @@ export function planProviderSubscriptions(
         rec,
         active: false,
         billingDay: rec.input.billingDay,
+        resetAnchorMs: floatingReset ? null : rec.input.resetAnchorMs,
         endsAtMs: null,
         cycleStartMs: null,
         availableFromMs: nowMs,
@@ -1126,6 +1167,7 @@ export function planProviderSubscriptions(
       rec,
       active: true,
       billingDay: rec.input.billingDay,
+      resetAnchorMs: rec.input.resetAnchorMs,
       endsAtMs: rec.plannedEndMs,
       cycleStartMs: c0.startMs,
       availableFromMs: rec.plannedEndMs ?? nowMs,
@@ -1374,6 +1416,7 @@ export function planProviderSubscriptions(
         s.availableFromMs = s.endsAtMs;
         s.cycleStartMs = null;
         s.endsAtMs = null;
+        if (floatingReset) s.resetAnchorMs = null;
         schedule.push({
           date: isoDateUtc(dayMs),
           tsMs: dayMs,
@@ -1396,13 +1439,13 @@ export function planProviderSubscriptions(
       const curCycle = billingCycleFor(dayMs, s.billingDay);
       if (s.cycleStartMs !== null && curCycle.startMs > s.cycleStartMs) {
         charges.push({ source: s.rec.input.source, date: curCycle.key, kind: "renewal" });
-        if (s.rec.input.resetAnchorMs === null) {
+        if (s.resetAnchorMs === null) {
           s.cycleStartMs = curCycle.startMs;
           continue;
         }
         // Previous ongoing cycle finished without expiring (full resets used across boundary).
         const prevCycle = billingCycleFor(s.cycleStartMs, s.billingDay);
-        const prevResets = resetsInRange(prevCycle.startMs, prevCycle.endMs, s.rec.input.resetAnchorMs).length;
+        const prevResets = resetsInRange(prevCycle.startMs, prevCycle.endMs, s.resetAnchorMs).length;
         plannedTotalCost += s.rec.input.monthlyCostUsd;
         plannedTotalUsableResets += prevResets;
         plannedCyclesCount += 1;
@@ -1411,7 +1454,7 @@ export function planProviderSubscriptions(
         s.cycleStartMs = curCycle.startMs;
         const cNow = evaluateCycle(
           curCycle,
-          s.rec.input.resetAnchorMs,
+          s.resetAnchorMs,
           s.rec.input.monthlyCostUsd,
           drainCurve,
           s.rec.input.upgradeTimeOfDayMs,
@@ -1419,7 +1462,7 @@ export function planProviderSubscriptions(
         );
         const cNext = evaluateCycle(
           nextCycleOf(curCycle, s.billingDay),
-          s.rec.input.resetAnchorMs,
+          s.resetAnchorMs,
           s.rec.input.monthlyCostUsd,
           drainCurve,
           s.rec.input.upgradeTimeOfDayMs,
@@ -1472,12 +1515,12 @@ export function planProviderSubscriptions(
 
       const activePhases = slots
         .filter((s) => s.active)
-        .map((s) => resetPhaseHoursFromMonday(s.rec.input.resetAnchorMs))
+        .map((s) => resetPhaseHoursFromMonday(s.resetAnchorMs))
         .filter((h): h is number => h !== null);
 
       const eligible: { slot: SimSlot; win: ResubscribeWindow; score: number }[] = [];
       for (const s of slots) {
-        if (s.active || s.rec.input.resetAnchorMs === null) continue;
+        if (s.active || (!floatingReset && s.resetAnchorMs === null)) continue;
         if (s.availableFromMs > dayMs + DAY_MS) continue;
         // Evaluate starting specifically on `dayMs` (or `nowMs` if dayMs is today).
         const startCheck = Math.max(dayMs, s.availableFromMs, nowMs);
@@ -1491,13 +1534,16 @@ export function planProviderSubscriptions(
         const lookaheadDays = coverToday ? 0 : curActive < targetMin ? 6 : 14;
         const win = findBestResubscribeWindow(
           startCheck,
-          s.rec.input.resetAnchorMs,
+          s.resetAnchorMs,
           s.rec.input.monthlyCostUsd,
           drainCurve,
           lookaheadDays,
           {
             allowTwoMonthBridge: true,
             fiveHourSharePct: s.rec.input.fiveHourSharePct,
+            resetsOnResubscribe: floatingReset,
+            preferredStaggerAgainst:
+              floatingReset && curActive >= targetMin && activePhases.length > 0 ? activePhases : undefined,
           },
         );
         if (!win) continue;
@@ -1513,7 +1559,8 @@ export function planProviderSubscriptions(
         // Below targetMin: allow a 2-month 9-reset ($44.44) Feb bridge, but avoid $50 4-reset traps unless severely short.
         if (!coverToday && !isCleanFive && !isGoodBridge && curActive >= targetMin - 1) continue;
 
-        const gapBonus = marginalGapReduction(activePhases, resetPhaseHoursFromMonday(s.rec.input.resetAnchorMs));
+        const candidateAnchorMs = floatingReset ? win.resets[0]! : s.resetAnchorMs;
+        const gapBonus = marginalGapReduction(activePhases, resetPhaseHoursFromMonday(candidateAnchorMs));
         const score = (100 - win.costPerReset) * 10 + gapBonus;
         eligible.push({ slot: s, win, score });
       }
@@ -1529,6 +1576,7 @@ export function planProviderSubscriptions(
       s.cycleStartMs = Date.UTC(new Date(w.startMs).getUTCFullYear(), new Date(w.startMs).getUTCMonth(), s.billingDay);
       s.endsAtMs = w.endMs;
       s.cancelEmittedForEndMs = w.endMs;
+      if (floatingReset) s.resetAnchorMs = w.resets[0]!;
 
       charges.push({ source: s.rec.input.source, date: w.startDate, kind: "resubscribe" });
       if (w.months === 2) {
@@ -1563,7 +1611,14 @@ export function planProviderSubscriptions(
         activeAfter: countActive(),
         note: cancelInstr,
       });
-      maybeAddExpirySprint(s.rec.input, w.startMs, w.endMs, false);
+      maybeAddExpirySprint(
+        s.resetAnchorMs !== s.rec.input.resetAnchorMs
+          ? { ...s.rec.input, resetAnchorMs: s.resetAnchorMs }
+          : s.rec.input,
+        w.startMs,
+        w.endMs,
+        false,
+      );
       return true;
     };
 
@@ -1581,12 +1636,8 @@ export function planProviderSubscriptions(
   );
   const endActiveSlots = slots.filter((s) => s.active);
   const staggerTarget = computeStagger(
-    endActiveSlots
-      .map((s) => resetPhaseHoursFromMonday(s.rec.input.resetAnchorMs))
-      .filter((h): h is number => h !== null),
-    endActiveSlots
-      .filter((s) => s.rec.input.resetAnchorMs !== null)
-      .map((s) => formatResetPhase(s.rec.input.resetAnchorMs)),
+    endActiveSlots.map((s) => resetPhaseHoursFromMonday(s.resetAnchorMs)).filter((h): h is number => h !== null),
+    endActiveSlots.filter((s) => s.resetAnchorMs !== null).map((s) => formatResetPhase(s.resetAnchorMs)),
   );
 
   // Warnings: real-anchor cutoffs, demand vs target mismatch, February 28-day warning.
@@ -1644,8 +1695,8 @@ export function planProviderSubscriptions(
     billingDayInferred: r.input.billingDayInferred,
     upgradeTimeOfDayMs: r.input.upgradeTimeOfDayMs,
     state: r.state,
-    resetLabel: formatResetPhase(r.input.resetAnchorMs),
-    resetPhaseHours: resetPhaseHoursFromMonday(r.input.resetAnchorMs),
+    resetLabel: floatingReset && r.state === "lapsed" ? "on resub" : formatResetPhase(r.input.resetAnchorMs),
+    resetPhaseHours: floatingReset && r.state === "lapsed" ? null : resetPhaseHoursFromMonday(r.input.resetAnchorMs),
     endsDate: r.input.endsAtMs !== null ? isoDateUtc(r.input.endsAtMs) : null,
     currentCycle: r.c0,
     nextCycle: r.c1,

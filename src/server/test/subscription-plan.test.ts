@@ -851,6 +851,168 @@ describe("resubscribe cost consistency", () => {
   });
 });
 
+describe("Antigravity reset-on-resubscribe", () => {
+  const curve = steadyBurnCurve(1.0);
+
+  test("starts a 5-reset cycle immediately on any 30/31-day month without needing historical reset_at", () => {
+    const decWin = findBestResubscribeWindow(Date.parse("2026-12-29T12:00:00Z"), null, 200, curve, 40, {
+      resetsOnResubscribe: true,
+    })!;
+    expect(decWin.startDate).toBe("2026-12-29");
+    expect(decWin.endDate).toBe("2027-01-29");
+    expect(decWin.resetCount).toBe(5);
+    expect(decWin.lastResetRunwayHours).toBe(72);
+    expect(decWin.costPerReset).toBeCloseTo(40.0, 2);
+    expect(decWin.beforeResetLabel).toBeNull();
+
+    const aprWin = findBestResubscribeWindow(Date.parse("2027-04-10T12:00:00Z"), null, 200, curve, 40, {
+      resetsOnResubscribe: true,
+    })!;
+    expect(aprWin.startDate).toBe("2027-04-10");
+    expect(aprWin.endDate).toBe("2027-05-10");
+    expect(aprWin.resetCount).toBe(5);
+    expect(aprWin.lastResetRunwayHours).toBe(48);
+    expect(aprWin.costPerReset).toBeCloseTo(40.0, 2);
+  });
+
+  test("still avoids 28-day February trap when reset starts on resubscribe", () => {
+    const marWin = findBestResubscribeWindow(Date.parse("2027-02-05T12:00:00Z"), null, 200, curve, 40, {
+      resetsOnResubscribe: true,
+    })!;
+    expect(marWin.startDate).toBe("2027-03-01");
+    expect(marWin.endDate).toBe("2027-04-01");
+    expect(marWin.resetCount).toBe(5);
+    expect(marWin.costPerReset).toBeCloseTo(40.0, 2);
+
+    // Within a short lookahead inside Feb, falls back to a 2-month 9-reset bridge ($44.44/reset) over $50 4-reset.
+    const bridgeWin = findBestResubscribeWindow(Date.parse("2027-02-05T12:00:00Z"), null, 200, curve, 6, {
+      resetsOnResubscribe: true,
+      allowTwoMonthBridge: true,
+    })!;
+    expect(bridgeWin.months).toBe(2);
+    expect(bridgeWin.startDate).toBe("2027-02-05");
+    expect(bridgeWin.endDate).toBe("2027-04-05");
+    expect(bridgeWin.resetCount).toBe(9);
+    expect(bridgeWin.costPerReset).toBeCloseTo(400 / 9, 2);
+  });
+
+  test("resubscribes lapsed Antigravity immediately below targetMin regardless of stale or missing resetAnchorMs", () => {
+    const now = Date.parse("2026-12-29T12:00:00Z"); // Tuesday
+    const accounts: PlanAccountInput[] = [
+      {
+        provider: "antigravity",
+        source: "active@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 10,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2026-12-29T12:00:00Z"),
+        latestUsedPct: 40,
+        latestSampleMs: now,
+      },
+      {
+        provider: "antigravity",
+        source: "lapsed-stale@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 15,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-01T00:00:00Z"),
+        endsAtMs: Date.parse("2026-12-15T00:00:00Z"),
+        // Stale Monday reset would have forced waiting 6 days until Jan 4 under fixed-phase logic.
+        resetAnchorMs: Date.parse("2026-12-14T15:00:00Z"),
+        latestUsedPct: 0,
+        latestSampleMs: Date.parse("2026-12-14T00:00:00Z"),
+      },
+      {
+        provider: "antigravity",
+        source: "lapsed-fresh@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 1,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-01T00:00:00Z"),
+        endsAtMs: Date.parse("2026-12-10T00:00:00Z"),
+        resetAnchorMs: null,
+        latestUsedPct: null,
+        latestSampleMs: null,
+      },
+    ];
+
+    const plan = planProviderSubscriptions("antigravity", accounts, curve, {
+      nowMs: now,
+      target: { min: 2, max: 3 },
+      horizonDays: 45,
+    });
+    const stale = plan.accounts.find((a) => a.source === "lapsed-stale@example.com")!;
+    const fresh = plan.accounts.find((a) => a.source === "lapsed-fresh@example.com")!;
+    expect(stale.resetLabel).toBe("on resub");
+    expect(fresh.resetLabel).toBe("on resub");
+    expect(stale.nextResubscribe?.startDate).toBe("2026-12-29");
+    expect(fresh.nextResubscribe?.startDate).toBe("2026-12-29");
+    // Immediate resubscribe today to restore targetMin = 2 without starving the pool.
+    expect(plan.accounts.some((a) => a.action === "resubscribe")).toBe(true);
+    const firstResub = plan.schedule.find((s) => s.kind === "resubscribe")!;
+    expect(firstResub.date).toBe("2026-12-29");
+    expect(firstResub.resetCount).toBe(5);
+    expect(firstResub.runwayHours).toBe(72);
+  });
+
+  test("picks optimal stagger weekday when filling Antigravity above targetMin and updates target stagger", () => {
+    const now = Date.parse("2026-12-29T12:00:00Z"); // Tuesday
+    const accounts: PlanAccountInput[] = [
+      {
+        provider: "antigravity",
+        source: "active-tue@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 10,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        // Active slot resets Tuesday 12:00Z (36h from Mon 00:00Z).
+        resetAnchorMs: Date.parse("2026-12-29T12:00:00Z"),
+        latestUsedPct: 30,
+        latestSampleMs: now,
+      },
+      {
+        provider: "antigravity",
+        source: "lapsed-old-tue@example.com",
+        plan: "ultra",
+        monthlyCostUsd: 200,
+        billingDay: 22,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: Date.parse("2026-12-10T00:00:00Z"),
+        endsAtMs: Date.parse("2026-12-22T00:00:00Z"),
+        // Stale Tuesday anchor; without floating reset this would stack another Tuesday reset (168h gap).
+        resetAnchorMs: Date.parse("2026-12-22T12:00:00Z"),
+        latestUsedPct: 0,
+        latestSampleMs: Date.parse("2026-12-21T00:00:00Z"),
+      },
+    ];
+
+    const plan = planProviderSubscriptions("antigravity", accounts, curve, {
+      nowMs: now,
+      target: { min: 1, max: 2 },
+      horizonDays: 30,
+    });
+    const resub = plan.schedule.find((s) => s.source === "lapsed-old-tue@example.com" && s.kind === "resubscribe")!;
+    expect(resub).toBeDefined();
+    // Opposite side of the 168h week from Tue 12:00Z (36h) is Sat 00:00Z (120h -> 84h gap!).
+    expect(resub.date).toBe("2027-01-02");
+    expect(resub.resetCount).toBe(5);
+    expect(resub.runwayHours).toBe(72);
+    expect(plan.staggerTarget.maxGapHours).toBeLessThanOrEqual(84);
+  });
+});
+
 describe("computeStagger", () => {
   test("computes circular max gap across 168h week", () => {
     // Mon 05Z (5), Wed 01Z (49), Thu 12Z (84), Sat 18Z (138) => gaps: 44, 35, 54, 35
