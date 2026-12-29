@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SpeedUsage } from "../shared/api.ts";
+import { unzipSync, strFromU8 } from "fflate";
+import { zipPngs } from "./share-card.ts";
 import { mockPersonDetail } from "./mock.ts";
 import { ShareStatsButton } from "./share-dialog.tsx";
 import { shareDescription, shareStats } from "./share-stats.ts";
@@ -15,7 +17,7 @@ test("only list prices reach the card and alt text, independent of cost mode and
   for (const row of detail.models) row.listCostUsd = 1;
   const stats = shareStats(detail)!;
   expect(stats.apiValue).toBe("$12,346");
-  expect(shareDescription(stats)).toContain("$12,346 API equivalent");
+  expect(shareDescription(stats, "totals")).toContain("$12,346 API equivalent");
 
   detail.costMode = "list";
   detail.summary.costUsd = 364.12;
@@ -92,6 +94,7 @@ test("the date range, peak and streak follow the filtered profile, preserving in
   detail.daily = [day("2026-10-01", 7), day("2026-10-02", 0), day("2026-10-03", 13)];
   const stats = shareStats(detail)!;
   expect(stats.chart.bars).toEqual([7, 0, 13]);
+  expect(stats.chart.cumulative).toEqual([0, 7, 7, 20]);
   expect(stats.chart.peakDay).toBe("2026-10-03");
   expect(stats.streak).toBe(40);
   expect(stats.filter).toBe("Codex");
@@ -104,4 +107,70 @@ test("the date range, peak and streak follow the filtered profile, preserving in
   expect(all.chart.bars.length).toBeLessThanOrEqual(90);
   expect(all.chart.bars.at(-1)).toBe(13);
   expect(all.chart.peak).toBe(13);
+});
+
+test("each image gets its own alt text and the combined GIF describes all three once", () => {
+  const stats = shareStats(report())!;
+  const totals = shareDescription(stats, "totals");
+  const activity = shareDescription(stats, "activity");
+  const models = shareDescription(stats, "models");
+  expect(totals).toContain(`${stats.tokens} tokens`);
+  expect(totals).not.toMatch(/peak|streak|model ·/i);
+  expect(activity).toContain(`${stats.streak}-day current streak`);
+  expect(activity).toContain(`${stats.dailyAverage} on average`);
+  expect(activity).not.toMatch(/equivalent|requests|share by model/i);
+  expect(models).toContain(stats.mix.rows[0]!.name);
+  expect(models).not.toMatch(/equivalent|requests|streak/i);
+  const combined = shareDescription(stats, "all");
+  expect(combined.split(stats.period)).toHaveLength(2);
+  for (const alt of [totals, activity, models]) {
+    expect(combined).toContain(alt.split("\n").slice(1).join("\n"));
+    expect(alt).toStartWith(`${stats.name} · ${stats.period}`);
+  }
+});
+
+test("a long history sums every day for totals but charts the peak in each activity interval", () => {
+  const detail = report();
+  detail.summary.daysInPeriod = 92;
+  detail.summary.activeDays = 3;
+  detail.summary.tokens.total = 9200;
+  detail.daily = [4000, 4200, 1000].map((total, i) => ({
+    ...detail.daily[0]!,
+    day: ["2026-10-01", "2026-10-02", "2026-12-31"][i]!,
+    tokens: { ...detail.daily[0]!.tokens, total },
+  }));
+  const stats = shareStats(detail)!;
+  expect(stats.dailyAverage).toBe("100");
+  expect(stats.chart.step).toBe(2);
+  expect(stats.chart.bars.slice(0, 2)).toEqual([4200, 0]);
+  expect(stats.chart.cumulative.slice(0, 3)).toEqual([0, 8200, 8200]);
+  expect(stats.chart.cumulative.at(-1)).toBe(9200);
+});
+
+test("the ZIP pairs each preview with the correct alt text and cancels between images", async () => {
+  const stats = shareStats(report())!;
+  const controller = new AbortController();
+  const getPng = async (name: string) => new Blob([name]);
+  const file = await zipPngs(stats, getPng, controller.signal);
+  expect(file.type).toBe("application/zip");
+  const files = unzipSync(new Uint8Array(await file.arrayBuffer()));
+  expect(Object.keys(files)).toHaveLength(6);
+  for (const [i, name] of (["totals", "activity", "models"] as const).entries()) {
+    const base = `${i + 1}-${name}`;
+    expect(strFromU8(files[`${base}.png`]!)).toBe(name);
+    expect(strFromU8(files[`${base}-alt.txt`]!)).toBe(shareDescription(stats, name));
+  }
+  let count = 0;
+  await expect(
+    zipPngs(
+      stats,
+      async (card) => {
+        count++;
+        controller.abort();
+        return getPng(card);
+      },
+      controller.signal,
+    ),
+  ).rejects.toThrow();
+  expect(count).toBe(1);
 });

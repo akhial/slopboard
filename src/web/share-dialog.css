@@ -141,8 +141,8 @@
   border-radius: var(--r-m);
 }
 .share-actions .share-save {
-  color: var(--ink);
-  background: var(--gold);
+  color: var(--card);
+  background: var(--fg);
   font-weight: 740;
 }
 .share-save:hover {
@@ -152,12 +152,30 @@
 .share-save:disabled {
   opacity: 0.5;
 }
-.share-actions button:last-child {
+.share-secondary button {
   color: var(--muted);
   font-size: 0.86rem;
 }
-.share-actions button:last-child:hover {
+.share-secondary button:hover {
   color: var(--fg);
+}
+.share-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 640;
+}
+.share-secondary a:hover {
+  color: var(--fg);
+}
+.share-picker {
+  grid-column: 1 / -1;
+}
+.share-picker .pf-switch button {
+  padding-inline: 0.16rem;
 }
 @media (max-width: 51rem), (max-height: 35rem) {
   .share-dialog {
@@ -186,13 +204,19 @@
     margin: 0.7rem 0 1rem;
     align-self: start;
   }
+  .share-picker h3 {
+    display: none;
+  }
   .share-actions {
-    grid-template-columns: 1.15fr 1fr;
+    gap: 0.1rem;
+  }
+  .share-secondary button {
+    min-height: 2.25rem;
   }
 }
 @media (max-width: 26rem) {
   .share-controls .icon,
-  .share-actions button:last-child .icon {
+  .share-secondary button .icon {
     display: none;
   }
   .share-controls .pf-switch button {
@@ -201,9 +225,22 @@
   }
 }
 
-@media (max-height: 38rem) and (max-width: 51rem) {
+@media (max-width: 51rem) and (max-height: 48rem) {
+  .share-controls h3 {
+    display: none;
+  }
+  .share-controls {
+    margin-top: 0.6rem;
+    gap: 0.4rem;
+  }
+  .share-heading {
+    margin-bottom: 0.4rem;
+  }
+  .share-privacy {
+    margin: 0.4rem 0 0.7rem;
+  }
   .share-preview {
-    max-width: min(100%, 42dvh);
+    max-width: clamp(13rem, 100dvh - 23rem, 100%);
     align-self: center;
     width: 100%;
   }

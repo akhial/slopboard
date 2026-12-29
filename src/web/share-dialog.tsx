@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PersonDetail } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
-import { CARD_SIZE, type CardFormat, type CardTheme, renderCard } from "./share-card.ts";
-import { shareDescription, type ShareStats, shareStats } from "./share-stats.ts";
+import { CARD_SIZE, type CardFormat, type CardTheme, createPngSet, renderGif, zipPngs } from "./share-card.ts";
+import { type Card, cardNames, cards, shareDescription, type ShareStats, shareStats } from "./share-stats.ts";
 import "./share-dialog.css";
 
 export function ShareStatsButton({ detail, disabled }: { detail: PersonDetail; disabled: boolean }) {
@@ -32,16 +32,60 @@ function initialTheme(): CardTheme {
     : "dark";
 }
 
+function DownloadSet({
+  stats,
+  theme,
+  getPng,
+}: {
+  stats: ShareStats;
+  theme: CardTheme;
+  getPng: ReturnType<typeof createPngSet>;
+}) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let link: string | undefined;
+    zipPngs(stats, getPng, signal)
+      .then((blob) => {
+        if (signal.aborted) return;
+        link = URL.createObjectURL(blob);
+        setUrl(link);
+      })
+      .catch(() => {
+        if (!signal.aborted) setFailed(true);
+      });
+    return () => {
+      controller.abort();
+      if (link) URL.revokeObjectURL(link);
+    };
+  }, [stats, getPng]);
+
+  if (failed) return <span role="alert">Couldn’t prepare ZIP</span>;
+  return url ? (
+    <a href={url} download={`usage-${stats.month}-${theme}.zip`}>
+      All PNGs (.zip)
+    </a>
+  ) : (
+    <span role="status">Preparing ZIP…</span>
+  );
+}
+
 function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [theme, setTheme] = useState(initialTheme);
   const [format, setFormat] = useState<CardFormat>("png");
-  const [file, setFile] = useState<{ url: string; bytes: number } | null>(null);
+  const [card, setCard] = useState<Card | "all">("totals");
+  const [image, setImage] = useState<{ url: string; bytes: number; name: string } | null>(null);
   const [error, setError] = useState(false);
   const [copy, setCopy] = useState("Copy alt text");
-  const alt = shareDescription(stats);
+  const getPng = useMemo(() => createPngSet(stats, theme), [stats, theme]);
+  const alt = shareDescription(stats, card);
   const size = CARD_SIZE * (format === "png" ? 2 : 1);
-  const download = `slopboard-${stats.month}-${theme}.${format}`;
+  const download = `usage-${stats.month}-${card === "all" ? "combined" : card}-${theme}.${format}`;
+  const file = image?.name === download ? image : null;
 
   useEffect(() => {
     ref.current?.showModal();
@@ -50,13 +94,15 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
   useEffect(() => {
     const controller = new AbortController();
     let url: string | undefined;
-    setFile(null);
+    setImage(null);
+    setCopy("Copy alt text");
     setError(false);
-    renderCard(stats, theme, format, controller.signal)
+    const result = format === "png" && card !== "all" ? getPng(card) : renderGif(stats, card, theme, controller.signal);
+    result
       .then((blob) => {
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
-        setFile({ url, bytes: blob.size });
+        setImage({ url, bytes: blob.size, name: download });
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
@@ -65,7 +111,7 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [stats, theme, format]);
+  }, [stats, theme, format, card, download, getPng]);
 
   async function copyAlt() {
     try {
@@ -103,6 +149,26 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
           )}
         </div>
         <div className="share-controls">
+          <div className="share-picker">
+            <h3>Image</h3>
+            <div className="pf-switch" role="group" aria-label="Image">
+              {cards.map((key) => (
+                <button key={key} type="button" aria-pressed={card === key} onClick={() => setCard(key)}>
+                  {cardNames[key]}
+                </button>
+              ))}
+              {format === "gif" && (
+                <button
+                  type="button"
+                  aria-pressed={card === "all"}
+                  onClick={() => setCard("all")}
+                  title="Play all three in one GIF"
+                >
+                  All 3
+                </button>
+              )}
+            </div>
+          </div>
           <div>
             <h3>Theme</h3>
             <div className="pf-switch" role="group" aria-label="Image theme">
@@ -119,7 +185,14 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
           <div>
             <h3>Format</h3>
             <div className="pf-switch" role="group" aria-label="Image format">
-              <button type="button" aria-pressed={format === "png"} onClick={() => setFormat("png")}>
+              <button
+                type="button"
+                aria-pressed={format === "png"}
+                onClick={() => {
+                  if (card === "all") setCard("totals");
+                  setFormat("png");
+                }}
+              >
                 PNG
               </button>
               <button type="button" aria-pressed={format === "gif"} onClick={() => setFormat("gif")}>
@@ -149,10 +222,13 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
               Download {format.toUpperCase()}
             </button>
           )}
-          <button type="button" onClick={copyAlt} aria-live="polite">
-            <Icon name={copy === "Alt text copied" ? "check" : "copy"} />
-            {copy}
-          </button>
+          <div className="share-secondary">
+            {format === "png" && <DownloadSet key={theme} stats={stats} theme={theme} getPng={getPng} />}
+            <button type="button" onClick={copyAlt} aria-live="polite">
+              <Icon name={copy === "Alt text copied" ? "check" : "copy"} />
+              {copy}
+            </button>
+          </div>
         </div>
       </div>
     </dialog>

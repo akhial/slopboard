@@ -38,17 +38,21 @@ function activity({ daily, summary }: PersonDetail) {
   const span = summary.daysInPeriod;
   const step = Math.max(1, Math.ceil(span / 90));
   const bars = Array<number>(Math.ceil(span / step)).fill(0);
+  const totals = Array<number>(bars.length).fill(0);
   let peak = 0;
   let peakDay = first;
   for (const row of daily) {
     const index = Math.floor((Date.parse(row.day) - Date.parse(first)) / 86_400_000 / step);
+    totals[index] = (totals[index] ?? 0) + row.tokens.total;
     bars[index] = Math.max(bars[index] ?? 0, row.tokens.total);
     if (row.tokens.total > peak) {
       peak = row.tokens.total;
       peakDay = row.day;
     }
   }
-  return { first, last, step, peak, peakDay, bars };
+  const cumulative = [0];
+  for (const tokens of totals) cumulative.push(cumulative.at(-1)! + tokens);
+  return { first, last, step, peak, peakDay, bars, cumulative };
 }
 
 const dateRange = new Intl.DateTimeFormat("en-GB", {
@@ -100,6 +104,7 @@ export function shareStats(detail: PersonDetail) {
     partial,
     streak: person.streakDays,
     activeDays: summary.activeDays,
+    dailyAverage: compact(summary.tokens.total / summary.daysInPeriod),
     highlights,
     chart,
     mix: modelMix(models),
@@ -114,15 +119,24 @@ export function tokenPercent(share: number) {
   return `${(share * 100).toFixed(1)}%`;
 }
 
-export function shareDescription(stats: ShareStats) {
+export const cardNames = { totals: "Totals", activity: "Activity", models: "Models" } as const;
+export type Card = keyof typeof cardNames;
+export const cards = Object.keys(cardNames) as Card[];
+
+export function shareDescription(stats: ShareStats, card: Card | "all") {
   const { name, period, filter, tokens, apiValue, streak, activeDays, chart, mix, highlights } = stats;
-  const peak = `${compact(chart.peak)} on ${dayLabel(chart.peakDay, false)}`;
   const models = mix.rows.map((m) => `${m.name} ${tokenPercent(m.share)}`);
-  return [
-    [name, period, filter].filter(Boolean).join(" · "),
-    `${tokens} tokens · ${apiValue} API equivalent${stats.partial ? " (priced models only)" : ""} · ${streak}-day current streak`,
-    `${activeDays} active ${activeDays === 1 ? "day" : "days"} · Peak of ${peak}`,
-    highlights.map((h) => `${h.value} ${h.label.toLowerCase()}`).join(" · "),
-    `Token share by model · ${models.join(", ")}`,
-  ].join("\n");
+  const descriptions = {
+    totals: [
+      `${tokens} tokens · ${apiValue} API equivalent${stats.partial ? " (priced models only)" : ""}`,
+      highlights.map((h) => `${h.value} ${h.label.toLowerCase()}`).join(" · "),
+    ].join("\n"),
+    activity: [
+      `${streak}-day current streak · ${activeDays} active ${activeDays === 1 ? "day" : "days"}`,
+      `Daily tokens · ${stats.dailyAverage} on average · Peak of ${compact(chart.peak)} on ${dayLabel(chart.peakDay, false)}`,
+    ].join("\n"),
+    models: models.length ? `Token share by model · ${models.join(", ")}` : "No model breakdown available",
+  };
+  const header = [name, period, filter].filter(Boolean).join(" · ");
+  return [header, ...(card === "all" ? Object.values(descriptions) : [descriptions[card]])].join("\n");
 }
