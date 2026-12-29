@@ -861,7 +861,7 @@ describe("Antigravity reset-on-resubscribe", () => {
     expect(decWin.startDate).toBe("2026-12-29");
     expect(decWin.endDate).toBe("2027-01-29");
     expect(decWin.resetCount).toBe(5);
-    expect(decWin.lastResetRunwayHours).toBe(72);
+    expect(decWin.lastResetRunwayHours).toBe(60);
     expect(decWin.costPerReset).toBeCloseTo(40.0, 2);
     expect(decWin.beforeResetLabel).toBeNull();
 
@@ -871,8 +871,37 @@ describe("Antigravity reset-on-resubscribe", () => {
     expect(aprWin.startDate).toBe("2027-04-10");
     expect(aprWin.endDate).toBe("2027-05-10");
     expect(aprWin.resetCount).toBe(5);
-    expect(aprWin.lastResetRunwayHours).toBe(48);
+    expect(aprWin.lastResetRunwayHours).toBe(36);
     expect(aprWin.costPerReset).toBeCloseTo(40.0, 2);
+
+    // Non-5-minute boundary start time rounds up so the first reset is never dropped.
+    const oddMinWin = findBestResubscribeWindow(Date.parse("2026-12-29T12:01:30Z"), null, 200, curve, 40, {
+      resetsOnResubscribe: true,
+    })!;
+    expect(oddMinWin.startDate).toBe("2026-12-29");
+    expect(oddMinWin.resetCount).toBe(5);
+    expect(oddMinWin.resets[0]).toBe(Date.parse("2026-12-29T12:05:00Z"));
+  });
+
+  test("accounts for actual start time on tight 29-day cutoffs (Jan 30 19:00Z with 24% 5h cap)", () => {
+    // Only 5h runway before Feb 28 00:00Z cutoff => 1 window * 24% = 24% burnable => $47.17/reset.
+    const tightOnly = findBestResubscribeWindow(Date.parse("2027-01-30T19:00:00Z"), null, 200, curve, 0, {
+      resetsOnResubscribe: true,
+      fiveHourSharePct: 24,
+    })!;
+    expect(tightOnly.startDate).toBe("2027-01-30");
+    expect(tightOnly.resetCount).toBe(5);
+    expect(tightOnly.lastResetRunwayHours).toBe(5);
+    expect(tightOnly.lastResetUsableFrac).toBeCloseTo(0.24, 2);
+    expect(tightOnly.costPerReset).toBeCloseTo(200 / 4.24, 2);
+
+    // With a 40-day lookahead, skips the tight Jan 30 cliff for Mar 1's clean $40/reset window.
+    const fullSearch = findBestResubscribeWindow(Date.parse("2027-01-30T19:00:00Z"), null, 200, curve, 40, {
+      resetsOnResubscribe: true,
+      fiveHourSharePct: 24,
+    })!;
+    expect(fullSearch.startDate).toBe("2027-03-01");
+    expect(fullSearch.costPerReset).toBeCloseTo(40.0, 2);
   });
 
   test("still avoids 28-day February trap when reset starts on resubscribe", () => {
@@ -960,7 +989,35 @@ describe("Antigravity reset-on-resubscribe", () => {
     const firstResub = plan.schedule.find((s) => s.kind === "resubscribe")!;
     expect(firstResub.date).toBe("2026-12-29");
     expect(firstResub.resetCount).toBe(5);
-    expect(firstResub.runwayHours).toBe(72);
+    expect(firstResub.runwayHours).toBe(60);
+  });
+
+  test("spreads three lapsed Antigravity slots across distinct weekdays instead of stacking them on day 0", () => {
+    const now = Date.parse("2026-12-29T00:00:00Z"); // Tuesday 00:00Z
+    const makeLapsed = (source: string): PlanAccountInput => ({
+      provider: "antigravity",
+      source,
+      plan: "ultra",
+      monthlyCostUsd: 200,
+      billingDay: 15,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: Date.parse("2026-12-01T00:00:00Z"),
+      endsAtMs: Date.parse("2026-12-15T00:00:00Z"),
+      resetAnchorMs: Date.parse("2026-12-15T00:00:00Z"),
+      latestUsedPct: 0,
+      latestSampleMs: Date.parse("2026-12-14T00:00:00Z"),
+    });
+    const plan = planProviderSubscriptions(
+      "antigravity",
+      [makeLapsed("a@example.com"), makeLapsed("b@example.com"), makeLapsed("c@example.com")],
+      curve,
+      { nowMs: now, target: { min: 1, max: 3 }, horizonDays: 30 },
+    );
+    const resubs = plan.schedule.filter((s) => s.kind === "resubscribe");
+    expect(resubs.map((s) => s.date)).toEqual(["2026-12-29", "2027-01-01", "2027-01-03"]);
+    expect(plan.staggerTarget.maxGapHours).toBe(72);
+    expect(plan.minActive).toBe(1);
   });
 
   test("picks optimal stagger weekday when filling Antigravity above targetMin and updates target stagger", () => {
@@ -1019,5 +1076,10 @@ describe("computeStagger", () => {
     const s = computeStagger([5, 49, 84, 138], ["Mon 05Z", "Wed 01Z", "Thu 12Z", "Sat 18Z"]);
     expect(s.maxGapHours).toBe(54);
     expect(s.slots).toEqual(["Mon 05Z", "Wed 01Z", "Thu 12Z", "Sat 18Z"]);
+  });
+
+  test("returns 168h max gap when all active slots share the exact same reset phase", () => {
+    const s = computeStagger([24, 24, 24], ["Tue 00Z", "Tue 00Z", "Tue 00Z"]);
+    expect(s.maxGapHours).toBe(168);
   });
 });

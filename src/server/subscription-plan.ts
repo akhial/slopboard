@@ -352,7 +352,7 @@ export function computeStagger(phaseHours: readonly number[], labels: readonly s
   }
   return {
     slots: pairs.map((p) => p.label),
-    maxGapHours: Math.round(maxGap),
+    maxGapHours: maxGap === 0 ? 168 : Math.round(maxGap),
   };
 }
 
@@ -590,7 +590,9 @@ export function findBestResubscribeWindow(
       endMs = addOneBillingMonthUtc(endMs, anchorDay);
     }
     const days = Math.round((endMs - dayStart) / DAY_MS);
-    const effectiveAnchorMs = floating ? dayStart : resetAnchorMs!;
+    // Round floating anchors up to the 5-minute snap grid so `resetsInRange`
+    // cannot snap the initial reset earlier than `startMs` and drop it.
+    const effectiveAnchorMs = floating ? Math.ceil(startMs / RESET_SNAP_MS) * RESET_SNAP_MS : resetAnchorMs!;
     const resets = resetsInRange(resetScanStartMs, endMs, effectiveAnchorMs);
     if (resets.length === 0) return;
     const lastReset = resets[resets.length - 1]!;
@@ -635,7 +637,7 @@ export function findBestResubscribeWindow(
     // for reset-on-resubscribe providers, the 7-day cadence starts from `dayStart`).
     if (dayEnd > availableFromMs) {
       const startMs = Math.max(dayStart, availableFromMs);
-      const scanStart = floating ? dayStart : dayEnd;
+      const scanStart = floating ? startMs : dayEnd;
       for (const months of monthOptions) {
         pushCandidate(dayStart, startMs, scanStart, months, true, null);
       }
@@ -681,6 +683,7 @@ export function findBestResubscribeWindow(
         );
         return stripCandidate(withinWeek[0]!);
       }
+      if (floating) return stripCandidate(fullDayBest[0]!);
       const within1d = fullDayBest.filter((c) => c.startMs - earliestStart <= DAY_MS);
       within1d.sort(
         (a, b) =>
