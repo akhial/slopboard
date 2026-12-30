@@ -8,6 +8,10 @@ Expand a row for a breakdown, including columns hidden on [mobile](docs/mobile.p
 
 Use **Quick find** (⌘K or Ctrl+K) to jump to a teammate or report. **Usage**, **Spending** and **Awards** keep your date range and provider filters. You can bookmark a specific report, month or profile tab.
 
+Select **Export** on a developer’s profile to share three square images in light or dark mode. **Totals** shows cumulative tokens, API equivalent and request stats. **Activity** shows the current streak and daily tokens. **Models** shows each model’s share of tokens, with one tile per half percent. The images follow the selected period and providers. A **+** means some models have no API list price. Subscription spend stays out of the images and alt text.
+
+Download a single PNG or animated GIF, choose **All PNGs (.zip)** for the three images with their alt text, or select **Animated GIF → All 3** to play them together. Each GIF starts with zeroes and an empty chart. The numbers roll up as the chart fills in, then the finished card stays on screen for 2.4 seconds. Your browser creates the files locally.
+
 Open **Usage → Models** or a teammate’s **Models** tab to compare the Codex speeds the proxy forwarded. The gauge shows the share of successful requests sent as Fast or Ultrafast. The table includes token volume and average time to first token for each speed. The same speeds appear in **Usage → Requests** and a teammate’s **Activity**. You can filter requests by speed.
 
 Pause the [race animation](src/web/race.mp4) in the banner or use **Compact leaderboard** to hide it and shorten the rows. Your browser remembers both settings. With reduced motion enabled, the board shows a still image and only loads the animation if you press play.

@@ -52,6 +52,7 @@
   gap: 1rem;
 }
 .pf-identity {
+  flex: 1;
   min-width: 0;
   gap: 0.9rem;
 }
@@ -805,8 +806,9 @@
     gap: 1rem;
   }
 }
-@container profile (max-width: 36rem) {
+@container profile (max-width: 43rem) {
   .pf-period {
+    order: 1;
     width: 100%;
     display: flex;
   }
@@ -819,6 +821,8 @@
   .pf-period .pf-picker {
     padding: 0;
   }
+}
+@container profile (max-width: 36rem) {
   .profile .pf-tabs {
     gap: 0;
     justify-content: space-between;

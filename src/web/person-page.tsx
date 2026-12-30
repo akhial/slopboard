@@ -1,12 +1,13 @@
 // The developer report keeps the user, provider filter and month in the URL.
 // Chart selection is local to the open period and survives background polling.
 import { useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { PersonDayPoint, PersonDetail, PersonModelRow, PersonProviderRow, TokenCounts } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { CodexSpeeds, RequestSpeed } from "./codex-speed.tsx";
 import { go, hrefFor, navigate, personHref, providerLabel, type UrlState } from "./data.ts";
 import { clockFor, compact, count, dayLabel, full, hourLabel, monthLabel, pct, usd, WEEKDAYS } from "./format.ts";
+import { ShareStatsButton } from "./share-dialog.tsx";
 import { Avatar, personStyle, SplitBar, TOKEN_KINDS, useSize } from "./ui.tsx";
 import "./person-page.css";
 
@@ -95,7 +96,7 @@ function usePages<T>(items: readonly T[], limit = 8) {
   };
 }
 
-function Header({ detail, requestedMonth }: Report & { requestedMonth: string | null }) {
+function Header({ detail, requestedMonth, children }: Report & { requestedMonth: string | null; children: ReactNode }) {
   const { person, month } = detail;
   const months = [...detail.availableMonths];
   if (month !== "all" && !months.includes(month)) {
@@ -189,6 +190,7 @@ function Header({ detail, requestedMonth }: Report & { requestedMonth: string | 
           </a>
         )}
       </nav>
+      {children}
     </header>
   );
 }
@@ -1126,7 +1128,9 @@ export function PersonPage({
   const period = `${detail.person.id}/${detail.month}/${detail.providers?.join(",")}`;
   return (
     <main className="profile person-page" aria-busy={switching} style={personStyle(detail.person.id)}>
-      <Header detail={detail} requestedMonth={requestedMonth} />
+      <Header detail={detail} requestedMonth={requestedMonth}>
+        <ShareStatsButton key={period} detail={detail} disabled={switching} />
+      </Header>
       <nav className="pf-tabs" aria-label="Developer report">
         {tabs.map(([id, label, icon]) => (
           <a
