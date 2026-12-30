@@ -78,7 +78,8 @@
   display: grid;
   place-items: center;
 }
-.share-preview img {
+.share-preview img,
+.share-preview video {
   display: block;
   width: 100%;
 }
@@ -121,6 +122,15 @@
 }
 .share-size {
   margin-top: 0.6rem;
+}
+.share-size select {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  padding: 0.2rem 0.3rem;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-s);
+  cursor: pointer;
 }
 .share-privacy {
   display: flex;

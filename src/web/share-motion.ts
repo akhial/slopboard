@@ -2,6 +2,23 @@
 // fit under 300 million decoded pixels.
 export const frameMs = 20;
 export const motionMs = 1560;
+export const openingMs = 100;
+export const holdMs = 2400;
+export const videoFps = 60;
+
+// Round absolute boundaries so each card starts on a keyframe without
+// accumulating timing drift across the combined clip.
+export function videoFrames(cardIndex: number) {
+  const perCard = ((openingMs + motionMs + holdMs) * videoFps) / 1000;
+  const start = Math.round(cardIndex * perCard);
+  const end = Math.round((cardIndex + 1) * perCard);
+  return Array.from({ length: end - start }, (_, i) => ({
+    timestamp: (start + i) / videoFps,
+    ms: Math.min(motionMs, Math.max(0, (i * 1000) / videoFps - openingMs)),
+    keyFrame: i % videoFps === 0,
+  }));
+}
+
 const settleMs = 120;
 
 export function ease(t: number) {

@@ -174,3 +174,21 @@ test("the ZIP pairs each preview with the correct alt text and cancels between i
   ).rejects.toThrow();
   expect(count).toBe(1);
 });
+
+test("MP4 offers both sizes and all cards, even when the browser lacks H.264 encoding", async () => {
+  const { renderPage } = await import("./test-dom.ts");
+  await using page = await renderPage(<ShareStatsButton detail={report()} disabled={false} />, () => null);
+  await page.click("Export");
+  await page.click("MP4");
+  const sizes = document.querySelector<HTMLSelectElement>('select[aria-label="Video resolution"]')!;
+  expect(sizes.value).toBe("1080");
+  expect(Array.from(sizes.options, (o) => o.value)).toEqual(["1080", "720"]);
+  await page.click("All 3");
+  expect(page.button("All 3").getAttribute("aria-pressed")).toBe("true");
+  expect(document.querySelector(".share-preview [role=alert]")?.textContent).toContain("H.264");
+  expect(page.button("Download MP4").disabled).toBe(true);
+  await page.click("PNG");
+  expect(page.button("Totals").getAttribute("aria-pressed")).toBe("true");
+  expect(document.querySelector("dialog select")).toBeNull();
+  expect(page.calls).toEqual([]);
+});
