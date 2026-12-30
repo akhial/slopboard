@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { PersonDetail } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { CARD_SIZE, type CardFormat, type CardTheme, createPngSet, renderGif, zipPngs } from "./share-card.ts";
+import { videoFps } from "./share-motion.ts";
 import { type Card, cardNames, cards, shareDescription, type ShareStats, shareStats } from "./share-stats.ts";
 import "./share-dialog.css";
 
@@ -75,16 +76,21 @@ function DownloadSet({
 
 function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const preview = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
   const [theme, setTheme] = useState(initialTheme);
   const [format, setFormat] = useState<CardFormat>("png");
   const [card, setCard] = useState<Card | "all">("totals");
   const [image, setImage] = useState<{ url: string; bytes: number; name: string } | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
+  const [resolution, setResolution] = useState(CARD_SIZE);
+  const [progress, setProgress] = useState(0);
   const [copy, setCopy] = useState("Copy alt text");
   const getPng = useMemo(() => createPngSet(stats, theme), [stats, theme]);
   const alt = shareDescription(stats, card);
-  const size = CARD_SIZE * (format === "png" ? 2 : 1);
-  const download = `usage-${stats.month}-${card === "all" ? "combined" : card}-${theme}.${format}`;
+  const size = format === "mp4" ? resolution : format === "png" ? CARD_SIZE * 2 : CARD_SIZE;
+  const suffix = format === "mp4" ? `-${size}` : "";
+  const download = `usage-${stats.month}-${card === "all" ? "combined" : card}-${theme}${suffix}.${format}`;
   const file = image?.name === download ? image : null;
 
   useEffect(() => {
@@ -96,22 +102,49 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
     let url: string | undefined;
     setImage(null);
     setCopy("Copy alt text");
-    setError(false);
-    const result = format === "png" && card !== "all" ? getPng(card) : renderGif(stats, card, theme, controller.signal);
-    result
+    setError("");
+    setProgress(0);
+    setPlaying(false);
+    const { signal } = controller;
+    async function render() {
+      if (format === "mp4") {
+        if (typeof VideoEncoder === "undefined") {
+          throw new DOMException("WebCodecs unavailable", "NotSupportedError");
+        }
+        const { renderMp4 } = await import("./share-mp4.ts");
+        return renderMp4(stats, card, theme, size, signal, (percent) => {
+          if (!signal.aborted) setProgress(percent);
+        });
+      }
+      if (format === "png" && card !== "all") return getPng(card);
+      return renderGif(stats, card, theme, signal);
+    }
+    render()
       .then((blob) => {
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
         setImage({ url, bytes: blob.size, name: download });
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setError(true);
+      .catch((reason) => {
+        if (signal.aborted) return;
+        setError(
+          format === "mp4" && reason?.name === "NotSupportedError"
+            ? "H.264 video export is unavailable here. Try another browser or choose GIF."
+            : "Couldn’t create this export. Try another format or reopen the export.",
+        );
       });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [stats, theme, format, card, download, getPng]);
+  }, [stats, theme, format, card, size, download, getPng]);
+
+  function togglePreview() {
+    const video = preview.current;
+    if (!video) return;
+    if (video.paused) void video.play().catch(() => setPlaying(false));
+    else video.pause();
+  }
 
   async function copyAlt() {
     try {
@@ -141,28 +174,44 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
         </div>
         <div className="share-preview">
           {file ? (
-            <img src={file.url} alt={alt} />
+            format === "mp4" ? (
+              <video
+                ref={preview}
+                src={file.url}
+                aria-label={alt}
+                autoPlay
+                muted
+                loop
+                playsInline
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+              />
+            ) : (
+              <img src={file.url} alt={alt} />
+            )
           ) : error ? (
-            <p role="alert">Couldn’t create this image. Try another format or reopen the export.</p>
+            <p role="alert">{error}</p>
           ) : (
-            <p role="status">Preparing {format.toUpperCase()}…</p>
+            <p role="status">
+              Preparing {format.toUpperCase()}…{format === "mp4" && <span aria-hidden="true"> {progress}%</span>}
+            </p>
           )}
         </div>
         <div className="share-controls">
           <div className="share-picker">
-            <h3>Image</h3>
-            <div className="pf-switch" role="group" aria-label="Image">
+            <h3>Card</h3>
+            <div className="pf-switch" role="group" aria-label="Card">
               {cards.map((key) => (
                 <button key={key} type="button" aria-pressed={card === key} onClick={() => setCard(key)}>
                   {cardNames[key]}
                 </button>
               ))}
-              {format === "gif" && (
+              {format !== "png" && (
                 <button
                   type="button"
                   aria-pressed={card === "all"}
                   onClick={() => setCard("all")}
-                  title="Play all three in one GIF"
+                  title={`Play all three in one ${format.toUpperCase()}`}
                 >
                   All 3
                 </button>
@@ -171,7 +220,7 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
           </div>
           <div>
             <h3>Theme</h3>
-            <div className="pf-switch" role="group" aria-label="Image theme">
+            <div className="pf-switch" role="group" aria-label="Theme">
               <button type="button" aria-pressed={theme === "light"} onClick={() => setTheme("light")}>
                 <Icon name="sun" />
                 Light
@@ -184,7 +233,7 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
           </div>
           <div>
             <h3>Format</h3>
-            <div className="pf-switch" role="group" aria-label="Image format">
+            <div className="pf-switch" role="group" aria-label="Format">
               <button
                 type="button"
                 aria-pressed={format === "png"}
@@ -195,14 +244,38 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
               >
                 PNG
               </button>
-              <button type="button" aria-pressed={format === "gif"} onClick={() => setFormat("gif")}>
-                Animated GIF
+              <button type="button" aria-pressed={format === "mp4"} onClick={() => setFormat("mp4")}>
+                MP4
+              </button>
+              <button
+                type="button"
+                aria-pressed={format === "gif"}
+                onClick={() => setFormat("gif")}
+                title="Animated GIF"
+              >
+                GIF
               </button>
             </div>
           </div>
         </div>
         <p className="share-size">
-          {size} × {size} px{file && `  ·  ${Math.ceil(file.bytes / 1024).toLocaleString("en-US")} KB`}
+          {format === "mp4" ? (
+            <>
+              <select
+                aria-label="Video resolution"
+                value={resolution}
+                onChange={(e) => setResolution(Number(e.target.value))}
+              >
+                <option value={CARD_SIZE}>1080 × 1080</option>
+                <option value={720}>720 × 720</option>
+              </select>
+              {" · "}
+              {videoFps} fps
+            </>
+          ) : (
+            `${size} × ${size} px`
+          )}
+          {file && `  ·  ${Math.ceil(file.bytes / 1024).toLocaleString("en-US")} KB`}
         </p>
         <p className="share-privacy">
           <Icon name="lock" />
@@ -224,6 +297,12 @@ function ShareDialog({ stats, close }: { stats: ShareStats; close: () => void })
           )}
           <div className="share-secondary">
             {format === "png" && <DownloadSet key={theme} stats={stats} theme={theme} getPng={getPng} />}
+            {format === "mp4" && file && (
+              <button type="button" onClick={togglePreview}>
+                <Icon name={playing ? "pause" : "play"} />
+                {playing ? "Pause preview" : "Play preview"}
+              </button>
+            )}
             <button type="button" onClick={copyAlt} aria-live="polite">
               <Icon name={copy === "Alt text copied" ? "check" : "copy"} />
               {copy}

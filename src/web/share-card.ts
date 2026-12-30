@@ -1,9 +1,9 @@
 import { compact, dayLabel, full, monthLabel } from "./format.ts";
-import { cumulativeShare, ease, frameMs, grow, motionMs, rollingNumber } from "./share-motion.ts";
+import { cumulativeShare, ease, frameMs, grow, holdMs, motionMs, openingMs, rollingNumber } from "./share-motion.ts";
 import { type Card, cards, shareDescription, type ShareStats, tokenPercent } from "./share-stats.ts";
 
 export type CardTheme = "light" | "dark";
-export type CardFormat = "png" | "gif";
+export type CardFormat = "png" | "gif" | "mp4";
 export const CARD_SIZE = 1080;
 const left = 76;
 const right = CARD_SIZE - left;
@@ -47,10 +47,18 @@ function gradientColors({ bg, accent }: { bg: string; accent: string }) {
   );
 }
 
-function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number) {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = CARD_SIZE * scale;
-  const ctx = canvas.getContext("2d", { willReadFrequently: scale === 1 })!;
+export function drawCard(
+  stats: ShareStats,
+  card: Card,
+  theme: CardTheme,
+  format: CardFormat,
+  size: number,
+  canvas = document.createElement("canvas"),
+) {
+  const animated = format !== "png";
+  const scale = size / CARD_SIZE;
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d", { willReadFrequently: animated })!;
   ctx.scale(scale, scale);
   const c = themes[theme];
   const ramp = card === "totals" ? gradientColors(c) : [];
@@ -87,7 +95,7 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
       fadeAt?: number;
     } = {},
   ) {
-    if (scale === 1 && fadeAt !== undefined) {
+    if (animated && fadeAt !== undefined) {
       counters.push((ms) => {
         ctx.save();
         ctx.globalAlpha = ease((ms - fadeAt) / 180);
@@ -106,7 +114,7 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(ratio, ratio);
-    if (scale === 1 && rollAt !== undefined && /\d/.test(value)) {
+    if (animated && rollAt !== undefined && /\d/.test(value)) {
       const draw = rollingNumber(ctx, value, size, tracking, { start: rollAt, duration, cumulative, max: max / ratio });
       ctx.restore();
       counters.push((ms) => {
@@ -312,17 +320,17 @@ function drawCard(stats: ShareStats, card: Card, theme: CardTheme, scale: number
 
   const plot = { totals, activity, models }[card]();
   // Keep the labels and axes stationary while the digits and chart move.
-  const base = scale === 1 ? ctx.getImageData(0, 0, CARD_SIZE, CARD_SIZE) : null;
+  const base = animated ? ctx.getImageData(0, 0, size, size) : null;
   function frame(ms: number) {
     if (base) ctx.putImageData(base, 0, 0);
     for (const draw of counters) draw(ms);
     plot(ms);
   }
-  frame(motionMs);
+  if (format !== "mp4") frame(motionMs);
   return { canvas, ctx, frame, ramp };
 }
 
-function loadFonts(stats: ShareStats) {
+export function loadFonts(stats: ShareStats) {
   return document.fonts.load(
     '600 40px "Inter Tight Variable"',
     [stats.name, stats.period, ...stats.mix.rows.map((m) => m.name)].join(" "),
@@ -331,7 +339,7 @@ function loadFonts(stats: ShareStats) {
 
 async function renderPng(stats: ShareStats, card: Card, theme: CardTheme) {
   await loadFonts(stats);
-  const { canvas } = drawCard(stats, card, theme, 2);
+  const { canvas } = drawCard(stats, card, theme, "png", CARD_SIZE * 2);
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Could not encode PNG"))));
   });
@@ -367,7 +375,7 @@ export async function renderGif(stats: ShareStats, choice: Card | "all", theme: 
     signal.throwIfAborted();
     // Sample the finished drawing for colors only. The first encoded frame
     // of every card, including later cards in a combined GIF, starts at zero.
-    const { ctx, frame, ramp } = drawCard(stats, card, theme, 1);
+    const { ctx, frame, ramp } = drawCard(stats, card, theme, "gif", size);
     const pixels = () => ctx.getImageData(0, 0, size, size).data;
     const palette = [...quantize(pixels(), 255 - ramp.length), ...ramp];
     const table = [...palette, [0, 0, 0]];
@@ -399,7 +407,7 @@ export async function renderGif(stats: ShareStats, choice: Card | "all", theme: 
       previous = next;
       gif.writeFrame(delta, size, size, {
         palette: !ms || (choice === "all" && card !== cards[0]) ? table : undefined,
-        delay: ms === 0 ? 120 : ms === motionMs ? 2400 : frameMs,
+        delay: ms === motionMs ? holdMs : ms === 0 ? openingMs + frameMs : frameMs,
         transparent: ms !== 0,
         transparentIndex: palette.length,
         dispose: 1,

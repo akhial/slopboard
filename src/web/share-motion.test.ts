@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
 import { CARD_SIZE } from "./share-card.ts";
-import { counterReadings, cumulativeShare, frameMs, grow, motionMs, wheelPosition } from "./share-motion.ts";
+import {
+  counterReadings,
+  cumulativeShare,
+  frameMs,
+  grow,
+  holdMs,
+  motionMs,
+  openingMs,
+  videoFps,
+  videoFrames,
+  wheelPosition,
+} from "./share-motion.ts";
 import { cards } from "./share-stats.ts";
 
 test("the first reading hides the magnitude and qualifiers until the count reaches its target", () => {
@@ -81,4 +92,27 @@ test("combined GIF fits the upload pixel budget at a GIF-safe frame delay", () =
   expect(motionMs % frameMs).toBe(0);
   const frames = (1 + motionMs / frameMs) * cards.length;
   expect(frames * CARD_SIZE ** 2).toBeLessThanOrEqual(300_000_000);
+});
+
+test("MP4 samples the full reveal at 60 fps and holds each completed card", () => {
+  expect(videoFps).toBe(60);
+  for (const index of cards.keys()) {
+    const frames = videoFrames(index);
+    expect(frames[0]!.keyFrame).toBe(true);
+    expect(frames[0]!.ms).toBe(0);
+    expect(frames[1]!.ms).toBe(0);
+    expect(frames.findIndex(({ ms }) => ms > 0)).toBe((openingMs * videoFps) / 1000 + 1);
+    expect(frames.some(({ ms }) => ms > 0 && ms < motionMs && ms % frameMs !== 0)).toBe(true);
+    expect(frames.every(({ ms }, i) => i === 0 || ms >= frames[i - 1]!.ms)).toBe(true);
+    expect(frames.at(-1)!.ms).toBe(motionMs);
+    const hold = frames.filter(({ ms }) => ms === motionMs).length;
+    expect(Math.abs(hold - (holdMs * videoFps) / 1000)).toBeLessThanOrEqual(1);
+  }
+});
+
+test("combined MP4 timestamps have no gaps or duplicates across card boundaries", () => {
+  const frames = cards.flatMap((_, index) => videoFrames(index));
+  expect(frames).toHaveLength(Math.round(12.18 * videoFps));
+  expect(frames.every(({ timestamp }, i) => timestamp === i / videoFps)).toBe(true);
+  expect(frames.filter(({ ms, keyFrame }) => keyFrame && ms === 0)).toHaveLength(cards.length);
 });

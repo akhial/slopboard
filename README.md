@@ -10,7 +10,9 @@ Use **Quick find** (⌘K or Ctrl+K) to jump to a teammate or report. **Usage**, 
 
 Select **Export** on a developer’s profile to share three square images in light or dark mode. **Totals** shows cumulative tokens, API equivalent and request stats. **Activity** shows the current streak and daily tokens. **Models** shows each model’s share of tokens, with one tile per half percent. The images follow the selected period and providers. A **+** means some models have no API list price. Subscription spend stays out of the images and alt text.
 
-Download a single PNG or animated GIF, choose **All PNGs (.zip)** for the three images with their alt text, or select **Animated GIF → All 3** to play them together. Each GIF starts with zeroes and an empty chart. The numbers roll up as the chart fills in, then the finished card stays on screen for 2.4 seconds. Your browser creates the files locally.
+Choose **MP4** for a silent H.264 video at 60 fps. Select **1080 × 1080** (default) or **720 × 720** below the format buttons. You can preview and download one card or choose **All 3** for a 12.18-second video. The browser encodes the animation directly from the canvas. MP4 requires a browser with WebCodecs H.264 encoding on HTTPS or localhost.
+
+**GIF** also supports individual cards and **All 3**. Both animated formats start each card at zero with an empty chart and hold the finished numbers for 2.4 seconds. Choose **PNG** for a still image or **All PNGs (.zip)** for the three images with alt text. All exports stay in your browser.
 
 Open **Usage → Models** or a teammate’s **Models** tab to compare the Codex speeds the proxy forwarded. The gauge shows the share of successful requests sent as Fast or Ultrafast. The table includes token volume and average time to first token for each speed. The same speeds appear in **Usage → Requests** and a teammate’s **Activity**. You can filter requests by speed.
 

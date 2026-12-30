@@ -25,6 +25,7 @@
     "@fontsource/noto-color-emoji": "^5.3.2",
     "fflate": "0.8.2",
     "gifenc": "1.0.3",
+    "mediabunny": "1.66.8",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }
