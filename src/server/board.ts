@@ -23,7 +23,7 @@ import { buildPoolStatuses, type PoolAccountInput } from "./pools.ts";
 import { ensureRollupsFresh, ROLLUP_API_COST_SQL } from "./rollups.ts";
 import { CODEX_SPEEDS_SQL, RECENT_TIER_SQL, recentCodex, speedsByModel, type ModelSpeedUsage } from "./speeds.ts";
 import { buildBoardSubscriptionOps, type SubscriptionTargets, type TargetRange } from "./subscription-plan.ts";
-import { listSubscriptions } from "./subscriptions.ts";
+import { listSubscriptions, loadSubscriptionInputs } from "./subscriptions.ts";
 import { loadUsageMultipliers } from "./usage-multipliers.ts";
 
 export const RANGES: readonly RangeKey[] = ["today", "7d", "30d", "all"];
@@ -380,6 +380,14 @@ export async function buildBoard(
            from generate_series(date_trunc('day', now() at time zone $1) - make_interval(days => ${days}),
                                 date_trunc('day', now() at time zone $1), interval '1 day') g`;
   const bucketParams = range === "all" ? withP([tz]) : [tz];
+
+  // Reminders, pool status and holder billing use the same paid dates and prices.
+  const subscriptionInputs = loadSubscriptionInputs(sql);
+  const paidHistory = listSubscriptions(sql, now.getTime(), {
+    inputs: subscriptionInputs,
+    includeEventStats: false,
+    includeHistoryOnly: true,
+  });
 
   const [
     registered,
@@ -880,14 +888,13 @@ export async function buildBoard(
       nowMs: now.getTime(),
       providers,
       target: subscriptionTarget,
+      inputs: subscriptionInputs,
+      paidHistory,
     }),
-    // Holder billing and the quota pools share one account list so they agree on when each account ends.
-    listSubscriptions(sql, now.getTime(), { includeEventStats: false, includeHistoryOnly: true }).then(
-      async (subscriptions) => ({
-        subscriptions,
-        holdersOverview: await buildHolderOverview(sql, { nowMs: now.getTime(), tz, providers, subscriptions }),
-      }),
-    ),
+    paidHistory.then(async (subscriptions) => ({
+      subscriptions,
+      holdersOverview: await buildHolderOverview(sql, { nowMs: now.getTime(), tz, providers, subscriptions }),
+    })),
     loadUsageMultipliers(sql),
   ]);
 

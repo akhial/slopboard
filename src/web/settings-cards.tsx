@@ -285,7 +285,7 @@ function CardForecast({
     <section className="card-forecast" aria-label="Top-up forecast">
       <h3>Top-up forecast</h3>
       <p>
-        Estimated USD charges under your planner targets, including restarts needed to keep the minimum active.
+        Estimated USD charges under your planner targets. Budgeted providers only restart on eligible five-reset dates.
         Cancelling accounts don’t renew. Providers without targets keep their current renewals.
       </p>
       <div className="card-forecast-scroll">
@@ -346,8 +346,10 @@ function CardForecast({
       <small>Renewals due today are treated as paid. Expand a month to see charge dates and accounts.</small>
       {shortfalls.map(({ provider, min, projected }) => (
         <small key={provider} className="card-forecast-warning">
-          {providerLabel(provider)} may fall to {projected} active (target minimum {min}). Additional subscriptions are
-          excluded.
+          {providerLabel(provider)} may fall to {projected} active (target minimum {min}).{" "}
+          {forecast.budgets?.[provider]?.firstBreach
+            ? `The gap exceeds the saved limit on ${forecast.budgets[provider].firstBreach}.`
+            : "Additional subscriptions are excluded."}
         </small>
       ))}
       {unpriced > 0 && (

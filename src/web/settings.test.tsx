@@ -168,15 +168,34 @@ for (const session of [locked, unlocked]) {
   });
 }
 
+// Use the native setter so React observes edits to controlled number inputs.
+function typeValue(name: string, value: string) {
+  const input = document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  set.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 test("target ranges validate, save optional defaults and reset to the environment", async () => {
   await using page = await settings();
   expect(document.body.textContent).toContain("Database override");
-  page.input("*.min", "3");
-  page.input("*.max", "2");
+  const defaults = document.querySelector('[name="*.min"]')!.closest("details")!;
+  expect(defaults.open).toBeFalse();
+  defaults.open = true;
+  await act(async () => {
+    typeValue("*.min", "3");
+    typeValue("*.max", "2");
+  });
+  defaults.open = false;
   await page.click("Save targets");
   expect(page.calls).toHaveLength(2);
   expect(document.querySelector("[role=alert]")?.textContent).toContain("minimum");
-  page.input("*.max", "5");
+  expect(defaults.open).toBeTrue();
+  expect(document.activeElement?.getAttribute("name")).toBe("*.max");
+  await act(async () => typeValue("*.max", "5"));
+  const codex = document.querySelector('[name="codex.min"]')!.closest("details")!;
+  expect(codex.querySelector("summary")?.textContent).toContain("3–5");
+  expect(codex.querySelector("summary")?.textContent).toContain("Add slots");
   await page.click("Save targets");
   expect(page.calls.at(-2)).toMatchObject({
     path: "/api/admin/targets",
@@ -185,6 +204,107 @@ test("target ranges validate, save optional defaults and reset to the environmen
   });
   await page.click("Reset to defaults");
   expect(page.calls.at(-2)?.body).toEqual({ targets: null });
+});
+
+test("planner budgets are opt-in per provider and accept a zero-day gap", async () => {
+  await using page = await settings();
+  const toggle = document.querySelector<HTMLInputElement>('[aria-label="Claude five-reset budget"]')!;
+  const row = toggle.closest("details")!;
+  row.open = true;
+  expect(toggle.checked).toBeFalse();
+  await act(async () => toggle.click());
+  expect(document.querySelector<HTMLInputElement>('[name="claude.maxGapDays"]')?.value).toBe("1");
+  expect(document.querySelector('[name="codex.monthlyUsd"]')).toBeNull();
+  await act(async () => {
+    typeValue("claude.monthlyUsd", "800.25");
+    typeValue("claude.maxGapDays", "0");
+  });
+  expect(row.querySelector("summary")?.textContent).toContain("$800.25");
+  await act(async () => toggle.click());
+  expect(document.querySelector('[name="claude.monthlyUsd"]')).toBeNull();
+  await act(async () => toggle.click());
+  row.open = false;
+  await page.click("Save targets");
+  expect(page.calls.at(-2)?.body).toEqual({
+    targets: { claude: { min: 2, max: 4, budget: { monthlyUsd: 800.25, maxGapDays: 0 } } },
+  });
+});
+
+test("an invalid gap opens the affected row and preserves edits in other rows", async () => {
+  await using page = await settings();
+  const claude = document.querySelector('[name="claude.min"]')!.closest("details")!;
+  const codex = document.querySelector('[name="codex.min"]')!.closest("details")!;
+  codex.open = true;
+  await act(async () => {
+    typeValue("codex.min", "1");
+    typeValue("codex.max", "2");
+  });
+  codex.open = false;
+  claude.open = true;
+  await act(async () => claude.querySelector<HTMLInputElement>('[type="checkbox"]')!.click());
+  await act(async () => {
+    typeValue("claude.monthlyUsd", "800");
+    typeValue("claude.maxGapDays", "32");
+  });
+  claude.open = false;
+  await page.click("Save targets");
+  expect(page.calls).toHaveLength(2);
+  expect(claude.open).toBeTrue();
+  expect(codex.open).toBeFalse();
+  expect(codex.querySelector("summary")?.textContent).toContain("Unsaved");
+  await act(async () => typeValue("claude.maxGapDays", "1"));
+  await page.click("Save targets");
+  expect(page.calls.at(-2)?.body).toEqual({
+    targets: { claude: { min: 2, max: 4, budget: { monthlyUsd: 800, maxGapDays: 1 } }, codex: { min: 1, max: 2 } },
+  });
+  expect(claude.open).toBeTrue();
+  expect(codex.open).toBeFalse();
+});
+
+test("saved budgets show the projected shortfall without a card and can return to a range", async () => {
+  await using page = await settings({
+    ...state,
+    targets: {
+      ...state.targets,
+      effective: { claude: { min: 1, max: 2, budget: { monthlyUsd: 270, maxGapDays: 1 } } },
+    },
+    cardForecast: {
+      months: [],
+      shortfalls: [],
+      budgets: {
+        claude: {
+          availableUsd: 70,
+          plannedUsd: 400,
+          days: 90,
+          overlapDays: 9,
+          shortfallDays: 3,
+          longestGapDays: 2,
+          firstBreach: "2027-02-28",
+        },
+      },
+    },
+  });
+  const claude = document.querySelector('[name="claude.min"]')!.closest("details")!;
+  expect(claude.open).toBeFalse();
+  expect(claude.querySelector("summary")?.textContent).toContain("2-day gap");
+  claude.open = true;
+  expect(claude.querySelector("dl")?.textContent).toContain("Available now$70");
+  expect(claude.querySelector("dl")?.textContent).toContain("Planned spend$400");
+  expect(document.body.textContent).toContain("78 days at target");
+  expect(claude.querySelector("time")?.dateTime).toBe("2027-02-28");
+  expect(claude.textContent).toContain("Gap limit exceeded on 28 Feb 2027");
+  await act(async () => typeValue("claude.monthlyUsd", "230"));
+  expect(claude.querySelector("summary")?.textContent).toContain("Unsaved");
+  expect(claude.textContent).toContain("recalculates up to 12 months of carryover");
+  expect(claude.querySelector("dl")).toBeNull();
+  await act(async () => typeValue("claude.monthlyUsd", "270"));
+  expect(claude.querySelector("summary")?.textContent).toContain("2-day gap");
+  const toggle = document.querySelector<HTMLInputElement>('[aria-label="Claude five-reset budget"]')!;
+  expect(toggle.checked).toBeTrue();
+  await act(async () => toggle.click());
+  expect(document.querySelector('[name="claude.monthlyUsd"]')).toBeNull();
+  await page.click("Save targets");
+  expect(page.calls.at(-2)?.body).toEqual({ targets: { claude: { min: 1, max: 2 } } });
 });
 
 test("pending cancellations keep access but cost nothing on the card or in the assignment preview", async () => {
@@ -486,13 +606,6 @@ test("planner targets show live slot provisioning advice as active ranges change
   });
   expect(document.querySelector('[data-provider="claude"]')?.textContent).toContain("7 active now · 8 slots");
   expect(document.body.textContent).toContain("8 slots covers 5-reset rotation (9 ideal)");
-
-  const typeValue = (name: string, value: string) => {
-    const input = document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
-    const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
-    set.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  };
 
   await act(async () => {
     typeValue("claude.min", "7");

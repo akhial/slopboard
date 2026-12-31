@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { buildAdminState } from "../admin.ts";
+import { buildBoardSubscriptionOps, buildSubscriptionPlans } from "../subscription-plan.ts";
 import { createTestDb, SETUP_TIMEOUT } from "./pg.ts";
 
 test(
@@ -59,6 +60,85 @@ test(
         amountUsd: 200,
       });
       expect(covered.cardForecast!.shortfalls).toEqual([]);
+    } finally {
+      clock.mockRestore();
+      await db.close();
+    }
+  },
+  SETUP_TIMEOUT,
+);
+
+test(
+  "the board, CLI and card forecast debit the same paid periods and respect the budget on restart",
+  async () => {
+    const db = await createTestDb("budget_forecast");
+    const nowMs = Date.parse("2027-01-12T12:00:00Z");
+    const clock = spyOn(Date, "now").mockReturnValue(nowMs);
+    try {
+      await db.sql`
+        insert into subscriptions (provider, source, monthly_cost_usd, billing_day, cancelled_at, created_at) values
+          ('antigravity', 'restarted', 200, 9, null, '2027-01-09'),
+          ('antigravity', 'available', 240, 15, '2026-11-10', '2026-11-02')`;
+      await db.sql`
+        insert into subscription_periods (provider, source, starts_on, ends_on, monthly_cost_usd, billing_day) values
+          ('antigravity', 'restarted', '2026-12-05', '2027-01-05', 100, 5),
+          ('antigravity', 'restarted', '2027-01-09', null, null, null),
+          ('antigravity', 'retired', '2026-10-01', '2026-12-01', 500, 1)`;
+      await db.sql`
+        insert into quota_samples (provider, source, window_id, ts, used_pct, reset_at) values
+          ('antigravity', 'available', 'seven_day', '2026-11-02', 40, '2026-11-03T18:30:00Z')`;
+      const target = {
+        antigravity: { min: 2, max: 2, budget: { monthlyUsd: 270, maxGapDays: 1, startsOn: "2026-12-01" } },
+      };
+      const { cardForecast } = await buildAdminState(db.sql, null, "UTC", target);
+      const estimate = cardForecast!.budgets!.antigravity!;
+      // Two allowances less the archived price and the new term. The unpaid gap costs nothing.
+      expect(estimate.availableUsd).toBe(240);
+      const [plan] = await buildSubscriptionPlans(db.sql, { target, nowMs, horizonDays: estimate.days - 1 });
+      expect(plan?.budget).toEqual(estimate);
+      expect(plan?.accounts).toHaveLength(2);
+      expect(
+        cardForecast!.months.flatMap((m) => m.charges.map(({ source, date, kind }) => ({ source, date, kind }))),
+      ).toEqual(plan!.charges);
+      expect(cardForecast!.months[0]?.charges).toEqual([
+        {
+          source: "available",
+          provider: "antigravity",
+          amountUsd: 240,
+          paymentCardId: null,
+          date: "2027-01-12",
+          kind: "resubscribe",
+        },
+      ]);
+      const { reminders } = await buildBoardSubscriptionOps(db.sql, { target, nowMs });
+      expect(reminders.find((r) => r.action === "resubscribe")).toMatchObject({
+        account: "available",
+        dueDate: "2027-01-12",
+        resetCount: 5,
+      });
+
+      // This provider now has only $239.99 available. The card path cannot force a top-up.
+      await db.sql`update subscription_periods set monthly_cost_usd = 100.01 where ends_on = '2027-01-05'`;
+      const limited = await buildAdminState(db.sql, null, "UTC", target);
+      expect(limited.cardForecast!.budgets!.antigravity).toMatchObject({
+        availableUsd: 239.99,
+        firstBreach: "2027-01-13",
+      });
+      expect(limited.cardForecast!.months[0]!.charges).toEqual([]);
+      expect(limited.cardForecast!.shortfalls).toHaveLength(1);
+
+      // A long-running account debits at most the last twelve months.
+      // Include today's renewal once and the closed period at its own rate.
+      await db.sql`update subscriptions set billing_day = 12 where source = 'restarted'`;
+      await db.sql`update subscription_periods set starts_on = '2027-01-12' where ends_on is null`;
+      await db.sql`
+        insert into subscriptions (provider, source, monthly_cost_usd, billing_day, created_at) values
+          ('antigravity', 'long-running', 50, 12, '2025-06-12')`;
+      target.antigravity.budget.startsOn = "2025-01-01";
+      const rolling = await buildAdminState(db.sql, null, "UTC", target);
+      // Includes the lapsed $240 account's November start and both retired terms.
+      const paid = 12 * 50 + 240 + 2 * 500 + 100.01 + 200;
+      expect(rolling.cardForecast!.budgets!.antigravity!.availableUsd).toBeCloseTo(12 * 270 - paid, 2);
     } finally {
       clock.mockRestore();
       await db.close();

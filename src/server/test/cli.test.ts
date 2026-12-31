@@ -408,3 +408,23 @@ describe("keys revoke and people rename", () => {
     expect(list.stdout).toContain("Ada Lovelace");
   });
 });
+
+test("subscriptions plan previews a five-reset budget without saving it", async () => {
+  await db.sql`
+    insert into subscriptions (provider, source, monthly_cost_usd, billing_day, cancelled_at)
+    values ('claude', 'expired', 200, 7, '2020-01-05')`;
+  const args = ["subscriptions", "plan", "--provider", "claude", "--target", "1-2", "--monthly-budget", "270"];
+  const preview = await cli([...args, "--max-gap-days", "0", "--json"]);
+  expect(preview.code).toBe(0);
+  expect(JSON.parse(preview.stdout)[0]).toMatchObject({
+    provider: "claude",
+    targetMin: 1,
+    targetMax: 2,
+    charges: [],
+    budget: { availableUsd: 270, plannedUsd: 0, longestGapDays: 91 },
+  });
+  const text = await cli(args);
+  expect(text.stdout).toContain("Five-reset terms only");
+  expect((await cli([...args, "--max-gap-days", "-1"])).code).toBe(2);
+  expect(await db.sql`select value from meta where key = 'subscription_targets'`).toHaveLength(0);
+});

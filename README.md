@@ -160,6 +160,18 @@ slop subscriptions sync
 
 A cancellation leaves service paid through the day before expiry. Undoing a pending cancellation keeps that term intact where the provider allows it. After expiry, `uncancel --from` records a new term and preserves the old price and unpaid gap. Omitting the restart date uses today in UTC. Enter the new price or renewal day after recording the restart.
 
+**Five-reset budgets.** In **Settings → Planner targets**, expand a provider and enable **Five-reset budget** to plan only one-month purchases with five usable weekly resets. For example, set Minimum to 1, Maximum to 2, the monthly budget to $270 and the maximum gap to 1 day. The minimum is the desired number of active accounts. A replacement can overlap up to the maximum when waiting would leave too long a gap. Extra capacity requires measured usage beyond the planned supply. Existing range-only targets keep their current behavior.
+
+The first allowance becomes available when you enable the budget. Another accrues on the first day of each UTC month. Unused funds carry forward for a rolling 12 months, so two purchases in January can use December's balance. The planner never borrows from future months. Editing a budget recalculates that window at the new monthly rate. Removing it and enabling it again starts a new window.
+
+Estimates use recorded paid starts, billing days and prices, including closed periods. Check inferred dates and prices against your receipts. Claude needs an observed weekly reset. Antigravity starts a fresh weekly clock on the first prompt after resubscribing. An uninterrupted renewal keeps its existing clock. At least 98% of the last reset must be usable under known session limits. If no qualifying purchase fits the budget, the planner shows the coverage gap. It never substitutes a four-reset purchase or a two-month bridge. Reminders and card estimates use the same plan. Saving a budget does not purchase or cancel subscriptions or change holder allocations.
+
+```bash
+# Preview activation today without saving, then inspect the saved plan separately.
+slop subscriptions plan --provider antigravity --target 1-2 --monthly-budget 270 --max-gap-days 1 --horizon 365
+slop subscriptions plan --provider antigravity --json
+```
+
 - **Quota holders (account-equivalent billing):** Upstream subscriptions are pooled, so you can assign fungible account-equivalent seats (e.g. `1`, `2`, `0.25`) per provider to holders (`Memo`, `TaalimUP`, `Speed Transfer`, etc.) and designate one fallback `--remainder` holder (e.g. `Wizuit`) to absorb unallocated supply. Dated updates and transfers preserve history and surface over-allocation or shrinking-pool warnings in both the CLI and **Spending → Holders**:
 
 ```bash

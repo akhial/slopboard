@@ -66,6 +66,22 @@ describe("admin auth & validation unit tests", () => {
     expect(() => validateSubscriptionTargets({ "bad provider!": { min: 1, max: 2 } })).toThrow();
   });
 
+  test("subscription budgets require an individual provider, cents and a whole day gap", () => {
+    const valid = { monthlyUsd: 270.55, maxGapDays: 0 };
+    const validate = (budget: unknown, provider = "claude") =>
+      validateSubscriptionTargets({
+        [provider]: { min: 1, max: 2, budget },
+      });
+    expect(validate(valid).claude?.budget).toEqual(valid);
+    expect(() => validate(valid, "*")).toThrow();
+    for (const monthlyUsd of [0, -10, "270", 270.001, Infinity]) {
+      expect(() => validate({ ...valid, monthlyUsd })).toThrow();
+    }
+    for (const maxGapDays of [-1, 0.5, 32, null]) {
+      expect(() => validate({ ...valid, maxGapDays })).toThrow();
+    }
+  });
+
   test("payment card validators normalize brands, last4, and labels", () => {
     expect(normalizePaymentCardBrand(" Grey ")).toBe("grey");
     expect(normalizePaymentCardBrand("WISE")).toBe("wise");
@@ -200,6 +216,24 @@ describe("admin HTTP API", () => {
     const after = (await (await api("/api/admin/state")).json()) as AdminState;
     expect(after.targets.source).toBe("db");
     expect(after.targets.effective).toEqual({ claude: { min: 4, max: 5 }, codex: { min: 2, max: 3 } });
+
+    // The server records activation and preserves it when the user edits the policy.
+    const setBudget = async (monthlyUsd: number) => {
+      const res = await api("/api/admin/targets", {
+        method: "PUT",
+        body: {
+          targets: { claude: { min: 3, max: 4, budget: { monthlyUsd, maxGapDays: 1, startsOn: "2000-01-01" } } },
+        },
+      });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as Pick<AdminState, "targets">).targets.effective.claude?.budget;
+    };
+    const first = await setBudget(800);
+    expect(first).toEqual({ monthlyUsd: 800, maxGapDays: 1, startsOn: new Date().toISOString().slice(0, 10) });
+    await db.sql`update meta set value =
+      '{"claude":{"min":3,"max":4,"budget":{"monthlyUsd":800,"maxGapDays":1,"startsOn":"2025-10-20"}}}'::jsonb
+      where key = 'subscription_targets'`;
+    expect(await setBudget(810)).toEqual({ monthlyUsd: 810, maxGapDays: 1, startsOn: "2025-10-20" });
 
     // Reset to env fallback.
     const reset = await api("/api/admin/targets", { method: "PUT", body: { targets: null } });
