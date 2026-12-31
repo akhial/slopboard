@@ -816,6 +816,88 @@ describe("5-hour session cap helpers", () => {
     expect(cap.maxBurnablePct).toBe(5);
     expect(cap.lostPct).toBe(35);
   });
+
+  test("marks impossible short-runway burn as lost even when a fresh 5h window has room", () => {
+    const now = Date.parse("2026-12-31T09:04:00Z");
+    const end = Date.parse("2026-12-31T09:10:00Z"); // 6m left -> 160%/h required for 16% quota
+    const fiveHourCapped = computeFiveHourBurnCap({
+      quotaPct: 16,
+      startMs: now,
+      endMs: end,
+      nowMs: now,
+      fiveHourSharePct: 25.5,
+      latestFiveHourUsedPct: 10,
+      latestFiveHourResetAtMs: now + 4 * HOUR_MS,
+      currentBurnPctPerHour: 3.5,
+    });
+    expect(fiveHourCapped.sessionCapPctPerHour).toBe(5.1);
+    expect(fiveHourCapped.maxBurnablePct).toBeCloseTo(2.5, 4);
+    expect(fiveHourCapped.lostPct).toBeCloseTo(13.5, 4);
+
+    // Without a 5h cap, an impossible 160%/h pace still marks the unburnable remainder as lost.
+    const uncapped = computeFiveHourBurnCap({
+      quotaPct: 16,
+      startMs: now,
+      endMs: end,
+      nowMs: now,
+      fiveHourSharePct: null,
+      currentBurnPctPerHour: 3.5,
+    });
+    expect(uncapped.sessionCapPctPerHour).toBeNull();
+    expect(uncapped.maxBurnablePct).toBeCloseTo(2.5, 4);
+    expect(uncapped.lostPct).toBeCloseTo(13.5, 4);
+
+    // maxBurnableFraction caps tiny runways and short partial tails after a 5h boundary.
+    expect(maxBurnableFraction(6 * 60_000, 25.5)).toBeCloseTo(0.025, 4);
+    expect(maxBurnableFraction(10 * HOUR_MS + 6 * 60_000, 25)).toBeCloseTo(0.525, 4);
+  });
+
+  test("reset-overflow sprint with 5m left marks unburnable quota as lost in USD and tokens", () => {
+    const now = Date.parse("2026-12-31T09:04:15Z");
+    const reset = Date.parse("2026-12-31T09:10:00Z"); // 5m45s left, 16% quota => ~167%/h
+    const account: PlanAccountInput = {
+      provider: "antigravity",
+      source: "memo.developer.demo@gmail.com",
+      plan: "ultra",
+      monthlyCostUsd: 200,
+      billingDay: 15,
+      billingDayInferred: false,
+      upgradeTimeOfDayMs: null,
+      cancelledAtMs: null,
+      endsAtMs: null,
+      resetAnchorMs: reset,
+      latestUsedPct: 84,
+      latestSampleMs: now,
+      fiveHourSharePct: 25.5,
+      latestFiveHourUsedPct: 20,
+      latestFiveHourResetAtMs: now + 4 * HOUR_MS,
+      currentBurnPctPerHour: 3.5,
+    };
+    const curve = buildDrainCurve(Array(72).fill(3.5), 21, 4_380_000_000);
+    const plan = planProviderSubscriptions("antigravity", [account], curve, { nowMs: now });
+    const sprint = plan.burnSprints.find((b) => b.kind === "reset-overflow")!;
+    expect(sprint).toBeDefined();
+    expect(sprint.sessionCapPctPerHour).toBe(5.1);
+    expect(sprint.lostPct).toBeGreaterThanOrEqual(13);
+    expect(sprint.lostUsd).toBeGreaterThan(5);
+    expect(sprint.lostTokens).toBeGreaterThan(500_000_000);
+    expect(sprint.atRiskUsd).toBeLessThan(2);
+    expect(sprint.severity).toBe("high");
+  });
+
+  test("computeFiveHourBurnCap respects higher live burn rates when not blocked by 5h cap", () => {
+    const now = Date.parse("2026-12-31T09:00:00Z");
+    const cap = computeFiveHourBurnCap({
+      quotaPct: 30,
+      startMs: now,
+      endMs: now + HOUR_MS,
+      nowMs: now,
+      fiveHourSharePct: null,
+      currentBurnPctPerHour: 30,
+    });
+    expect(cap.lostPct).toBe(0);
+    expect(cap.maxBurnablePct).toBeNull();
+  });
 });
 
 describe("recommendedSlotsForTarget", () => {

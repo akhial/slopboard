@@ -49,6 +49,8 @@ const WEEK_MS = 7 * DAY_MS;
 const STEADY_WEEKS_PER_MONTH = 365.2425 / 12 / 7;
 const BURN_LOOKBACK_DAYS = 21;
 const FALLBACK_BURN_PCT_PER_HOUR = 4.0;
+/** Practical upper bound on how fast a single account can burn weekly quota (%/h). */
+const MAX_SINGLE_ACCOUNT_BURN_PCT_PER_HOUR = 25;
 /** Matches the board's pool query window so the live burn equals "Burn · last hour". */
 const POOL_SAMPLE_LOOKBACK_MS = 14 * DAY_MS;
 const MIN_EMPIRICAL_HOURS = 48;
@@ -430,26 +432,44 @@ export function buildDrainCurve(
 // ------------------------------------------------------------ cycle & resubscribe math
 
 /**
+ * Maximum weekly quota percentage (0..100) physically burnable within `runwayMs`
+ * given an optional 5-hour session cap and a maximum single-account burn rate (%/h).
+ *
+ * Each 5-hour window is bounded by both `share` and the time available in that
+ * window (`windowHours * maxPctPerHour`), so a 5-minute runway cannot claim a
+ * full 5-hour window (or a full weekly quota) at an impossible burn rate.
+ */
+function maxBurnablePctForRunway(runwayMs: number, share: number | null, maxPctPerHour: number): number {
+  if (runwayMs <= 0) return 0;
+  const runwayHours = runwayMs / HOUR_MS;
+  if (share === null || !Number.isFinite(share) || share <= 0) {
+    return Math.min(100, runwayHours * maxPctPerHour);
+  }
+  const fullWindows = Math.floor(runwayMs / FIVE_HOUR_MS);
+  const remHours = (runwayMs - fullWindows * FIVE_HOUR_MS) / HOUR_MS;
+  const perFullWindow = Math.min(share, 5 * maxPctPerHour);
+  const partialWindow = remHours > 0 ? Math.min(share, remHours * maxPctPerHour) : 0;
+  return Math.min(100, fullWindows * perFullWindow + partialWindow);
+}
+
+/**
  * Maximum fraction (0..1) of a fresh 100% weekly quota that is physically
  * burnable within `runwayMs` given an optional 5-hour session cap.
  *
- * Without a 5-hour cap, any positive runway is 100% achievable via backlog burn.
- * With a 5-hour cap (`fiveHourSharePct`% of weekly quota per 5h window), you can
- * burn the first window immediately at t=0 and start a new window every 5h, so
- * `runwayMs` fits `Math.ceil(runwayMs / 5h)` windows (e.g. 12h => 3 windows).
+ * Each 5-hour window (`fiveHourSharePct`% of weekly quota) is also bounded by
+ * `MAX_SINGLE_ACCOUNT_BURN_PCT_PER_HOUR` so very short runways cannot assume
+ * instantaneous burn (e.g. 12h with 25%/window fits 3 windows = 75%, while 5m
+ * fits only ~2%).
  */
 export function maxBurnableFraction(runwayMs: number, fiveHourSharePct?: number | null): number {
-  if (runwayMs <= 0) return 0;
-  if (
-    fiveHourSharePct === null ||
-    fiveHourSharePct === undefined ||
-    !Number.isFinite(fiveHourSharePct) ||
-    fiveHourSharePct <= 0
-  ) {
-    return 1;
-  }
-  const windows = Math.ceil(runwayMs / FIVE_HOUR_MS);
-  return Math.min(1, (windows * fiveHourSharePct) / 100);
+  const share =
+    fiveHourSharePct !== null &&
+    fiveHourSharePct !== undefined &&
+    Number.isFinite(fiveHourSharePct) &&
+    fiveHourSharePct > 0
+      ? fiveHourSharePct
+      : null;
+  return maxBurnablePctForRunway(runwayMs, share, MAX_SINGLE_ACCOUNT_BURN_PCT_PER_HOUR) / 100;
 }
 
 export function evaluateCycle(
@@ -467,14 +487,7 @@ export function evaluateCycle(
   const lastResetRunwayMs = lastReset !== undefined ? cycle.endMs - lastReset : 0;
   const lastResetRunwayHours = lastResetRunwayMs / HOUR_MS;
   let lastResetUsableFrac = maxBurnableFraction(lastResetRunwayMs, fiveHourSharePct);
-  if (
-    current &&
-    lastReset !== undefined &&
-    current.nowMs >= lastReset &&
-    current.nowMs < cycle.endMs &&
-    fiveHourSharePct !== null &&
-    fiveHourSharePct > 0
-  ) {
+  if (current && lastReset !== undefined && current.nowMs >= lastReset && current.nowMs < cycle.endMs) {
     // Quota already consumed counts toward this reset. Only the remainder can be lost.
     const { account, nowMs } = current;
     const cap = computeFiveHourBurnCap({
@@ -485,6 +498,7 @@ export function evaluateCycle(
       fiveHourSharePct,
       latestFiveHourUsedPct: account.latestFiveHourUsedPct,
       latestFiveHourResetAtMs: account.latestFiveHourResetAtMs,
+      currentBurnPctPerHour: account.currentBurnPctPerHour,
     });
     lastResetUsableFrac = (100 - cap.lostPct) / 100;
   }
@@ -1242,6 +1256,7 @@ export function planProviderSubscriptions(
       fiveHourSharePct: acc.fiveHourSharePct,
       latestFiveHourUsedPct: acc.latestFiveHourUsedPct,
       latestFiveHourResetAtMs: acc.latestFiveHourResetAtMs,
+      currentBurnPctPerHour: acc.currentBurnPctPerHour,
     });
     if (backlogPct < 3 && cap.lostPct <= 0 && runwayHours > 24 && paceMultiplier < 0.85) return;
 
@@ -1317,6 +1332,7 @@ export function planProviderSubscriptions(
       fiveHourSharePct: r.input.fiveHourSharePct,
       latestFiveHourUsedPct: r.input.latestFiveHourUsedPct,
       latestFiveHourResetAtMs: r.input.latestFiveHourResetAtMs,
+      currentBurnPctPerHour: r.input.currentBurnPctPerHour,
     });
     if (backlogPct < 10 && cap.lostPct <= 0) continue;
     const requiredPctPerHour = remPct / runwayHours;
@@ -1835,7 +1851,8 @@ export function measureFiveHourSharePct(
 
 /**
  * Computes the maximum weekly quota percentage burnable during `[startMs, endMs)`
- * under 5-hour session limits, and any guaranteed unburnable ("lost") percentage.
+ * under 5-hour session limits and single-account burn-rate limits, and any
+ * guaranteed unburnable ("lost") percentage.
  */
 export function computeFiveHourBurnCap(opts: {
   quotaPct: number;
@@ -1845,25 +1862,43 @@ export function computeFiveHourBurnCap(opts: {
   fiveHourSharePct?: number | null;
   latestFiveHourUsedPct?: number | null;
   latestFiveHourResetAtMs?: number | null;
+  currentBurnPctPerHour?: number | null;
 }): {
   sessionCapPctPerHour: number | null;
   maxBurnablePct: number | null;
   lostPct: number;
 } {
-  const share = opts.fiveHourSharePct;
-  if (share === null || share === undefined || !Number.isFinite(share) || share <= 0) {
-    return { sessionCapPctPerHour: null, maxBurnablePct: null, lostPct: 0 };
-  }
   const quotaPct = Math.max(0, Math.min(100, opts.quotaPct));
-  const sessionCapPctPerHour = Math.round((share / 5) * 10) / 10;
+  const share =
+    opts.fiveHourSharePct !== null &&
+    opts.fiveHourSharePct !== undefined &&
+    Number.isFinite(opts.fiveHourSharePct) &&
+    opts.fiveHourSharePct > 0
+      ? opts.fiveHourSharePct
+      : null;
+  const sessionCapPctPerHour = share !== null ? Math.round((share / 5) * 10) / 10 : null;
   const runwayMs = Math.max(0, opts.endMs - opts.startMs);
   if (runwayMs <= 0) {
-    return { sessionCapPctPerHour, maxBurnablePct: 0, lostPct: quotaPct };
+    return {
+      sessionCapPctPerHour,
+      maxBurnablePct: share !== null || quotaPct > 0 ? 0 : null,
+      lostPct: quotaPct,
+    };
   }
 
   const activeNow = opts.startMs <= opts.nowMs && opts.nowMs < opts.endMs;
+  const liveBurn =
+    activeNow &&
+    opts.currentBurnPctPerHour !== null &&
+    opts.currentBurnPctPerHour !== undefined &&
+    Number.isFinite(opts.currentBurnPctPerHour)
+      ? Math.max(0, opts.currentBurnPctPerHour)
+      : 0;
+  const maxRatePctPerHour = Math.max(MAX_SINGLE_ACCOUNT_BURN_PCT_PER_HOUR, liveBurn);
+
   let capPct: number;
   if (
+    share !== null &&
     activeNow &&
     opts.latestFiveHourResetAtMs !== null &&
     opts.latestFiveHourResetAtMs !== undefined &&
@@ -1871,17 +1906,24 @@ export function computeFiveHourBurnCap(opts: {
     opts.latestFiveHourUsedPct !== null &&
     opts.latestFiveHourUsedPct !== undefined
   ) {
+    const firstWindowHours = Math.max(0, Math.min(opts.endMs, opts.latestFiveHourResetAtMs) - opts.nowMs) / HOUR_MS;
     const firstRoom = (share * Math.max(0, 100 - opts.latestFiveHourUsedPct)) / 100;
+    const firstBurnable = Math.min(firstRoom, firstWindowHours * maxRatePctPerHour);
     const afterMs = Math.max(0, opts.endMs - opts.latestFiveHourResetAtMs);
-    const extraWindows = afterMs > 0 ? Math.ceil(afterMs / FIVE_HOUR_MS) : 0;
-    capPct = Math.min(100, firstRoom + extraWindows * share);
+    const afterBurnable = afterMs > 0 ? maxBurnablePctForRunway(afterMs, share, maxRatePctPerHour) : 0;
+    capPct = Math.min(100, firstBurnable + afterBurnable);
   } else {
-    const windows = Math.ceil(runwayMs / FIVE_HOUR_MS);
-    capPct = Math.min(100, windows * share);
+    const effectiveRunwayMs = activeNow ? Math.max(0, opts.endMs - opts.nowMs) : runwayMs;
+    capPct = maxBurnablePctForRunway(effectiveRunwayMs, share, maxRatePctPerHour);
   }
+
   const maxBurnablePct = Math.min(quotaPct, capPct);
   const lostPct = Math.max(0, quotaPct - maxBurnablePct);
-  return { sessionCapPctPerHour, maxBurnablePct, lostPct };
+  return {
+    sessionCapPctPerHour,
+    maxBurnablePct: share !== null || lostPct > 0 ? maxBurnablePct : null,
+    lostPct,
+  };
 }
 
 // ------------------------------------------------------------ DB loader
