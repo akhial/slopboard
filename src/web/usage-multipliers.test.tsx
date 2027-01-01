@@ -1,10 +1,22 @@
 import { expect, test } from "bun:test";
+import { useEffect, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { Board } from "../shared/api.ts";
 import { Models } from "./lists.tsx";
 import { mockBoard, mockPersonDetail } from "./mock.ts";
 import { PersonPage } from "./person-page.tsx";
 import { PoolStrip } from "./pools.tsx";
 import { Spending } from "./spending.tsx";
+import { renderPage } from "./test-dom.ts";
+
+function MeasuredStrip({ board }: { board: Board }) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    Object.defineProperty(window.HTMLElement.prototype, "clientWidth", { configurable: true, value: 420 });
+    setReady(true);
+  }, []);
+  return ready ? <PoolStrip board={board} /> : null;
+}
 
 const prevLocation = globalThis.location;
 if (!prevLocation) {
@@ -52,6 +64,7 @@ test("Spending, Models, PoolStrip, and PersonPage show both with-promo and 1x ba
   const poolsHtml = renderToStaticMarkup(<PoolStrip board={board} />);
   expect(poolsHtml).toContain("u-promo-pill");
   expect(poolsHtml).toContain("2× usage");
+  expect(poolsHtml).toContain("4 Jan 01:00");
   expect(poolsHtml).toContain("Anthropic Holiday 2x usage promotion");
 
   const detail = mockPersonDetail("mira")!;
@@ -93,4 +106,36 @@ test("Spending, Models, PoolStrip, and PersonPage omit promo baseline labels whe
     <PersonPage detail={detail} requestedMonth={null} switching={false} section={null} />,
   );
   expect(personHtml).not.toContain(" base)");
+});
+
+test("PoolStrip draws a vertical promo-end line on the quota forecast graph when promo ends within the forecast window", async () => {
+  const board = mockBoard("7d");
+  board.timezone = "Africa/Algiers";
+  board.generatedAt = "2027-01-01T20:00:00.000Z";
+  const claudePool = board.pools[0]!;
+  const promoEndIso = "2027-01-04T00:00:00.000Z";
+  claudePool.usageMultiplier = {
+    multiplier: 2,
+    startsAt: "2026-12-21T19:00:00.000Z",
+    endsAt: promoEndIso,
+    note: "Anthropic Holiday 2x usage promotion",
+  };
+  claudePool.recorded = [
+    { at: "2026-12-27T00:00:00.000Z", remaining: 340 },
+    { at: "2027-01-01T20:00:00.000Z", remaining: 255 },
+  ];
+  claudePool.projected = [
+    { at: "2027-01-01T20:00:00.000Z", remaining: 255 },
+    { at: promoEndIso, remaining: 145 },
+    { at: "2027-01-09T20:00:00.000Z", remaining: 80 },
+  ];
+
+  await using _page = await renderPage(<MeasuredStrip board={board} />, () => ({}));
+  const marker = document.querySelector(".u-promo-marker");
+  expect(marker).not.toBeNull();
+  expect(marker?.getAttribute("data-promo-end")).toBe(promoEndIso);
+  expect(document.querySelector(".u-promo-line")).not.toBeNull();
+  expect(document.querySelector(".u-promo-dot")).not.toBeNull();
+  expect(document.querySelector(".u-promo-label")?.textContent).toBe("2× ends · Mon 01:00");
+  expect(document.querySelector(".u-promo-pill")?.textContent).toContain("4 Jan 01:00");
 });

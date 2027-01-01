@@ -1,5 +1,5 @@
 import { useId, useRef, type ReactNode } from "react";
-import type { Board, PoolPoint, PoolStatus } from "../shared/api.ts";
+import { type Board, formatUsageMultiplier, type PoolPoint, type PoolStatus } from "../shared/api.ts";
 import { Icon } from "./art.tsx";
 import { useChartCursor } from "./charts.tsx";
 import { providerLabel, useNow } from "./data.ts";
@@ -31,6 +31,21 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
   const bottom = rem * 10;
   const x = (t: number) => left + ((right - left) * (t - start)) / (end - start);
   const y = (v: number) => bottom - (bottom - top) * Math.max(0, Math.min(1, v / Math.max(1, pool.capacity)));
+  const promo = pool.usageMultiplier;
+  const promoFactor = promo && promo.multiplier > 1 ? formatUsageMultiplier(promo.multiplier) : null;
+  const promoStartMs = promo ? Date.parse(promo.startsAt) : NaN;
+  const promoEndMs = promo?.endsAt ? Date.parse(promo.endsAt) : NaN;
+  const hasPromoEnd = promoFactor !== null && Number.isFinite(promoEndMs) && promoEndMs >= start && promoEndMs <= end;
+  const promoX = hasPromoEnd ? x(promoEndMs) : 0;
+  const promoStartX = hasPromoEnd && Number.isFinite(promoStartMs) ? x(Math.max(start, promoStartMs)) : left;
+  const promoPoint = hasPromoEnd
+    ? (pool.projected.find((p) => Math.abs(Date.parse(p.at) - promoEndMs) <= 60_000) ?? null)
+    : null;
+  const promoLabel = hasPromoEnd ? `${promoFactor} ends · ${clock.dayTime(promoEndMs)}` : "";
+  const promoLabelWidth = promoLabel.length * (rem * 0.44) + 10;
+  const promoLabelAnchor =
+    right - promoX >= promoLabelWidth ? "start" : promoX - left >= promoLabelWidth ? "end" : "end";
+  const promoLabelX = promoLabelAnchor === "start" ? promoX + 5 : promoX - left >= promoLabelWidth ? promoX - 5 : right;
   const path = (pts: PoolPoint[]) =>
     pts.map((p, i) => `${i ? "L" : "M"}${x(Date.parse(p.at))} ${y(p.remaining)}`).join(" ");
   const recorded = path(pool.recorded);
@@ -92,9 +107,30 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
                   fill={`url(#${gradient})`}
                 />
               )}
+              {hasPromoEnd && promoX > promoStartX && (
+                <rect
+                  x={promoStartX}
+                  y={top}
+                  width={promoX - promoStartX}
+                  height={bottom - top}
+                  className="u-promo-band"
+                />
+              )}
               <path d={recorded} fill="none" stroke="var(--prov)" strokeWidth={2.5} strokeLinejoin="round" />
               <path d={path(pool.projected)} fill="none" stroke="var(--prov)" strokeWidth={2} strokeDasharray="5 4" />
               <line x1={x(now)} x2={x(now)} y1={top} y2={bottom} className="u-crosshair" />
+              {hasPromoEnd && (
+                <g className="u-promo-marker" data-promo-end={promo?.endsAt ?? undefined}>
+                  <title>
+                    {[promo?.note, `${promoFactor} promo ends ${clock.stamp(promoEndMs)}`].filter(Boolean).join(" · ")}
+                  </title>
+                  <line x1={promoX} x2={promoX} y1={top} y2={bottom} className="u-promo-line" />
+                  {promoPoint && <circle cx={promoX} cy={y(promoPoint.remaining)} r={3.8} className="u-promo-dot" />}
+                  <text x={promoLabelX} y={top + 11} textAnchor={promoLabelAnchor} className="u-promo-label">
+                    {promoLabel}
+                  </text>
+                </g>
+              )}
               <circle
                 cx={x(now)}
                 cy={y(pool.remaining)}
@@ -129,6 +165,7 @@ function Forecast({ pool, now, timezone }: { pool: PoolStatus; now: number; time
               <>
                 {active >= pool.recorded.length ? "Projected" : "Recorded"} · {clock.dayTime(current.at)} ·{" "}
                 <strong>{Math.round(current.remaining)}%</strong>
+                {hasPromoEnd && Math.abs(Date.parse(current.at) - promoEndMs) <= 60_000 && <> · {promoFactor} ends</>}
               </>
             )}
           </div>
@@ -200,9 +237,7 @@ function PoolCard({ pool, now, timezone }: { pool: PoolStatus; now: number; time
   const clock = clockFor(timezone);
   const urgent = ratio <= 0.12;
   const promo = pool.usageMultiplier;
-  const promoFactor = promo
-    ? `${Number.isInteger(promo.multiplier) ? promo.multiplier : promo.multiplier.toFixed(1)}×`
-    : null;
+  const promoFactor = promo ? formatUsageMultiplier(promo.multiplier) : null;
   const promoTitle = promo
     ? [promo.note, promo.endsAt ? `Ends ${clock.stamp(promo.endsAt)}` : null].filter(Boolean).join(" · ") || undefined
     : undefined;
@@ -215,7 +250,9 @@ function PoolCard({ pool, now, timezone }: { pool: PoolStatus; now: number; time
           {promo && promoFactor && (
             <span className="u-promo-pill" title={promoTitle}>
               {promoFactor} usage
-              {promo.endsAt ? ` · until ${clock.dayOfMonth(promo.endsAt)} ${clock.month(promo.endsAt)}` : ""}
+              {promo.endsAt
+                ? ` · until ${clock.dayOfMonth(promo.endsAt)} ${clock.month(promo.endsAt)} ${clock.time(promo.endsAt)}`
+                : ""}
             </span>
           )}
         </h3>

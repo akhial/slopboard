@@ -67,6 +67,7 @@ const BOARD: Spec = {
       provider: "string",
       account: "string",
       kind: "string",
+      promoMultiplier: "number?",
       severity: "string",
       startAt: "iso",
       endAt: "iso",

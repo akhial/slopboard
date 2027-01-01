@@ -183,6 +183,68 @@ test("active sprints show quota pace without token estimates and local dates acr
   expect(html).not.toContain("Reminders");
 });
 
+test("promo-end sprints show the promo multiplier, pool target, required %/h, and on-pace state", () => {
+  const board = mockBoard("7d");
+  board.timezone = "Africa/Algiers";
+  board.reminders = [];
+  board.burnSprints = [
+    {
+      ...board.burnSprints[0]!,
+      provider: "claude",
+      account: "All 6 accounts",
+      kind: "promo-end",
+      promoMultiplier: 2,
+      startAt: "2027-01-01T20:00:00Z",
+      endAt: "2027-01-04T00:00:00Z",
+      activeNow: true,
+      quotaPct: 455,
+      runwayHours: 52,
+      requiredPctPerHour: 8.8,
+      normalPctPerHour: 4.2,
+      paceMultiplier: 2.1,
+      backlogPct: 237,
+      requiredTokens: 27_300_000_000,
+      requiredTokensPerHour: 525_000_000,
+      backlogTokens: 14_200_000_000,
+      atRiskUsd: 54.42,
+      lostPct: 0,
+      lostTokens: null,
+      lostUsd: 0,
+    },
+  ];
+  const html = renderToStaticMarkup(<Plan board={board} />);
+  for (const label of [
+    "Active now",
+    "Burn before 2× promo ends",
+    "All 6 accounts",
+    "21:00 – Mon 4 Jan 01:00",
+    "2d 4h left",
+    "27.3B tokens",
+    "(455%)",
+    "$54.42 at risk",
+    "8.8%/h",
+    "2.1× normal",
+  ]) {
+    expect(html).toContain(label);
+  }
+
+  // On-pace promo-end sprint without token estimates shows "of pool" and "On pace".
+  board.burnSprints = [
+    {
+      ...board.burnSprints[0]!,
+      backlogPct: 0,
+      requiredTokens: null,
+      requiredTokensPerHour: null,
+      backlogTokens: null,
+      atRiskUsd: 0,
+    },
+  ];
+  const onPaceHtml = renderToStaticMarkup(<Plan board={board} />);
+  expect(onPaceHtml).toContain("455% of pool");
+  expect(onPaceHtml).toContain("On pace");
+  expect(onPaceHtml).not.toContain("$0 at risk");
+});
+
 test("only admins can mark cancellation and undo it on due-now reminder rows", async () => {
   const board = mockBoard("7d");
   const reminder = board.reminders[0]!;

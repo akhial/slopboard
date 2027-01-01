@@ -245,6 +245,11 @@ export interface ActiveUsageMultiplier {
   note: string | null;
 }
 
+/** Formats a usage multiplier factor for labels, e.g. 2 -> "2×", 1.5 -> "1.5×". */
+export function formatUsageMultiplier(multiplier: number): string {
+  return `${Number.isInteger(multiplier) ? multiplier : multiplier.toFixed(1)}×`;
+}
+
 /** Live weekly quota pool summary for one provider (no account identifiers). */
 export interface PoolStatus {
   /** Provider id, e.g. "claude", "codex", "antigravity". */
@@ -280,17 +285,19 @@ export interface PoolStatus {
 /** Tight-runway window where normal burn won't drain quota before cutoff ("required token burn"). */
 export interface BurnSprintAlert {
   provider: string;
-  /** Upstream account label (for operator context). */
+  /** Upstream account label, or pool scope label (e.g. "All 6 accounts") for promo-end sprints. */
   account: string;
-  kind: "expiry-cliff" | "reset-overflow";
+  kind: "expiry-cliff" | "reset-overflow" | "promo-end";
+  /** Active usage multiplier dropping at `endAt` (e.g. 2 for a 2× promo), or null for non-promo sprints. */
+  promoMultiplier: number | null;
   severity: "high" | "medium";
   /** ISO start timestamp of the sprint window (max(now, lastReset)). */
   startAt: string;
-  /** ISO cutoff timestamp (subscription expiry or weekly reset). */
+  /** ISO cutoff timestamp (subscription expiry, weekly reset, or promo end). */
   endAt: string;
   /** True when the sprint window is active right now (`startAt <= now < endAt`). */
   activeNow: boolean;
-  /** Weekly quota percentage to burn during this window (0..100). */
+  /** Weekly quota percentage to burn during this window (0..100 per account; may exceed 100 for pool-wide promo sprints). */
   quotaPct: number;
   /** Remaining runway in hours. */
   runwayHours: number;

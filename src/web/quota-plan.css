@@ -123,6 +123,10 @@
   background: color-mix(in srgb, var(--accent) 13%, var(--card));
   color: light-dark(#c23210, #ff875b);
 }
+.u-burn[data-kind="promo-end"] .u-plan-marker {
+  background: color-mix(in srgb, var(--gold) 18%, var(--card));
+  color: var(--hot);
+}
 .u-plan-task > strong,
 .u-plan-task h3 {
   font: 740 1.05rem / 1.25 var(--display);
@@ -174,10 +178,20 @@
 .u-burn-target strong {
   font-size: 0.95rem;
 }
+.u-burn-target strong small {
+  font-size: 0.8rem;
+  font-weight: 560;
+  color: var(--muted);
+}
 .u-burn-amounts {
   display: inline-flex;
   align-items: baseline;
   gap: 0.55rem;
+}
+.u-burn-ok {
+  color: var(--green);
+  font-size: 0.81rem;
+  font-weight: 650;
 }
 .u-burn-risk {
   color: var(--hot);

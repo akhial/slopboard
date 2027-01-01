@@ -159,6 +159,27 @@
   stroke-width: 1;
   stroke-dasharray: 4 3;
 }
+.u-promo-band {
+  fill: color-mix(in srgb, var(--hot) 6%, transparent);
+}
+.u-promo-line {
+  stroke: var(--hot);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.u-promo-dot {
+  fill: var(--hot);
+  stroke: var(--card);
+  stroke-width: 1.5;
+}
+.u-chart text.u-promo-label {
+  fill: var(--hot);
+  font: 650 0.68rem / 1 var(--mono);
+  paint-order: stroke;
+  stroke: var(--card);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
 .u-summary {
   display: flex;
   justify-content: space-between;
