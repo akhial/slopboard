@@ -1,12 +1,22 @@
 import { expect, test } from "bun:test";
 import { useEffect, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { Board } from "../shared/api.ts";
 import { Models } from "./lists.tsx";
 import { mockBoard, mockPersonDetail } from "./mock.ts";
 import { PersonPage } from "./person-page.tsx";
 import { PoolStrip } from "./pools.tsx";
 import { Spending } from "./spending.tsx";
 import { renderPage } from "./test-dom.ts";
+
+function MeasuredStrip({ board }: { board: Board }) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    Object.defineProperty(window.HTMLElement.prototype, "clientWidth", { configurable: true, value: 420 });
+    setReady(true);
+  }, []);
+  return ready ? <PoolStrip board={board} /> : null;
+}
 
 const prevLocation = globalThis.location;
 if (!prevLocation) {
@@ -120,16 +130,7 @@ test("PoolStrip draws a vertical promo-end line on the quota forecast graph when
     { at: "2027-01-09T20:00:00.000Z", remaining: 80 },
   ];
 
-  function MeasuredStrip() {
-    const [ready, setReady] = useState(false);
-    useEffect(() => {
-      Object.defineProperty(window.HTMLElement.prototype, "clientWidth", { configurable: true, value: 420 });
-      setReady(true);
-    }, []);
-    return ready ? <PoolStrip board={board} /> : null;
-  }
-
-  await using _page = await renderPage(<MeasuredStrip />, () => ({}));
+  await using _page = await renderPage(<MeasuredStrip board={board} />, () => ({}));
   const marker = document.querySelector(".u-promo-marker");
   expect(marker).not.toBeNull();
   expect(marker?.getAttribute("data-promo-end")).toBe(promoEndIso);
