@@ -431,4 +431,44 @@ describe("buildPoolStatuses", () => {
     expect(plusOnly[0]!.capacity).toBe(100);
     expect(plusOnly[0]!.remaining).toBe(80);
   });
+
+  test("records an exact projected waypoint when an active usage-multiplier promo ends within the forecast horizon", () => {
+    const now = Date.parse("2027-01-01T20:00:00.000Z");
+    const promoEnd = Date.parse("2027-01-04T00:00:00.000Z"); // 52h ahead
+    const reset = Date.parse("2027-01-06T00:00:00.000Z");
+    const pools = buildPoolStatuses(
+      [
+        {
+          provider: "claude",
+          source: "c1",
+          explicitPlan: "max20",
+          samples: [
+            { tsMs: now - 1 * HOUR, usedPct: 19, resetAtMs: reset },
+            { tsMs: now - 5 * MIN, usedPct: 20, resetAtMs: reset },
+          ],
+        },
+      ],
+      now,
+      null,
+      [
+        {
+          id: 1,
+          provider: "claude",
+          multiplier: 2,
+          startsAtMs: Date.parse("2026-12-21T19:00:00.000Z"),
+          endsAtMs: promoEnd,
+          note: "Anthropic Holiday 2x usage promotion",
+        },
+      ],
+    );
+
+    expect(pools).toHaveLength(1);
+    const claude = pools[0]!;
+    expect(claude.usageMultiplier?.endsAt).toBe("2027-01-04T00:00:00.000Z");
+    const atPromoEnd = claude.projected.find((p) => p.at === "2027-01-04T00:00:00.000Z");
+    expect(atPromoEnd).toBeDefined();
+    // 80% remaining burning ~1.09%/h for 52h => ~23.3% left at promo end.
+    expect(atPromoEnd!.remaining).toBeGreaterThan(20);
+    expect(atPromoEnd!.remaining).toBeLessThan(30);
+  });
 });

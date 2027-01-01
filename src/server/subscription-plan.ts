@@ -16,6 +16,7 @@ import {
   type AdminSubscription,
   type AdminTargetRange,
   type BurnSprintAlert,
+  formatUsageMultiplier,
   type RotationBudgetEstimate,
   canUncancel as providerCanUncancel,
   recommendedSlotsForTarget,
@@ -23,12 +24,13 @@ import {
   type SubscriptionReminder,
 } from "../shared/api.ts";
 import { type Db, num, numOrNull } from "./db.ts";
-import { currentPoolBurnRates, type PoolAccountInput } from "./pools.ts";
+import { currentPoolBurnRates, defaultPlanWeights, type PoolAccountInput } from "./pools.ts";
 import { planRotationBudget } from "./rotation-budget.ts";
 import {
   type AccountSummary,
   type BillingCycle,
   billingCycleFor,
+  canonicalPlan,
   defaultPlanMonthlyCost,
   extractTierSegments,
   filterGlitchSamples,
@@ -41,6 +43,7 @@ import {
 } from "./subscriptions.ts";
 import {
   averageUsageMultiplierOver,
+  endingUsagePromosFor,
   loadUsageMultipliers,
   usageMultiplierAt,
   type UsageMultiplierWindow,
@@ -199,8 +202,9 @@ export interface BurnSprint {
   startMs: number;
   endIso: string;
   endMs: number;
-  kind: "expiry-cliff" | "reset-overflow";
-  /** Weekly quota percentage to burn during this window (0..100). */
+  kind: "expiry-cliff" | "reset-overflow" | "promo-end";
+  promoMultiplier: number | null;
+  /** Weekly quota percentage to burn during this window (0..100 per account; may exceed 100 for pool-wide promo sprints). */
   quotaPct: number;
   runwayHours: number;
   requiredPctPerHour: number;
@@ -1339,6 +1343,7 @@ export function planProviderSubscriptions(
       endIso: new Date(endMs).toISOString(),
       endMs,
       kind: "expiry-cliff",
+      promoMultiplier: null,
       quotaPct: Math.round(quotaPct),
       runwayHours: Math.round(runwayHours * 10) / 10,
       requiredPctPerHour: Math.round(requiredPctPerHour * 10) / 10,
@@ -1401,6 +1406,7 @@ export function planProviderSubscriptions(
       endIso: new Date(nextResetMs).toISOString(),
       endMs: nextResetMs,
       kind: "reset-overflow",
+      promoMultiplier: null,
       quotaPct: Math.round(remPct),
       runwayHours: Math.round(runwayHours * 10) / 10,
       requiredPctPerHour: Math.round(requiredPctPerHour * 10) / 10,
@@ -1421,6 +1427,209 @@ export function planProviderSubscriptions(
       severity: cap.lostPct > 0 || runwayHours <= 12 || backlogPct >= 30 ? "high" : "medium",
       note: `${Math.round(remPct)}% left before weekly reset (~${Math.round(shown.backlogPct)}% backlog needed)`,
     });
+  }
+
+  // Pool-wide promo-end burn sprints: when a boosted usage-multiplier promotion ends
+  // within the next 7 days, leaving pool quota unburned forfeits the bonus tokens.
+  const endingPromos = endingUsagePromosFor(opts.usageMultipliers ?? [], provider, nowMs, nowMs + WEEK_MS);
+  if (endingPromos.length > 0) {
+    const activeRecs = recs.filter((r) => r.state !== "lapsed" && (r.plannedEndMs === null || r.plannedEndMs > nowMs));
+    if (activeRecs.length > 0) {
+      const weights = defaultPlanWeights(
+        provider,
+        activeRecs.map((r) => canonicalPlan(provider, r.input.plan)),
+        [],
+      );
+      const weightOf = (plan: string | null) => weights.get(canonicalPlan(provider, plan)) ?? 1;
+
+      for (const promo of endingPromos) {
+        const baseStartMs = Math.max(nowMs, promo.startsAtMs);
+        if (promo.endsAtMs <= baseStartMs) continue;
+
+        let initialRemWeighted = 0;
+        let totalQuotaPct = 0;
+        let totalLostPct = 0;
+        let earliestRefillMs: number | null = null;
+        let contributingAccounts = 0;
+        let singleAccountSource: string | null = null;
+        let livePoolBurn: number | null = null;
+        for (const r of activeRecs) {
+          if (r.input.currentBurnPctPerHour !== null && r.input.currentBurnPctPerHour !== undefined) {
+            livePoolBurn = Math.max(0, r.input.currentBurnPctPerHour * weightOf(r.input.plan));
+            break;
+          }
+        }
+        let totalWeight = 0;
+        let totalMonthlyUsd = 0;
+        let allFiveHourLimited = true;
+        let poolSessionCapPerHour = 0;
+
+        for (const r of activeRecs) {
+          const acc = r.input;
+          const accountCutoff = r.plannedEndMs !== null ? Math.min(promo.endsAtMs, r.plannedEndMs) : promo.endsAtMs;
+          if (accountCutoff <= baseStartMs) continue;
+
+          const w = weightOf(acc.plan);
+          let accountContributed = false;
+
+          const resets =
+            acc.resetAnchorMs !== null ? resetsInRange(baseStartMs + MINUTE_MS, accountCutoff, acc.resetAnchorMs) : [];
+          const rem0 =
+            baseStartMs <= nowMs && acc.latestUsedPct !== null
+              ? Math.max(0, Math.min(100, 100 - acc.latestUsedPct))
+              : 0;
+
+          if (rem0 > 0) {
+            const firstEnd = resets[0] ?? accountCutoff;
+            const cap0 = computeFiveHourBurnCap({
+              quotaPct: rem0,
+              startMs: baseStartMs,
+              endMs: firstEnd,
+              nowMs,
+              fiveHourSharePct: acc.fiveHourSharePct,
+              latestFiveHourUsedPct: acc.latestFiveHourUsedPct,
+              latestFiveHourResetAtMs: acc.latestFiveHourResetAtMs,
+              currentBurnPctPerHour: acc.currentBurnPctPerHour,
+            });
+            if (firstEnd < promo.endsAtMs) {
+              // Any overflow before an earlier reset/expiry vanishes then, not at promo end.
+              const burnable0 = cap0.maxBurnablePct !== null ? Math.min(rem0, cap0.maxBurnablePct) : rem0;
+              if (burnable0 > 0) {
+                initialRemWeighted += w * burnable0;
+                totalQuotaPct += w * burnable0;
+                accountContributed = true;
+              }
+            } else {
+              initialRemWeighted += w * rem0;
+              totalQuotaPct += w * rem0;
+              totalLostPct += w * cap0.lostPct;
+              accountContributed = true;
+            }
+          }
+
+          for (let k = 0; k < resets.length; k++) {
+            const segStart = resets[k]!;
+            const segEnd = resets[k + 1] ?? accountCutoff;
+            if (segEnd <= segStart) continue;
+            if (earliestRefillMs === null || segStart < earliestRefillMs) earliestRefillMs = segStart;
+            const capK = computeFiveHourBurnCap({
+              quotaPct: 100,
+              startMs: segStart,
+              endMs: segEnd,
+              nowMs,
+              fiveHourSharePct: acc.fiveHourSharePct,
+              currentBurnPctPerHour: acc.currentBurnPctPerHour,
+            });
+            if (segEnd < promo.endsAtMs) {
+              const burnableK = capK.maxBurnablePct !== null ? Math.min(100, capK.maxBurnablePct) : 100;
+              if (burnableK > 0) {
+                totalQuotaPct += w * burnableK;
+                accountContributed = true;
+              }
+            } else {
+              totalQuotaPct += w * 100;
+              totalLostPct += w * capK.lostPct;
+              accountContributed = true;
+            }
+          }
+
+          if (accountContributed) {
+            contributingAccounts += 1;
+            singleAccountSource = acc.source;
+            totalWeight += w;
+            totalMonthlyUsd += acc.monthlyCostUsd;
+            if (
+              acc.fiveHourSharePct !== null &&
+              acc.fiveHourSharePct !== undefined &&
+              Number.isFinite(acc.fiveHourSharePct) &&
+              acc.fiveHourSharePct > 0
+            ) {
+              poolSessionCapPerHour += (w * acc.fiveHourSharePct) / 5;
+            } else {
+              allFiveHourLimited = false;
+            }
+          }
+        }
+
+        if (totalQuotaPct < 5 || contributingAccounts === 0) continue;
+
+        const startMs =
+          initialRemWeighted < 0.5 && earliestRefillMs !== null && earliestRefillMs > baseStartMs
+            ? earliestRefillMs
+            : baseStartMs;
+        const runwayHours = (promo.endsAtMs - startMs) / HOUR_MS;
+        if (runwayHours <= 0) continue;
+
+        const requiredPctPerHour = totalQuotaPct / runwayHours;
+        const useLive = startMs <= nowMs && livePoolBurn !== null;
+        const normalPctPerHour = useLive ? livePoolBurn! : drainCurve.avgPctPerHour;
+        const expectedNormalPct = Math.min(totalQuotaPct, normalPctPerHour * runwayHours);
+        const backlogPct = Math.max(0, totalQuotaPct - expectedNormalPct);
+        const paceMultiplier = normalPctPerHour > 0 ? requiredPctPerHour / normalPctPerHour : useLive ? 0 : 1;
+
+        const sessionCapPctPerHour =
+          allFiveHourLimited && poolSessionCapPerHour > 0 ? Math.round(poolSessionCapPerHour * 10) / 10 : null;
+        const maxBurnablePct =
+          totalLostPct > 0 || sessionCapPctPerHour !== null ? Math.max(0, totalQuotaPct - totalLostPct) : null;
+
+        const tpqw = tokensPerQuotaWeekFor(startMs, promo.endsAtMs);
+        const requiredTokens = tpqw !== null ? Math.round((totalQuotaPct / 100) * tpqw) : null;
+        const requiredTokensPerHour = requiredTokens !== null ? Math.round(requiredTokens / runwayHours) : null;
+        const backlogTokens = tpqw !== null ? Math.round((backlogPct / 100) * tpqw) : null;
+        const lostTokens = tpqw !== null && totalLostPct > 0 ? Math.round((totalLostPct / 100) * tpqw) : null;
+
+        const poolSteadyPer100Pct =
+          totalWeight > 0 ? totalMonthlyUsd / totalWeight / STEADY_WEEKS_PER_MONTH : steadyCostPerReset;
+        const promoLossFraction = (promo.multiplier - promo.afterMultiplier) / promo.multiplier;
+        const burnableBacklogPct = Math.max(
+          0,
+          Math.min(totalQuotaPct, maxBurnablePct ?? totalQuotaPct) - expectedNormalPct,
+        );
+        const atRiskUsd = Math.round((burnableBacklogPct / 100) * poolSteadyPer100Pct * promoLossFraction * 100) / 100;
+        const lostUsd = Math.round((totalLostPct / 100) * poolSteadyPer100Pct * promoLossFraction * 100) / 100;
+
+        const factor = formatUsageMultiplier(promo.multiplier);
+        const severity: "high" | "medium" =
+          totalLostPct > 0 || runwayHours <= 24 || backlogPct >= 50 || paceMultiplier >= 1.25 ? "high" : "medium";
+        const sourceLabel =
+          contributingAccounts === 1 && singleAccountSource
+            ? singleAccountSource
+            : contributingAccounts === activeRecs.length
+              ? `All ${contributingAccounts} accounts`
+              : `${contributingAccounts} of ${activeRecs.length} accounts`;
+        burnSprints.push({
+          source: sourceLabel,
+          startIso: new Date(startMs).toISOString(),
+          startMs,
+          endIso: new Date(promo.endsAtMs).toISOString(),
+          endMs: promo.endsAtMs,
+          kind: "promo-end",
+          promoMultiplier: promo.multiplier,
+          quotaPct: Math.round(totalQuotaPct),
+          runwayHours: Math.round(runwayHours * 10) / 10,
+          requiredPctPerHour: Math.round(requiredPctPerHour * 10) / 10,
+          normalPctPerHour: Math.round(normalPctPerHour * 10) / 10,
+          paceMultiplier: Math.round(paceMultiplier * 10) / 10,
+          expectedNormalPct: Math.round(expectedNormalPct),
+          backlogPct: Math.round(backlogPct),
+          requiredTokens,
+          requiredTokensPerHour,
+          backlogTokens,
+          atRiskUsd,
+          sessionCapPctPerHour,
+          maxBurnablePct: maxBurnablePct !== null ? Math.round(maxBurnablePct) : null,
+          lostPct: Math.round(totalLostPct),
+          lostTokens,
+          lostUsd,
+          realAnchorRunwayHours: null,
+          severity,
+          note:
+            backlogPct >= 1
+              ? `burn pool before ${factor} promo ends (~${Math.round(backlogPct)}% backlog needed)`
+              : `on pace before ${factor} promo ends`,
+        });
+      }
+    }
   }
 
   const countActive = () => slots.filter((s) => s.active).length;
@@ -1801,7 +2010,7 @@ export function planProviderSubscriptions(
 
   charges.sort((a, b) => a.date.localeCompare(b.date) || a.source.localeCompare(b.source));
   schedule.sort((a, b) => a.tsMs - b.tsMs || a.source.localeCompare(b.source));
-  burnSprints.sort((a, b) => a.startMs - b.startMs || a.source.localeCompare(b.source));
+  burnSprints.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.source.localeCompare(b.source));
 
   return {
     provider,
@@ -2225,12 +2434,16 @@ export async function buildSubscriptionPlans(
     void provider;
   }
 
-  // Choose providers to plan: explicit filter, else default to providers with >= 2 accounts (or all if none have >= 2).
+  // Choose providers to plan: explicit filter, else default to providers with >= 2 accounts (or all if none have >= 2),
+  // plus any provider with a rotation budget or an ending usage-multiplier promo.
   let providers = [...inputsByProvider.keys()].sort();
   if (!providerFilter) {
     const hasMultiple = (p: string) => (inputsByProvider.get(p)?.length ?? 0) >= 2;
+    const hasEndingPromo = (p: string) => endingUsagePromosFor(usageMultipliers, p, nowMs, nowMs + WEEK_MS).length > 0;
     if (providers.some(hasMultiple))
-      providers = providers.filter((p) => hasMultiple(p) || resolveProviderTarget(opts.target, p)?.budget);
+      providers = providers.filter(
+        (p) => hasMultiple(p) || resolveProviderTarget(opts.target, p)?.budget || hasEndingPromo(p),
+      );
   }
 
   // Pull hourly burn curve per provider over the last 21 days.
@@ -2366,6 +2579,7 @@ export function extractBoardSubscriptionOps(
         provider: plan.provider,
         account: b.source,
         kind: b.kind,
+        promoMultiplier: b.promoMultiplier,
         severity: b.severity,
         startAt: b.startIso,
         endAt: b.endIso,
@@ -2447,7 +2661,12 @@ export function extractBoardSubscriptionOps(
     }
   }
 
-  burnSprints.sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt) || a.account.localeCompare(b.account));
+  burnSprints.sort(
+    (a, b) =>
+      Date.parse(a.startAt) - Date.parse(b.startAt) ||
+      Date.parse(a.endAt) - Date.parse(b.endAt) ||
+      a.account.localeCompare(b.account),
+  );
   reminders.sort(
     (a, b) =>
       a.dueDate.localeCompare(b.dueDate) || a.action.localeCompare(b.action) || a.account.localeCompare(b.account),

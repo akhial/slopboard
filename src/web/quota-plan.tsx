@@ -1,5 +1,11 @@
 import { useState } from "react";
-import type { AdminCancelSubscriptionResult, Board, BurnSprintAlert, SubscriptionReminder } from "../shared/api.ts";
+import {
+  type AdminCancelSubscriptionResult,
+  type Board,
+  type BurnSprintAlert,
+  formatUsageMultiplier,
+  type SubscriptionReminder,
+} from "../shared/api.ts";
 import { adminRequest, errorText } from "./admin.ts";
 import { Icon } from "./art.tsx";
 import { providerLabel } from "./data.ts";
@@ -140,12 +146,26 @@ function BurnTarget({ sprint: s }: { sprint: BurnSprintAlert }) {
   const normal = Math.min(Math.max(0, total - backlog), burnable);
   const atRisk = Math.max(0, burnable - normal);
   const format = (n: number) => (tokens ? compact(n) : `${n}%`);
+  const onPace = s.kind === "promo-end" && s.atRiskUsd === 0 && s.lostUsd === 0;
   return (
     <span className="u-burn-target">
       <span>
-        <strong>{requiredTokens !== null ? `${compact(requiredTokens)} tokens` : `${s.quotaPct}% of quota`}</strong>
+        <strong>
+          {requiredTokens !== null ? (
+            <>
+              {compact(requiredTokens)} tokens
+              {s.kind === "promo-end" && <small> ({s.quotaPct}%)</small>}
+            </>
+          ) : (
+            `${s.quotaPct}% of ${s.kind === "promo-end" ? "pool" : "quota"}`
+          )}
+        </strong>
         <span className="u-burn-amounts">
-          {(s.lostUsd === 0 || s.atRiskUsd > 0) && <span className="u-burn-risk">{usd(s.atRiskUsd)} at risk</span>}
+          {onPace ? (
+            <span className="u-burn-ok">On pace</span>
+          ) : (
+            (s.lostUsd === 0 || s.atRiskUsd > 0) && <span className="u-burn-risk">{usd(s.atRiskUsd)} at risk</span>
+          )}
           {s.lostUsd > 0 && <span className="u-burn-lost">{usd(s.lostUsd)} lost</span>}
         </span>
       </span>
@@ -165,13 +185,23 @@ function BurnTarget({ sprint: s }: { sprint: BurnSprintAlert }) {
   );
 }
 
+function sprintHeading(s: BurnSprintAlert): string {
+  if (s.kind === "expiry-cliff") return "Burn before expiry";
+  if (s.kind === "promo-end") {
+    return s.promoMultiplier !== null
+      ? `Burn before ${formatUsageMultiplier(s.promoMultiplier)} promo ends`
+      : "Burn before promo ends";
+  }
+  return "Burn before reset";
+}
+
 function Sprint({ sprint: s, clock }: { sprint: BurnSprintAlert; clock: Clock }) {
   const start = clock.date(s.startAt);
   const end = clock.date(s.endAt);
   const times = `${clock.time(s.startAt)} – ${start !== end ? end + " " : ""}${clock.time(s.endAt)}`;
   const seconds = (Date.parse(s.endAt) - Date.parse(s.startAt)) / 1000;
   return (
-    <li className="u-burn" data-now={s.activeNow}>
+    <li className="u-burn" data-now={s.activeNow} data-kind={s.kind}>
       <div className="u-plan-row">
         <time className="u-plan-date" dateTime={s.startAt} title={start}>
           <span>{s.activeNow ? "Active now" : clock.weekday(s.startAt)}</span>
@@ -183,7 +213,7 @@ function Sprint({ sprint: s, clock }: { sprint: BurnSprintAlert; clock: Clock })
         <span className="u-plan-task">
           <strong>
             {!s.activeNow && <span className="sr-only">Upcoming · </span>}
-            Burn before {s.kind === "expiry-cliff" ? "expiry" : "reset"}
+            {sprintHeading(s)}
           </strong>
           <Account {...s} />
           <span className="u-caption u-burn-time">

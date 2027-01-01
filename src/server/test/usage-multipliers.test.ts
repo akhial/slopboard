@@ -4,7 +4,12 @@ import { hashApiKey, insertEvents, normalizeRecord } from "../ingest.ts";
 import { buildPersonDetail } from "../person.ts";
 import { buildPoolStatuses } from "../pools.ts";
 import { ensureRollupsFresh } from "../rollups.ts";
-import { buildDrainCurve, buildSubscriptionPlans, planProviderSubscriptions } from "../subscription-plan.ts";
+import {
+  buildDrainCurve,
+  buildSubscriptionPlans,
+  extractBoardSubscriptionOps,
+  planProviderSubscriptions,
+} from "../subscription-plan.ts";
 import {
   type AttrEvent,
   attributeAccountEvents,
@@ -20,6 +25,7 @@ import { usageRecord } from "../synthetic.ts";
 import {
   activeUsageMultiplierAt,
   averageUsageMultiplierOver,
+  endingUsagePromosFor,
   loadUsageMultipliers,
   type UsageMultiplierWindow,
   usageMultiplierAt,
@@ -103,6 +109,49 @@ describe("usage-multipliers helpers", () => {
         Date.parse("2026-12-26T12:00:00Z"),
       ),
     ).toBeCloseTo(2.5, 9);
+  });
+
+  test("endingUsagePromosFor returns upcoming multiplier step-downs and ignores seamless extensions", () => {
+    // Christmas 3x drops to 2x on Dec 26 00:00Z; holiday 2x drops to 1x on Jan 4 00:00Z.
+    const both = endingUsagePromosFor(windows, "claude", Date.parse("2026-12-25T12:00:00Z"), PROMO_END + DAY);
+    expect(both).toEqual([
+      {
+        multiplier: 3,
+        afterMultiplier: 2,
+        startsAtMs: Date.parse("2026-12-25T00:00:00Z"),
+        endsAtMs: Date.parse("2026-12-26T00:00:00Z"),
+        note: "Christmas 3x boost",
+      },
+      {
+        multiplier: 2,
+        afterMultiplier: 1,
+        startsAtMs: PROMO_START,
+        endsAtMs: PROMO_END,
+        note: "Anthropic Holiday 2x usage promotion",
+      },
+    ]);
+
+    // Horizon excludes cutoffs after horizonEndMs or at/before nowMs.
+    expect(endingUsagePromosFor(windows, "claude", PROMO_END, PROMO_END + 7 * DAY)).toEqual([]);
+    expect(endingUsagePromosFor(windows, "claude", Date.parse("2026-12-26T00:00:00Z"), PROMO_END - HOUR)).toEqual([]);
+    expect(endingUsagePromosFor(windows, "codex", PROMO_START, PROMO_END + DAY)).toEqual([]);
+
+    // Seamlessly extended 2x promo has no cliff at the first window's end — only at the extended end.
+    const extended: UsageMultiplierWindow[] = [
+      { id: 1, provider: "claude", multiplier: 2, startsAtMs: PROMO_START, endsAtMs: PROMO_END, note: "Initial" },
+      {
+        id: 2,
+        provider: "claude",
+        multiplier: 2,
+        startsAtMs: PROMO_END,
+        endsAtMs: PROMO_END + 3 * DAY,
+        note: "Extended",
+      },
+    ];
+    const cutoffs = endingUsagePromosFor(extended, "claude", PROMO_END - 2 * DAY, PROMO_END + 7 * DAY);
+    expect(cutoffs).toHaveLength(1);
+    expect(cutoffs[0]!.endsAtMs).toBe(PROMO_END + 3 * DAY);
+    expect(cutoffs[0]!.note).toBe("Extended");
   });
 });
 
@@ -347,8 +396,15 @@ describe("multiplier-aware weight fitting, attribution, and burn sprints", () =>
       drainCurve,
       { nowMs: Date.parse("2027-01-03T00:00:00Z"), horizonDays: 14, usageMultipliers: promoWindow },
     );
-    const straddleSprint = planStraddle.burnSprints.find((b) => b.source === "straddle-slot")!;
+    const straddleSprint = planStraddle.burnSprints.find(
+      (b) => b.source === "straddle-slot" && b.kind === "expiry-cliff",
+    )!;
     expect(straddleSprint.requiredTokens).toBe(1_500_000_000);
+    const straddlePromo = planStraddle.burnSprints.find((b) => b.kind === "promo-end")!;
+    expect(straddlePromo).toBeDefined();
+    expect(straddlePromo.endMs).toBe(PROMO_END);
+    expect(straddlePromo.promoMultiplier).toBe(2);
+    expect(straddlePromo.requiredTokens).toBe(2_000_000_000);
 
     // Post-promo sprint (Jan 9 12:00Z -> Jan 10 00:00Z): 1x -> 1B tokens!
     const planAfter = planProviderSubscriptions(
@@ -375,6 +431,210 @@ describe("multiplier-aware weight fitting, attribution, and burn sprints", () =>
     expect(planAfter.drainCurve.tokensPerQuotaWeek).toBeCloseTo(1_000_000_000, 0);
     const afterSprint = planAfter.burnSprints.find((b) => b.source === "after-slot")!;
     expect(afterSprint.requiredTokens).toBe(1_000_000_000);
+  });
+
+  test("emits pool-wide promo-end burn sprint with required %/h, tokens, refills, and 50% promo loss value", () => {
+    const nowMs = Date.parse("2027-01-01T20:00:00Z"); // 52h before Jan 4 00:00Z
+    const baseTokensPerQuotaWeek = 3_000_000_000; // 6B at 2x
+    const drainCurve = buildDrainCurve(new Array(24 * 7).fill(3.5), 7, baseTokensPerQuotaWeek);
+
+    const accounts = [
+      // 65% left now, resets after promo
+      {
+        provider: "claude",
+        source: "slot-1@example.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 15,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2027-01-05T12:00:00Z"),
+        latestUsedPct: 35,
+        latestSampleMs: nowMs,
+        currentBurnPctPerHour: 4.2,
+      },
+      // 30% left now, resets Jan 2 18:00Z (+100% refill before promo end) => 130% total
+      {
+        provider: "claude",
+        source: "slot-2@example.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 15,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2027-01-02T18:00:00Z"),
+        latestUsedPct: 70,
+        latestSampleMs: nowMs,
+        currentBurnPctPerHour: 4.2,
+      },
+      // 0% left now, resets Jan 3 06:00Z (+100% refill before promo end) => 100% total
+      {
+        provider: "claude",
+        source: "slot-3@example.com",
+        plan: "max20",
+        monthlyCostUsd: 200,
+        billingDay: 15,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2027-01-03T06:00:00Z"),
+        latestUsedPct: 100,
+        latestSampleMs: nowMs,
+        currentBurnPctPerHour: 4.2,
+      },
+      // Max5 account (weight 0.5): 60% own remaining = 30% pool remaining, resets after promo
+      {
+        provider: "claude",
+        source: "slot-4@example.com",
+        plan: "max5",
+        monthlyCostUsd: 100,
+        billingDay: 15,
+        billingDayInferred: false,
+        upgradeTimeOfDayMs: null,
+        cancelledAtMs: null,
+        endsAtMs: null,
+        resetAnchorMs: Date.parse("2027-01-06T00:00:00Z"),
+        latestUsedPct: 40,
+        latestSampleMs: nowMs,
+        currentBurnPctPerHour: 8.4, // 4.2 pool %/h / 0.5 weight
+      },
+    ];
+
+    const plan = planProviderSubscriptions("claude", accounts, drainCurve, {
+      nowMs,
+      horizonDays: 14,
+      usageMultipliers: promoWindow,
+    });
+    const promoSprint = plan.burnSprints.find((b) => b.kind === "promo-end")!;
+    expect(promoSprint).toBeDefined();
+    expect(promoSprint.source).toBe("All 4 accounts");
+    expect(promoSprint.promoMultiplier).toBe(2);
+    expect(promoSprint.startMs).toBe(nowMs);
+    expect(promoSprint.endMs).toBe(PROMO_END);
+    expect(promoSprint.runwayHours).toBe(52);
+    // 65 + 130 + 100 + 30 = 325% of a standard weekly quota
+    expect(promoSprint.quotaPct).toBe(325);
+    // 325 / 52 = 6.25 -> 6.3%/h
+    expect(promoSprint.requiredPctPerHour).toBe(6.3);
+    expect(promoSprint.normalPctPerHour).toBe(4.2);
+    expect(promoSprint.paceMultiplier).toBe(1.5);
+    // Expected normal = 4.2 * 52 = 218.4%, backlog = 106.6%
+    expect(promoSprint.expectedNormalPct).toBe(218);
+    expect(promoSprint.backlogPct).toBe(107);
+    // Tokens at 2x = 6B per 100% => 3.25 * 6B = 19.5B total
+    expect(promoSprint.requiredTokens).toBe(19_500_000_000);
+    // At-risk USD: 106.6% * $46/wk * 50% promo loss ≈ $24.52
+    expect(promoSprint.atRiskUsd).toBeGreaterThan(24);
+    expect(promoSprint.atRiskUsd).toBeLessThan(25.5);
+    expect(promoSprint.lostPct).toBe(0);
+    expect(promoSprint.lostUsd).toBe(0);
+
+    // Projects cleanly onto Board with activeNow = true and promoMultiplier = 2.
+    const ops = extractBoardSubscriptionOps([plan], nowMs);
+    const alert = ops.burnSprints.find((b) => b.kind === "promo-end")!;
+    expect(alert).toBeDefined();
+    expect(alert.activeNow).toBe(true);
+    expect(alert.promoMultiplier).toBe(2);
+    expect(alert.account).toBe("All 4 accounts");
+    expect(alert.requiredPctPerHour).toBe(6.3);
+  });
+
+  test("promo-end sprint starts at the next refill when pool is currently empty, and reports on-pace when burn suffices", () => {
+    const nowMs = Date.parse("2027-01-01T20:00:00Z"); // 52h before Jan 4 00:00Z
+    const refillMs = Date.parse("2027-01-03T12:00:00Z"); // 12h before promo ends
+    const drainCurve = buildDrainCurve(new Array(24 * 7).fill(3.5), 7, 3_000_000_000);
+
+    // 1. Currently empty pool with one upcoming refill -> upcoming sprint starting at refillMs (12h runway, 8.3%/h).
+    const emptyNowPlan = planProviderSubscriptions(
+      "claude",
+      [
+        {
+          provider: "claude",
+          source: "empty-1@example.com",
+          plan: "max20",
+          monthlyCostUsd: 200,
+          billingDay: 15,
+          billingDayInferred: false,
+          upgradeTimeOfDayMs: null,
+          cancelledAtMs: null,
+          endsAtMs: null,
+          resetAnchorMs: refillMs,
+          latestUsedPct: 100,
+          latestSampleMs: nowMs,
+          currentBurnPctPerHour: 3.5,
+        },
+      ],
+      drainCurve,
+      { nowMs, horizonDays: 14, usageMultipliers: promoWindow },
+    );
+    const upcoming = emptyNowPlan.burnSprints.find((b) => b.kind === "promo-end")!;
+    expect(upcoming).toBeDefined();
+    expect(upcoming.startMs).toBe(refillMs);
+    expect(upcoming.runwayHours).toBe(12);
+    expect(upcoming.quotaPct).toBe(100);
+    expect(upcoming.requiredPctPerHour).toBe(8.3);
+    const opsUpcoming = extractBoardSubscriptionOps([emptyNowPlan], nowMs);
+    expect(opsUpcoming.burnSprints.find((b) => b.kind === "promo-end")!.activeNow).toBe(false);
+
+    // 2. Pool with quota remaining, already burning fast enough -> still shown with backlogPct 0 and atRiskUsd 0.
+    const onPacePlan = planProviderSubscriptions(
+      "claude",
+      [
+        {
+          provider: "claude",
+          source: "fast-1@example.com",
+          plan: "max20",
+          monthlyCostUsd: 200,
+          billingDay: 15,
+          billingDayInferred: false,
+          upgradeTimeOfDayMs: null,
+          cancelledAtMs: null,
+          endsAtMs: null,
+          resetAnchorMs: Date.parse("2027-01-06T00:00:00Z"),
+          latestUsedPct: 20, // 80% remaining over 52h => 1.5%/h needed
+          latestSampleMs: nowMs,
+          currentBurnPctPerHour: 5.0,
+        },
+      ],
+      drainCurve,
+      { nowMs, horizonDays: 14, usageMultipliers: promoWindow },
+    );
+    const onPace = onPacePlan.burnSprints.find((b) => b.kind === "promo-end")!;
+    expect(onPace).toBeDefined();
+    expect(onPace.requiredPctPerHour).toBe(1.5);
+    expect(onPace.backlogPct).toBe(0);
+    expect(onPace.atRiskUsd).toBe(0);
+    expect(onPace.note).toContain("on pace");
+
+    // 3. Already drained (<5% left and no refills before promo end) -> omitted.
+    const drainedPlan = planProviderSubscriptions(
+      "claude",
+      [
+        {
+          provider: "claude",
+          source: "done-1@example.com",
+          plan: "max20",
+          monthlyCostUsd: 200,
+          billingDay: 15,
+          billingDayInferred: false,
+          upgradeTimeOfDayMs: null,
+          cancelledAtMs: null,
+          endsAtMs: null,
+          resetAnchorMs: Date.parse("2027-01-06T00:00:00Z"),
+          latestUsedPct: 98,
+          latestSampleMs: nowMs,
+          currentBurnPctPerHour: 5.0,
+        },
+      ],
+      drainCurve,
+      { nowMs, horizonDays: 14, usageMultipliers: promoWindow },
+    );
+    expect(drainedPlan.burnSprints.find((b) => b.kind === "promo-end")).toBeUndefined();
   });
 });
 

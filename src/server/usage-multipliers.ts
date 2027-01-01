@@ -101,6 +101,56 @@ export function activeUsageMultiplierAt(
   };
 }
 
+/** An upcoming limited-time boosted promotion cutoff where the usage multiplier drops. */
+export interface EndingUsagePromo {
+  multiplier: number;
+  afterMultiplier: number;
+  startsAtMs: number;
+  endsAtMs: number;
+  note: string | null;
+}
+
+/**
+ * Returns upcoming limited-time boosted promotion cutoffs (`multiplier > afterMultiplier`)
+ * for `provider` whose `endsAtMs` falls in `(nowMs, horizonEndMs]`, ordered soonest first.
+ * Ignores windows seamlessly extended at the same or higher multiplier at `endsAtMs`.
+ */
+export function endingUsagePromosFor(
+  windows: readonly UsageMultiplierWindow[],
+  provider: string,
+  nowMs: number,
+  horizonEndMs: number,
+): EndingUsagePromo[] {
+  if (!(horizonEndMs > nowMs) || windows.length === 0) return [];
+  const norm = provider.trim().toLowerCase();
+  const out: EndingUsagePromo[] = [];
+  const seenEnds = new Set<number>();
+
+  for (const w of windows) {
+    if (w.provider !== norm) continue;
+    if (w.endsAtMs === null || w.endsAtMs <= nowMs || w.endsAtMs > horizonEndMs) continue;
+    if (!(w.endsAtMs > w.startsAtMs) || !Number.isFinite(w.multiplier) || w.multiplier <= 1) continue;
+    // Ensure this window is actually the active winner right before it ends,
+    // and that the multiplier strictly drops at `endsAtMs`.
+    const winner = findWindow(windows, norm, w.endsAtMs - 1);
+    if (!winner || winner.id !== w.id) continue;
+    const afterMultiplier = usageMultiplierAt(windows, norm, w.endsAtMs);
+    if (!(w.multiplier > afterMultiplier)) continue;
+    if (seenEnds.has(w.endsAtMs)) continue;
+    seenEnds.add(w.endsAtMs);
+    out.push({
+      multiplier: w.multiplier,
+      afterMultiplier,
+      startsAtMs: w.startsAtMs,
+      endsAtMs: w.endsAtMs,
+      note: w.note,
+    });
+  }
+
+  out.sort((a, b) => a.endsAtMs - b.endsAtMs);
+  return out;
+}
+
 /**
  * Exact time-weighted average usage multiplier for `provider` over `[startMs, endMs)`.
  * Used by burn-sprint capacity estimates so sprints straddling a promo boundary

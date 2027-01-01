@@ -76,7 +76,7 @@ export interface PoolAccountInput {
 const clampPct = (v: number): number => Math.min(100, Math.max(0, v));
 const round2 = (v: number): number => Math.round(v * 100) / 100;
 
-function defaultPlanWeights(
+export function defaultPlanWeights(
   provider: string,
   currentPlans: readonly string[],
   pastPlans: readonly string[],
@@ -291,6 +291,7 @@ function projectPool(
   poolRate: number,
   start: number,
   end: number,
+  waypoints: readonly number[] = [],
 ): {
   series: SeriesPoint[];
   nextReset: { t: number; amount: number } | null;
@@ -353,6 +354,9 @@ function projectPool(
     }
 
     let next = end;
+    for (const wp of waypoints) {
+      if (wp > t && wp < next) next = wp;
+    }
     for (const a of sim) {
       if (a.nextReset !== null && a.nextReset < next) next = a.nextReset;
       if (a.endsAt !== null && a.endsAt < next) next = a.endsAt;
@@ -417,9 +421,13 @@ function projectPool(
 
 /**
  * Downsamples a piecewise-linear series to at most `maxPoints` while always
- * keeping endpoints and every instantaneous reset jump (duplicate-`t` pairs).
+ * keeping endpoints, any `preserveTimes` waypoints, and every instantaneous reset jump.
  */
-function compactSeries(series: readonly SeriesPoint[], maxPoints: number): PoolPoint[] {
+function compactSeries(
+  series: readonly SeriesPoint[],
+  maxPoints: number,
+  preserveTimes?: ReadonlySet<number>,
+): PoolPoint[] {
   if (series.length <= maxPoints) {
     return series.map((pt) => ({ at: new Date(pt.t).toISOString(), remaining: round2(Math.max(0, pt.v)) }));
   }
@@ -430,6 +438,11 @@ function compactSeries(series: readonly SeriesPoint[], maxPoints: number): PoolP
     if (series[i]!.t === series[i - 1]!.t) {
       kept.add(i - 1);
       kept.add(i);
+    }
+  }
+  if (preserveTimes && preserveTimes.size > 0) {
+    for (let i = 0; i < series.length; i++) {
+      if (preserveTimes.has(series[i]!.t)) kept.add(i);
     }
   }
 
@@ -659,6 +672,11 @@ export function buildPoolStatuses(
     const remaining = prepared.reduce((s, a) => s + a.weight * a.remaining, 0);
     const burnRate = poolBurnRate(prepared);
 
+    const activePromo = activeUsageMultiplierAt(usageMultipliers, provider, nowMs);
+    const promoEndMs = activePromo?.endsAt ? Date.parse(activePromo.endsAt) : NaN;
+    const waypoints = Number.isFinite(promoEndMs) && promoEndMs > nowMs && promoEndMs <= horizonEnd ? [promoEndMs] : [];
+    const preserveTimes = waypoints.length > 0 ? new Set(waypoints) : undefined;
+
     const recordedRaw = sumSeries(prepared.map((a) => clipSeries(a.pooled, recordedFrom, nowMs)));
     const proj = projectPool(
       prepared.map((a) => ({
@@ -671,12 +689,13 @@ export function buildPoolStatuses(
       burnRate ?? 0,
       nowMs,
       horizonEnd,
+      waypoints,
     );
     const projectedVisible = clipSeries(proj.series, nowMs, projectedTo);
 
     out.push({
       provider,
-      usageMultiplier: activeUsageMultiplierAt(usageMultipliers, provider, nowMs),
+      usageMultiplier: activePromo,
       accounts: prepared.length,
       accountRemainingPct: prepared.map((a) => round2(a.remaining)),
       accountResetAt: prepared.map((a) => (a.nextReset === null ? null : new Date(a.nextReset).toISOString())),
@@ -691,7 +710,7 @@ export function buildPoolStatuses(
       nextResetAmount: proj.nextReset ? round2(proj.nextReset.amount) : null,
       emptyAt: proj.emptyAt !== null ? new Date(proj.emptyAt).toISOString() : null,
       recorded: compactSeries(recordedRaw, MAX_RECORDED_POINTS),
-      projected: compactSeries(projectedVisible, MAX_RECORDED_POINTS),
+      projected: compactSeries(projectedVisible, MAX_RECORDED_POINTS, preserveTimes),
     });
   }
 
