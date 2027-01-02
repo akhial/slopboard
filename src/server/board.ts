@@ -403,7 +403,6 @@ export async function buildBoard(
     slow,
     monthlyRows,
     poolSampleRows,
-    poolSubRows,
     subscriptionOps,
     { subscriptions, holdersOverview },
     usageMultipliers,
@@ -878,12 +877,6 @@ export async function buildBoard(
        order by provider, source, ts`,
       withP([]),
     ),
-    query(
-      sql,
-      `select lower(provider) as provider, source, plan, updated_at
-       from subscriptions ${whereP(1)}`,
-      withP([]),
-    ),
     buildBoardSubscriptionOps(sql, {
       nowMs: now.getTime(),
       providers,
@@ -1237,24 +1230,14 @@ export async function buildBoard(
     biggestDay: biggestDayRow,
   };
 
-  const poolSubs = new Map<
-    string,
-    {
-      plan: string | null;
-      updatedAtMs: number | null;
-    }
-  >();
-  for (const r of poolSubRows) {
-    const provider = String(r.provider).toLowerCase();
-    const source = String(r.source);
-    const updatedDate = date(r.updated_at);
-    poolSubs.set(`${provider}\0${source}`, {
-      plan: r.plan ? String(r.plan) : null,
-      updatedAtMs: updatedDate ? updatedDate.getTime() : null,
-    });
-  }
-  const endsAtByKey = new Map(
-    subscriptions.map((s) => [`${s.provider}\0${s.source}`, s.endsAt === null ? null : Date.parse(s.endsAt)]),
+  const poolSubByKey = new Map(
+    subscriptions.map((s) => [
+      `${s.provider}\0${s.source}`,
+      {
+        plan: s.plan,
+        endsAtMs: s.endsAt === null ? null : Date.parse(s.endsAt),
+      },
+    ]),
   );
   const poolInputs = new Map<string, PoolAccountInput>();
   for (const r of poolSampleRows) {
@@ -1263,13 +1246,12 @@ export async function buildBoard(
     const key = `${provider}\0${source}`;
     let acc = poolInputs.get(key);
     if (!acc) {
-      const sub = poolSubs.get(key);
+      const sub = poolSubByKey.get(key);
       acc = {
         provider,
         source,
         explicitPlan: sub?.plan ?? null,
-        endsAtMs: endsAtByKey.get(key) ?? null,
-        subUpdatedAtMs: sub?.updatedAtMs ?? null,
+        endsAtMs: sub?.endsAtMs ?? null,
         samples: [],
       };
       poolInputs.set(key, acc);

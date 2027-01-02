@@ -5,6 +5,7 @@ import { AWARDS, buildAwards, type PersonStats } from "../awards.ts";
 import { BoardCache, buildBoard, RANGES, resetBoardCaches, streakDays } from "../board.ts";
 import { hashApiKey, insertEvents, normalizeRecord, type EventRow } from "../ingest.ts";
 import { refreshPrices } from "../prices.ts";
+import { buildSubscriptionPlans } from "../subscription-plan.ts";
 import { listSubscriptions } from "../subscriptions.ts";
 import { usageRecord, type SyntheticRecord } from "../synthetic.ts";
 import { assertBoard } from "./contract.ts";
@@ -147,6 +148,66 @@ describe("board", () => {
     } finally {
       await db.sql`delete from quota_samples where source = ${source}`;
       await db.sql`delete from subscriptions where source = ${source}`;
+    }
+  });
+
+  test("an upgraded Codex Pro 500 account keeps 250% pool capacity even once its upgrade is over 14 days old", async () => {
+    // Upgraded from pro ($200) to promax ($500) 16 days ago with a stale pre-upgrade
+    // subscriptions.plan='pro' saved 38 days ago, paired with a prolite ($100) account.
+    // The 14-day pool sample query only sees promax samples, so it must use the plan
+    // resolved from the full history rather than falling back to the stale 'pro' row.
+    const at = (daysAgo: number) => new Date(now - daysAgo * DAY);
+    const promax = "codex-promax-upgraded";
+    const prolite = "codex-prolite-peer";
+    const promaxReset = at(-5);
+    const proliteReset = new Date(promaxReset.getTime() + 10 * 60_000);
+    await db.sql`insert into subscriptions (provider, source, plan, monthly_cost_usd, billing_day, updated_at) values
+      ('codex', ${promax}, 'pro', 200, 4, ${at(38)}),
+      ('codex', ${prolite}, 'prolite', 100, 10, ${at(30)})`;
+    await db.sql`insert into quota_samples (provider, source, window_id, ts, used_pct, reset_at, plan) values
+      ('codex', ${promax}, 'seven_day', ${at(20)}, 80, ${at(13)}, 'pro'),
+      ('codex', ${promax}, 'seven_day', ${at(16)}, 0, ${at(9)}, 'promax'),
+      ('codex', ${promax}, 'seven_day', ${new Date(now - HOUR)}, 19, ${promaxReset}, 'promax'),
+      ('codex', ${promax}, 'seven_day', ${new Date(now)}, 23, ${promaxReset}, 'promax'),
+      ('codex', ${prolite}, 'seven_day', ${new Date(now - HOUR)}, 44, ${proliteReset}, 'prolite'),
+      ('codex', ${prolite}, 'seven_day', ${new Date(now)}, 50, ${proliteReset}, 'prolite')`;
+    try {
+      const pool = (await board("7d")).pools.find((p) => p.provider === "codex");
+      expect(pool).toMatchObject({
+        accounts: 2,
+        capacity: 300,
+        remaining: 217.5,
+        nextResetAmount: 250,
+      });
+      expect(pool!.burnPerHour).toBeCloseTo(13, 0);
+
+      const [planner] = await buildSubscriptionPlans(db.sql, { provider: "codex", nowMs: now });
+      expect(planner!.accounts.find((a) => a.source === promax)).toMatchObject({
+        plan: "promax",
+        monthlyCostUsd: 500,
+      });
+      expect(planner!.accounts.find((a) => a.source === prolite)).toMatchObject({
+        plan: "prolite",
+        monthlyCostUsd: 100,
+      });
+
+      // An explicit override saved AFTER the upgrade is still honored in both board pools and planner.
+      await db.sql`update subscriptions set updated_at = ${at(1)} where provider = 'codex' and source = ${promax}`;
+      const overriddenPool = (await board("7d")).pools.find((p) => p.provider === "codex");
+      expect(overriddenPool).toMatchObject({
+        accounts: 2,
+        capacity: 150,
+        remaining: 102,
+        nextResetAmount: 100,
+      });
+      const [overriddenPlanner] = await buildSubscriptionPlans(db.sql, { provider: "codex", nowMs: now });
+      expect(overriddenPlanner!.accounts.find((a) => a.source === promax)).toMatchObject({
+        plan: "pro",
+        monthlyCostUsd: 200,
+      });
+    } finally {
+      await db.sql`delete from quota_samples where source in (${promax}, ${prolite})`;
+      await db.sql`delete from subscriptions where source in (${promax}, ${prolite})`;
     }
   });
 

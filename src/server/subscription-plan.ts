@@ -38,6 +38,7 @@ import {
   loadSubscriptionInputs,
   type QuotaPoint,
   resolveEffectiveBillingDay,
+  resolveEffectivePlanOverride,
   type SubscriptionInputs,
   subscriptionEndsAtMs,
 } from "./subscriptions.ts";
@@ -2301,6 +2302,7 @@ export async function buildSubscriptionPlans(
   // Group accounts by provider.
   const inputsByProvider = new Map<string, PlanAccountInput[]>();
   const endsAtByKey = new Map<string, number | null>();
+  const planByKey = new Map<string, string | null>();
   const allKeys = new Set([...samplesByKey.keys(), ...subsByKey.keys()]);
   for (const key of allKeys) {
     const [provider, source] = key.split("\0") as [string, string];
@@ -2342,15 +2344,21 @@ export async function buildSubscriptionPlans(
 
     let latestPlan: string | null = null;
     for (const pt of clean) {
-      const pl = pt.plan?.trim().toLowerCase();
+      const pl = canonicalPlan(provider, pt.plan);
       if (pl && pl !== "max") latestPlan = pl;
     }
-    const explicitPlan = sub?.plan ? String(sub.plan).trim().toLowerCase() : null;
-    const plan = explicitPlan || latestPlan || (clean[clean.length - 1]?.plan?.trim().toLowerCase() ?? null);
-    const explicitCost = sub ? numOrNull(sub.monthly_cost_usd) : null;
+    const rawExplicitPlan = sub?.plan ? String(sub.plan) : null;
+    const rawExplicitCost = sub ? numOrNull(sub.monthly_cost_usd) : null;
+    const { explicitPlan: effectiveExplicitPlan, explicitMonthlyCost: effectiveExplicitCost } =
+      resolveEffectivePlanOverride(rawExplicitPlan, rawExplicitCost, subUpdatedAtMs, segments);
+    const explicitPlan = canonicalPlan(provider, effectiveExplicitPlan) || null;
+    const plan =
+      (forecast?.plan ? canonicalPlan(provider, forecast.plan) || null : null) ??
+      (explicitPlan || latestPlan || canonicalPlan(provider, clean[clean.length - 1]?.plan) || null);
+    planByKey.set(key, plan);
     const monthlyCostUsd = forecast
       ? forecast.monthlyCostUsd
-      : (explicitCost ?? defaultPlanMonthlyCost(provider, plan));
+      : (effectiveExplicitCost ?? defaultPlanMonthlyCost(provider, plan));
     if (monthlyCostUsd === null || monthlyCostUsd <= 0) continue;
 
     let resetAnchorMs: number | null = null;
@@ -2396,12 +2404,13 @@ export async function buildSubscriptionPlans(
   for (const key of allKeys) {
     const [provider, source] = key.split("\0") as [string, string];
     const sub = subsByKey.get(key);
+    const resolvedPlan = planByKey.get(key);
     poolInputs.push({
       provider,
       source,
-      explicitPlan: sub?.plan ? String(sub.plan) : null,
+      explicitPlan: resolvedPlan !== undefined ? resolvedPlan : sub?.plan ? String(sub.plan) : null,
       endsAtMs: endsAtByKey.get(key) ?? null,
-      subUpdatedAtMs: sub ? toMsOrNull(sub.updated_at) : null,
+      ...(resolvedPlan === undefined ? { subUpdatedAtMs: sub ? toMsOrNull(sub.updated_at) : null } : {}),
       samples: (samplesByKey.get(key) ?? []).filter((pt) => pt.tsMs >= poolSampleFromMs),
     });
   }
