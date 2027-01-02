@@ -2174,8 +2174,9 @@ function collectAccountChunksByGroup(
   cleanSamples: readonly QuotaPoint[],
   chunksByGroup: Map<string, QuotaChunk[]>,
   usageMultiplierAt?: (tsMs: number) => number,
+  fullSegments?: readonly TierSegment[],
 ): void {
-  const segments = extractTierSegments(cleanSamples, provider);
+  const segments = fullSegments ?? extractTierSegments(cleanSamples, provider);
   const push = (plan: string, chunks: QuotaChunk[]) => {
     if (chunks.length === 0) return;
     const group = `${provider}\0${canonicalPlan(provider, plan)}`;
@@ -3390,7 +3391,9 @@ export class SubscriptionSyncEngine {
     for (const [key, evs] of eventsByAccount) {
       const provider = evs[0]!.provider;
       const sub = this.subs.get(key) ?? null;
-      const samples = (this.cleanSamplesByAccount.get(key) ?? []).filter((s) => s.tsMs >= fetchSinceMs);
+      const allCleanSamples = this.cleanSamplesByAccount.get(key) ?? [];
+      const samples = allCleanSamples.filter((s) => s.tsMs >= fetchSinceMs);
+      const fullSegments = extractTierSegments(allCleanSamples, provider, { samplesAlreadyCleaned: true });
       collectAccountChunksByGroup(
         provider,
         sub,
@@ -3399,6 +3402,7 @@ export class SubscriptionSyncEngine {
         samples,
         chunksByGroup,
         this.usageMultiplierFn(provider),
+        fullSegments,
       );
     }
 

@@ -59,7 +59,12 @@ interface SeriesPoint {
 export interface PoolAccountInput {
   provider: string;
   source: string;
-  /** Explicit plan from `subscriptions`, or null. */
+  /**
+   * Effective current plan, or an explicit override from `subscriptions` (or null).
+   * Callers passing a short sample window should resolve this from the full sample
+   * history: `samples` may be too short to show an older upgrade that superseded
+   * a stale pre-upgrade `subscriptions.plan` override.
+   */
   explicitPlan: string | null;
   /**
    * When paid service ends (ms), or null while it renews. Callers resolve this from the
